@@ -125,6 +125,9 @@
     var tmp = document.createElement('div');
     tmp.innerHTML = String(raw);
     var txt = (tmp.textContent || tmp.innerText || '').replace(/\r/g, '');
+    // Markdown that arrived as-is (latest.yml text, not GitHub's rendered HTML).
+    txt = txt.replace(/^[ \t]*#{1,6}[ \t]+/gm, '').replace(/\*\*|__/g, '').replace(/`/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
     return txt.replace(/\n{3,}/g, '\n\n').trim();
   }
 

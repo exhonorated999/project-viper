@@ -188,3 +188,10 @@ publish:
   owner: exhonorated999
   repo: project-viper
   releaseType: release
+# What's-new text for the in-app update notice. electron-builder copies the
+# file into latest.yml, and electron-updater reads it from there before it
+# falls back to the GitHub release body (which electron-builder leaves empty).
+# scripts/release-notes.js checks it before the build and copies it to the
+# release body afterwards. The root "!*.md" rule keeps it out of the asar.
+releaseInfo:
+  releaseNotesFile: release-notes.md

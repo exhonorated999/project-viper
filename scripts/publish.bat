@@ -6,6 +6,7 @@ rem  Usage (from anywhere):   scripts\publish.bat
 rem
 rem  Expected sequence before running this:
 rem      npm version <x.y.z> --no-git-tag-version
+rem      (rewrite release-notes.md for <x.y.z> -- shown in the update notice)
 rem      git commit -am "V.I.P.E.R. <x.y.z> - <summary>"
 rem      git tag v<x.y.z>
 rem      git push origin master
@@ -34,6 +35,11 @@ if "%GH_TOKEN%"=="" (
 node scripts\release-guard.mjs
 if errorlevel 1 exit /b 1
 
+rem What's-new text for the in-app update notice (release-notes.md, plain
+rem text, first line names this version). Refuses to build without it.
+node scripts\release-notes.js check
+if errorlevel 1 exit /b 1
+
 rem No case data / evidence / secrets in the tree. electron-builder's afterPack
 rem hook (scripts\after-pack-guard.js) re-checks the packed app.asar, including
 rem untracked files on disk, before any installer is built or uploaded.
@@ -48,6 +54,10 @@ if errorlevel 1 (
 )
 
 call node scripts\verify-package.js
+if errorlevel 1 exit /b 1
+
+rem Confirms the notes are in latest.yml and copies them to the release body.
+node scripts\release-notes.js publish
 if errorlevel 1 exit /b 1
 
 node scripts\verify-release.mjs

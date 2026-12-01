@@ -149,6 +149,21 @@ eq('extractName() keeps an unpunctuated middle initial',
 eq('an address is not a person', S.extractName('148 RODEN MILL RD, Conway, AR 72032'), null);
 eq('a line with no comma yields no name', S.extractName('NARRATIVE CONTINUED'), null);
 
+/* Generational suffix. "Jr" before the comma is two letters with no dot —
+ * the checkbox-glyph shape — and used to make the whole name unreadable, so
+ * the arrestee on a digital Arkansas report was held back as "name not read". */
+eq('a suffix before the comma keeps the name (verbatim)',
+    S.extractName('HARLOWE Jr, DESMOND R'), 'HARLOWE Jr, DESMOND R');
+eq('...in capitals too', S.extractName('HARLOWE JR, DESMOND'), 'HARLOWE JR, DESMOND');
+eq('...and Sr / II / IV', [S.extractName('PELL SR, OTIS'), S.extractName('PELL II, OTIS'), S.extractName('PELL IV, OTIS')],
+    ['PELL SR, OTIS', 'PELL II, OTIS', 'PELL IV, OTIS']);
+eq('a suffix after the given names is kept', S.extractName('HARLOWE, DESMOND R JR'), 'HARLOWE, DESMOND R JR');
+eq('...also directly after a given name', S.extractName('HARLOWE, DESMOND Jr.  (M) Male'), 'HARLOWE, DESMOND Jr.');
+eq('a lone suffix is never a surname', S.extractName('Jr, DESMOND'), null);
+eq('a checkbox glyph before the comma is still not a name', S.extractName('5 Bl, Unknown'), null);
+ok('isNameSuffix() accepts Jr / SR / III', S.isNameSuffix('Jr') && S.isNameSuffix('SR') && S.isNameSuffix('III'));
+ok('isNameSuffix() rejects glyph shapes', !S.isNameSuffix('Il') && !S.isNameSuffix('OJ') && !S.isNameSuffix('jr'));
+
 eq('aliasOf() lifts the juvenile token', S.aliasOf('HOLLOWAY (JV2), MARISOL'), 'JV2');
 eq('aliasOf() of a plain name is empty', S.aliasOf('Halvorsen, Dana Rae'), '');
 

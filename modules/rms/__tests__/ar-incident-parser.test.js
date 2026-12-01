@@ -1416,5 +1416,95 @@ ok('an empty section still warns',
     ].join('\n'), 'empty.pdf').diagnostics.warnings || [])
         .some(w => /no readable role heading/i.test(w)));
 
+/* ────────────────────────────────────────────────────────────────
+ * 27. DIGITAL PRINT: SUFFIXED ARRESTEE NAME, MIXED-CASE ROLE HEADING.
+ *
+ *     A text-layer Arkansas report printed the arrestee as
+ *     "SURNAME Jr, GIVEN M". "Jr" is two letters with no dot — the
+ *     checkbox-glyph shape — so no name was read and the whole page-2
+ *     offender band was held back as provisional: nobody on the
+ *     Suspects tab. The same report typed its "Others Involved" role
+ *     as "Witness"; OCR always hands back capitals, the text layer
+ *     does not, so both people under it imported as "role not stated".
+ *
+ *     Synthetic; layout as pdf-rows.js rebuilds that page.
+ * ──────────────────────────────────────────────────────────────── */
+console.log('\n[digital print — suffixed arrestee, typed role case]');
+const DIG_ARR = [
+    'INCIDENT  REPORT',
+    'PAGE #  DATE  INCIDENT NUMBER  ORI# ("B")  REPORTING OFFICER  CODE #  VICTIM NAME',
+    "2  10/02/2026  26-0000417  AR0450000  DANA WREN  F1001  DOE, JANE ANN",
+    'ARRESTEE #  NAME  Last,  First,  Middle,  AKA',
+    'HARLOWE Jr, DESMOND R',
+    'OFFENDER #  RESIDENT ADDRESS  Street  City  State  Zip  DATE OF BIRTH',
+    '1  14 MAPLE CIR, Conway, AR  72032  04/09/1990',
+    "RESIDENT PHONE  EMPLOYMENT/SCHOOL PHONE  DRIVER'S LICENSE  DR. LI. STATE  SSN",
+    '(501) 555-0142  912345678  AR',
+    'ARREST LOCATION  OCCUPATION  PLACE OF EMPLOYMENT  ARREST TYPE:  (O) On View Arrest',
+    'SEX:  (M) Male  (F) Female  (U) Unk.  AGE:  MULT. ARREST INDIC.:  (M) Multiple  WEAPONS AT ARREST:',
+    'EXACT AGE  36  (C) Count Arrestee  (N) N/A  (Max. 2) (Place "A" in blank if automatic)',
+    'HEIGHT  WEIGHT  BUILD  HAIR COLOR  HAIR STYLE  HAIR LENGTH  EYE COLOR  SKIN TONE',
+    'ARRESTEE #  NAME  Last,  First,  Middle,  AKA',
+    'OFFENDER #  RESIDENT ADDRESS  Street  City  State  Zip  DATE OF BIRTH',
+    "RESIDENT PHONE  EMPLOYMENT/SCHOOL PHONE  DRIVER'S LICENSE  DR. LI. STATE  SSN",
+    'EXACT AGE  (C) Count Arrestee  (N) N/A  (Max. 2) (Place "A" in blank if automatic)'
+].join('\n');
+const DIG_WIT = [
+    'CONTINUATION PAGE',
+    'PAGE #  DATE  INCIDENT #  REPORTING OFFICER  CODE #  VICTIM NAME',
+    '3  10/02/2026  26-0000417  DANA WREN  F1001  DOE, JANE ANN',
+    'Others Involved',
+    'Witness',
+    'NAME:  Last,  First,  Middle  SEX:',
+    '(M) Male  AGE:  29  RACE:',
+    'Quillen, Mara Joy  (F) Female  (00) Unknown  (W) White',
+    'RESIDENT ADDRESS:  Street  City  State  Zip  (I) American Indian',
+    "RESIDENT PHONE  EMPLOY'T. PHONE",
+    '8 OAK ST, Searcy, AR  72143  (501) 555-0177  (U) Unknown',
+    'DATE OF BIRTH  SSN  OCCUPATION  PLACE OF EMPLOYMENT',
+    '01/15/1997',
+    'NAME:  Last,  First,  Middle  SEX:',
+    '(M) Male  AGE:  31  RACE:',
+    'Pell, Ada Lynn  (F) Female  (00) Unknown  (W) White',
+    'RESIDENT ADDRESS:  Street  City  State  Zip  (I) American Indian',
+    "RESIDENT PHONE  EMPLOY'T. PHONE",
+    '9 ELM RD, Conway, AR  72032  (501) 555-0188  (U) Unknown',
+    'DATE OF BIRTH  SSN  OCCUPATION  PLACE OF EMPLOYMENT',
+    '06/30/1995'
+].join('\n');
+const DIG_P1 = [
+    'PAGE #  ORI NUMBER  ARKANSAS  INTERNAL INCIDENT   EXCEPTIONAL',
+    '1  AR0450000  STATUS:  CLEARANCE STATUS:',
+    'INCIDENT  REPORT',
+    'INCIDENT NUMBER',
+    '26-0000417  UNAPPROVED',
+    'DATE(S) OF INCIDENT  R  AGENCY NAME',
+    "10/02/2026  Boone County Sheriff's Office"
+].join('\n');
+const digPages = [DIG_P1, DIG_ARR, DIG_WIT];
+const d27 = AR.parse(flatten(digPages), 'digital27.pdf', { pageTexts: digPages });
+const d27arr = d27.personsInvolved.filter(p => p.involvement === AR.ROLE.ARRESTEE);
+eq('the suffixed arrestee is imported', d27arr.length, 1);
+eq('...with the name verbatim, suffix included', d27arr[0] && d27arr[0].name, 'HARLOWE Jr, DESMOND R');
+eq('...and the band values', d27arr[0] && [d27arr[0].dob, d27arr[0].address, d27arr[0].phone, d27arr[0].dl, d27arr[0].dlState],
+    ['04/09/1990', '14 MAPLE CIR, Conway, AR 72032', '(501) 555-0142', '912345678', 'AR']);
+eq('...from page 2', d27arr[0] && d27arr[0].sourcePage, 2);
+eq('nothing is held back as provisional', d27.provisionalPersons.length, 0);
+ok('no "name not read" warning', !(d27.diagnostics.warnings || []).some(w => /Name not read/i.test(w)),
+    d27.diagnostics.warnings);
+const d27w = d27.personsInvolved.filter(p => /^Others Involved/.test(p.detail || ''));
+eq('a typed "Witness" heading files both people as witnesses',
+    d27w.map(p => [p.name, p.involvement]),
+    [['Quillen, Mara Joy', 'WITNESS'], ['Pell, Ada Lynn', 'WITNESS']]);
+eq('...and records the heading', d27w.map(p => p.detail),
+    ['Others Involved — WITNESS', 'Others Involved — WITNESS']);
+/* A mixed-case line NOT followed by the NAME label is never a role:
+ * the person's own name row, or prose, sits in the same section. */
+eq('a mixed-case line away from the NAME label is not a role',
+    AR.parse(flatten([DIG_P1, DIG_WIT.replace('Witness\n', '')]), 'x.pdf',
+        { pageTexts: [DIG_P1, DIG_WIT.replace('Witness\n', '')] }).personsInvolved
+        .filter(p => /^Others Involved/.test(p.detail || '')).map(p => p.involvement),
+    ['OTHER PERSON', 'OTHER PERSON']);
+
 console.log('\n' + (fail ? 'FAILED' : 'OK') + ' — ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

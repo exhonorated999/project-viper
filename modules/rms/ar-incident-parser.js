@@ -1100,7 +1100,20 @@
             for (var i = oi + 1; i < lines.length; i++) {
                 var s = _clean(lines[i]);
                 if (!s || s.length > 32) continue;
-                if (!/^[A-Z][A-Z '\/&.\-]*$/.test(s)) continue;
+                if (!/^[A-Z][A-Z '\/&.\-]*$/.test(s)) {
+                    /* A PDF with its own text layer keeps the role as typed
+                     * ("Witness"), where OCR always hands back capitals — so
+                     * people under a typed "Others Involved > Witness" heading
+                     * imported as "role not stated". A
+                     * mixed-case line is taken only when the very next line
+                     * is the person template's NAME label, the one position
+                     * where nothing but a role heading is printed. */
+                    if (!/^[A-Z][A-Za-z '\/&.\-]*$/.test(s)) continue;
+                    var nx = i + 1;
+                    while (nx < lines.length && !_clean(lines[nx])) nx++;
+                    if (nx >= lines.length || !/NAME\s*:\s*Last/i.test(lines[nx])) continue;
+                    s = s.toUpperCase();
+                }
                 if (NOT_A_ROLE.test(s)) continue;
                 if (_isLabelRow(lines[i])) continue;
                 if (!/[A-Z]{3}/.test(s)) continue;

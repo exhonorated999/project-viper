@@ -258,6 +258,16 @@
         return true;
     }
 
+    /* Generational suffix: "JORDAN Jr, MICHAEL D", "SMITH, JOHN A SR",
+     * "DOE II, JANE". Two letters without a dot fail _isNameToken (that is how
+     * OCR checkbox glyphs look), so a suffix printed before the comma made the
+     * whole name unreadable and the arrestee was held back as "name not read".
+     * Accepted only BESIDE a real name token — never on its own. */
+    var RE_NAME_SUFFIX = /^(?:J[Rr]|S[Rr]|II|III|IV)\.?$/;
+    function _isNameSuffix(tok) {
+        return RE_NAME_SUFFIX.test(String(tok == null ? '' : tok));
+    }
+
     /*
      * Pull a "Last[ (ALIAS)], First [Middle...]" name out of an OCR line that
      * also carries checkbox junk. Walks outward from each candidate comma and
@@ -273,7 +283,9 @@
         for (var c = 0; c < toks.length; c++) {
             if (toks[c].slice(-1) !== ',') continue;
             var head = toks[c].slice(0, -1);
-            if (!_isNameToken(head)) continue;
+            var suffixHead = !_isNameToken(head) && _isNameSuffix(head) &&
+                c > 0 && _isNameToken(toks[c - 1]);
+            if (!_isNameToken(head) && !suffixHead) continue;
 
             // walk left for additional surname tokens
             var left = [head];
@@ -285,8 +297,10 @@
             var right = [];
             for (var j = c + 1; j < toks.length && right.length < 4; j++) {
                 if (_isNameToken(toks[j])) { right.push(toks[j]); continue; }
+                if (right.length && _isNameSuffix(toks[j])) { right.push(toks[j]); break; }
                 if (right.length && _isMiddleInitial(toks[j], toks[j + 1])) {
                     right.push(toks[j]);
+                    if (_isNameSuffix(toks[j + 1])) right.push(toks[j + 1]);
                 }
                 break;
             }
@@ -798,6 +812,7 @@
         // names
         isNameToken: _isNameToken,
         isMiddleInitial: _isMiddleInitial,
+        isNameSuffix: _isNameSuffix,
         extractName: _extractName,
         aliasOf: _aliasOf,
 

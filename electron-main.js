@@ -15047,12 +15047,15 @@ const dwParser = new DiscordWarrantParser();
  * Scan Evidence/ and Warrants/Production/ for Discord Data Package warrant returns.
  * Detects both unzipped folders and .zip archives.
  */
-ipcMain.handle('discord-warrant-scan', async (event, { caseNumber }) => {
+// Evidence items added as LINKS ("Reference only" — e.g. a ZIP over the
+// Field Security size ceiling) stay where they were; the renderer passes
+// those paths in `extraPaths` from viperCaseEvidence.
+ipcMain.handle('discord-warrant-scan', async (event, { caseNumber, extraPaths } = {}) => {
   try {
-    const dirsToScan = [
+    const dirsToScan = caseNumber ? [
       path.join(casesDir, caseNumber, 'Evidence'),
       path.join(casesDir, caseNumber, 'Warrants', 'Production')
-    ];
+    ] : [];
 
     const isFileEncrypted = (filePath) => {
       try {
@@ -15065,10 +15068,11 @@ ipcMain.handle('discord-warrant-scan', async (event, { caseNumber }) => {
     };
 
     // Filename / folder name hints (used when we can't open the ZIP — e.g. encrypted + locked)
-    const looksLikeDiscord = (name) => /discord|^package(?:\.zip)?$/i.test(name || '');
+    const looksLikeDiscord = (name) => /discord|discrub|^package(?:\.zip)?$/i.test(name || '');
 
     const files = [];
     const seen = new Set();
+    const norm = (p) => String(p).replace(/[\\/]+$/, '').toLowerCase();
     const debug = {
       casesDir,
       caseNumber,
@@ -15081,77 +15085,103 @@ ipcMain.handle('discord-warrant-scan', async (event, { caseNumber }) => {
       }
     };
 
+    const considerZip = async (fullPath, source) => {
+      if (seen.has(norm(fullPath))) return;
+      const name = path.basename(fullPath);
+      const parentDir = path.basename(path.dirname(fullPath));
+      const cand = { path: fullPath, parent: parentDir, source, encrypted: false, detected: false, reason: '' };
+      try {
+        const enc = isFileEncrypted(fullPath);
+        cand.encrypted = enc;
+        if (enc && !(security && security.isUnlocked && security.isUnlocked())) {
+          // Can't open — fall back to filename / parent-folder hint
+          if (looksLikeDiscord(parentDir) || looksLikeDiscord(name)) {
+            cand.detected = true;
+            cand.reason = 'encrypted-locked, hint:' + parentDir + '/' + name;
+          } else {
+            cand.reason = 'encrypted-locked, no hint';
+          }
+        } else {
+          // Streaming detection — handles encrypted-unlocked + > 2 GB transparently.
+          try {
+            cand.detected = await DiscordWarrantParser.isDiscordWarrantZip(fullPath, { security });
+            cand.reason = cand.detected ? (enc ? 'decrypted+matched' : 'matched') : (enc ? 'decrypted+nomatch' : 'nomatch');
+          } catch (e) {
+            cand.reason = (enc ? 'decrypt-error:' : 'open-error:') + e.message;
+          }
+          // Fall back to hint for unencrypted partial productions too
+          if (!enc && !cand.detected && (looksLikeDiscord(parentDir) || looksLikeDiscord(name))) {
+            cand.detected = true;
+            cand.reason = 'fallback hint:' + parentDir + '/' + name;
+          }
+        }
+        debug.candidates.push(cand);
+        if (cand.detected) {
+          seen.add(norm(fullPath));
+          files.push({
+            name,
+            path: fullPath,
+            size: fs.statSync(fullPath).size,
+            isFolder: false,
+            source,
+            encryptedLocked: enc && !(security && security.isUnlocked && security.isUnlocked())
+          });
+        }
+      } catch (e) {
+        cand.reason = 'error:' + e.message;
+        debug.candidates.push(cand);
+      }
+    };
+    const scanDir = async (d, depth, source) => {
+      if (depth > 5) return;
+      let entries;
+      try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const entry of entries) {
+        const fullPath = path.join(d, entry.name);
+        if (seen.has(norm(fullPath))) continue;
+
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.zip')) {
+          await considerZip(fullPath, source);
+        } else if (entry.isDirectory()) {
+          if (DiscordWarrantParser.isDiscordWarrantFolder(fullPath)) {
+            seen.add(norm(fullPath));
+            files.push({
+              name: entry.name,
+              path: fullPath,
+              size: 0,
+              isFolder: true,
+              source
+            });
+            continue;
+          }
+          await scanDir(fullPath, depth + 1, source);
+        }
+      }
+    };
+
     for (const dir of dirsToScan) {
       const exists = fs.existsSync(dir);
       debug.scannedDirs.push({ dir, exists });
       if (!exists) continue;
-      const scanDir = async (d, depth) => {
-        if (depth > 5) return;
-        let entries;
-        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
-        for (const entry of entries) {
-          const fullPath = path.join(d, entry.name);
-          if (seen.has(fullPath)) continue;
+      await scanDir(dir, 0, 'case');
+    }
 
-          if (entry.isFile() && entry.name.toLowerCase().endsWith('.zip')) {
-            const parentDir = path.basename(path.dirname(fullPath));
-            const cand = { path: fullPath, parent: parentDir, encrypted: false, detected: false, reason: '' };
-            try {
-              const enc = isFileEncrypted(fullPath);
-              cand.encrypted = enc;
-              if (enc && !(security && security.isUnlocked && security.isUnlocked())) {
-                // Can't open — fall back to filename / parent-folder hint
-                if (looksLikeDiscord(parentDir) || looksLikeDiscord(entry.name)) {
-                  cand.detected = true;
-                  cand.reason = 'encrypted-locked, hint:' + parentDir + '/' + entry.name;
-                } else {
-                  cand.reason = 'encrypted-locked, no hint';
-                }
-              } else {
-                // Streaming detection — handles encrypted-unlocked + > 2 GB transparently.
-                try {
-                  cand.detected = await DiscordWarrantParser.isDiscordWarrantZip(fullPath, { security });
-                  cand.reason = cand.detected ? (enc ? 'decrypted+matched' : 'matched') : (enc ? 'decrypted+nomatch' : 'nomatch');
-                } catch (e) {
-                  cand.reason = (enc ? 'decrypt-error:' : 'open-error:') + e.message;
-                }
-                // Fall back to hint for unencrypted partial productions too
-                if (!enc && !cand.detected && (looksLikeDiscord(parentDir) || looksLikeDiscord(entry.name))) {
-                  cand.detected = true;
-                  cand.reason = 'fallback hint:' + parentDir + '/' + entry.name;
-                }
-              }
-              debug.candidates.push(cand);
-              if (cand.detected) {
-                seen.add(fullPath);
-                files.push({
-                  name: entry.name,
-                  path: fullPath,
-                  size: fs.statSync(fullPath).size,
-                  isFolder: false,
-                  encryptedLocked: enc && !(security && security.isUnlocked && security.isUnlocked())
-                });
-              }
-            } catch (e) {
-              cand.reason = 'error:' + e.message;
-              debug.candidates.push(cand);
-            }
-          } else if (entry.isDirectory()) {
-            if (DiscordWarrantParser.isDiscordWarrantFolder(fullPath)) {
-              seen.add(fullPath);
-              files.push({
-                name: entry.name,
-                path: fullPath,
-                size: 0,
-                isFolder: true
-              });
-              continue;
-            }
-            await scanDir(fullPath, depth + 1);
-          }
+    // Linked ("Reference only") Evidence: a ZIP, or a folder (checked
+    // itself, then two levels down — a linked drive root is not walked).
+    for (const p of (Array.isArray(extraPaths) ? extraPaths.slice(0, 200) : [])) {
+      if (typeof p !== 'string' || !p || seen.has(norm(p))) continue;
+      let st; try { st = fs.statSync(p); } catch (e) { debug.scannedDirs.push({ dir: p, exists: false, linked: true }); continue; }
+      debug.scannedDirs.push({ dir: p, exists: true, linked: true });
+      if (st.isDirectory()) {
+        if (DiscordWarrantParser.isDiscordWarrantFolder(p)) {
+          seen.add(norm(p));
+          files.push({ name: path.basename(p), path: p, size: 0, isFolder: true, source: 'evidence-link' });
+        } else {
+          await scanDir(p, 3, 'evidence-link');
         }
-      };
-      await scanDir(dir, 0);
+      } else if (st.isFile() && /\.zip$/i.test(p)) {
+        await considerZip(p, 'evidence-link');
+      }
     }
 
     console.log('[discord-warrant-scan]', JSON.stringify(debug, null, 2));

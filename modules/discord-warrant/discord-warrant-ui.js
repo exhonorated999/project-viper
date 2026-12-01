@@ -206,9 +206,9 @@ class DiscordWarrantUI {
                 ${files.map(f => `
                     <button class="dwp-evidence-file ${f.alreadyImported ? 'imported' : ''}"
                             onclick="window.discordWarrantUI.handleEvidenceClick('${this._escJs(f.path)}', '${this._escJs(f.name)}', ${f.isFolder ? 'true' : 'false'})"
-                            title="${f.alreadyImported ? 'Already imported — click to re-import' : 'Click to import'}">
+                            title="${f.alreadyImported ? 'Already imported — click to re-import' : 'Click to import'}${f.source === 'evidence-link' ? ' (linked Evidence — read from ' + this._esc(f.path) + ')' : ''}">
                         <span class="dwp-evidence-icon">${f.alreadyImported ? '✅' : (f.isFolder ? '📁' : '📦')}</span>
-                        <span class="dwp-evidence-name">${this._esc(f.name)}</span>
+                        <span class="dwp-evidence-name">${this._esc(f.name)}${f.source === 'evidence-link' ? ' 🔗' : ''}</span>
                         ${f.size ? `<span class="dwp-evidence-size">${(f.size / 1024 / 1024).toFixed(1)} MB</span>` : ''}
                     </button>
                 `).join('')}

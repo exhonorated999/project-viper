@@ -114,14 +114,43 @@ class DiscordWarrantModule {
     }
 
     /**
-     * Scan Evidence/ + Warrants/Production/ for Discord warrant ZIPs/folders.
+     * Paths of Evidence items added as LINKS ("Reference only": nothing is
+     * copied into the case folder — e.g. a ZIP over the Field Security size
+     * ceiling), so the main-process scan can look at them too.
+     */
+    _evidenceReferencePaths() {
+        const out = [];
+        try {
+            const all = JSON.parse(localStorage.getItem('viperCaseEvidence') || '{}');
+            const list = Array.isArray(all[this.caseNumber]) ? all[this.caseNumber] : [];
+            for (const ev of list) {
+                if (!ev || ev.released || !(ev.referenceOnly || ev.storageMode === 'reference')) continue;
+                const files = Array.isArray(ev.files) ? ev.files : [];
+                const zips = files.filter(f => f && f.path && /\.zip$/i.test(String(f.path)));
+                zips.forEach(f => out.push(String(f.path)));
+                // A linked folder. When only ZIP files were picked, sourcePath
+                // is just the folder they sit in (e.g. Downloads) — skip it.
+                const dirOf = (p) => String(p).replace(/[\\/][^\\/]*$/, '').toLowerCase();
+                const src = ev.sourcePath ? String(ev.sourcePath) : '';
+                const onlyPickedZips = files.length > 0 && zips.length === files.length
+                    && zips.every(f => dirOf(f.path) === src.replace(/[\\/]+$/, '').toLowerCase());
+                if (src && !onlyPickedZips && !/\.[a-z0-9]{1,5}$/i.test(src)) out.push(src);
+            }
+        } catch (e) { console.warn('Discord: evidence links unreadable', e); }
+        return Array.from(new Set(out)).slice(0, 200);
+    }
+
+    /**
+     * Scan Evidence/ + Warrants/Production/ (and linked Evidence) for
+     * Discord warrant ZIPs/folders.
      */
     async scanForWarrants() {
         if (!window.electronAPI?.discordWarrantScan) return;
         try {
             const result = await window.electronAPI.discordWarrantScan({
                 caseNumber: this.caseNumber,
-                caseId: this.caseId
+                caseId: this.caseId,
+                extraPaths: this._evidenceReferencePaths()
             });
             console.log('[DiscordWarrant] scan result:', result);
             if (result.success && result.files.length > 0) {

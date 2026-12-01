@@ -229,15 +229,43 @@ class DiscordWarrantParser {
         };
         walk(folderPath, '');
 
+        // Files copied into Evidence with Field Security on are encrypted
+        // one by one (VIPENC) — decrypt on read when we can.
+        const sec = options && options.security;
+        const LOCKED_MSG = 'These Discord files are protected by Field Security. Unlock Field Security, then import again.';
+        const plain = (buf) => {
+            if (buf && sec && typeof sec.isEncryptedBuffer === 'function' && sec.isEncryptedBuffer(buf)) {
+                if (sec.isUnlocked && !sec.isUnlocked()) throw new Error(LOCKED_MSG);
+                return sec.decryptBuffer(buf);
+            }
+            return buf;
+        };
+        // Fail up front rather than "0 messages" when the files are sealed
+        // and cannot be opened (the per-file readers swallow read errors).
+        if (!sec || (sec.isUnlocked && !sec.isUnlocked())) {
+            const MAGIC = Buffer.from('VIPENC');
+            const sample = allFiles.filter(f => /\.(html?|json|csv|txt)$/i.test(f)).slice(0, 5);
+            for (const f of sample) {
+                try {
+                    const fd = fs.openSync(path.join(folderPath, f), 'r');
+                    const b = Buffer.alloc(6);
+                    let n = 0;
+                    try { n = fs.readSync(fd, b, 0, 6, 0); } finally { fs.closeSync(fd); }
+                    if (n === 6 && b.equals(MAGIC)) throw new Error(LOCKED_MSG);
+                } catch (e) {
+                    if (e && e.message === LOCKED_MSG) throw e;
+                }
+            }
+        }
         const readText = (name) => {
             const fp = path.join(folderPath, name);
             if (!fs.existsSync(fp)) return null;
-            return fs.readFileSync(fp, 'utf8');
+            return plain(fs.readFileSync(fp)).toString('utf8');
         };
         const readBinary = (name) => {
             const fp = path.join(folderPath, name);
             if (!fs.existsSync(fp)) return null;
-            return fs.readFileSync(fp);
+            return plain(fs.readFileSync(fp));
         };
 
         if (DiscordReturnParser.detect(allFiles).match) {
@@ -245,6 +273,17 @@ class DiscordWarrantParser {
                 openStream: async (name) => {
                     const fp = path.join(folderPath, name);
                     if (!fs.existsSync(fp)) return null;
+                    if (sec && typeof sec.isEncryptedBuffer === 'function') {
+                        let head = Buffer.alloc(0);
+                        try {
+                            const fd = fs.openSync(fp, 'r');
+                            try { const b = Buffer.alloc(16); head = b.subarray(0, fs.readSync(fd, b, 0, 16, 0)); }
+                            finally { fs.closeSync(fd); }
+                        } catch (_) { /* fall through to a plain stream */ }
+                        if (head.length && sec.isEncryptedBuffer(head)) {
+                            return require('stream').Readable.from([plain(fs.readFileSync(fp))]);
+                        }
+                    }
                     return fs.createReadStream(fp, { highWaterMark: 1 << 18 });
                 }
             });

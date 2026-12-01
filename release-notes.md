@@ -1,7 +1,5 @@
-V.I.P.E.R. 5.6.8 - Prosecution Intake / Discovery Checklist
+V.I.P.E.R. 5.6.9 - Discord imports from linked Evidence
 
-- New, optional Intake / Discovery Checklist on a case's Prosecution tab. Click "Add Intake Checklist" to track what has gone to the prosecutor.
-- The header fills in from the case (defendants, your agency, agency case number, court case number). Everything stays editable.
-- Mark each item N/A, In File, Requested or Other, with an optional detail line. The card shows how many items are complete, requested or still open.
-- "Save PDF to case Forms" adds a filled checklist to the case's Forms folder for the DA packet (encrypted under Field Security). Save as, Open and Print are also available.
-- The checklist includes a general reminder about ongoing discovery obligations. It does not cite any state's rules.
+- The Discord tab now finds Discord exports you added on the Evidence tab as "Reference only" (linked, not copied). With Field Security on, large ZIPs are added this way, so the Discord tab did not offer them before. Linked items show a link icon.
+- Unzipped Discord folders copied into Evidence with Field Security on now import all chat messages, photos and videos. If Field Security is locked, VIPER asks you to unlock it instead of importing nothing.
+- The update notice now lists what changed in each new version.

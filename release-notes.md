@@ -1,5 +1,4 @@
-V.I.P.E.R. 5.6.9 - Discord imports from linked Evidence
+V.I.P.E.R. 5.6.10 - Arkansas RMS import reads offender names with Jr, Sr, II
 
-- The Discord tab now finds Discord exports you added on the Evidence tab as "Reference only" (linked, not copied). With Field Security on, large ZIPs are added this way, so the Discord tab did not offer them before. Linked items show a link icon.
-- Unzipped Discord folders copied into Evidence with Field Security on now import all chat messages, photos and videos. If Field Security is locked, VIPER asks you to unlock it instead of importing nothing.
-- The update notice now lists what changed in each new version.
+- Arkansas incident report imports now bring in arrestees and offenders whose names carry a suffix such as Jr, Sr, II, III or IV (for example "SMITH Jr, JOHN A"). Before, these people were held back with a "Name not read" warning and never reached the Suspects tab.
+- People listed under Others Involved with a typed role such as "Witness" are now filed as witnesses instead of other persons.

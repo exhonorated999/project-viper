@@ -865,6 +865,8 @@
         body.light-mode .w-64 span,
         body.light-mode .w-64 div { color: inherit !important; }
     </style>
+    <!-- Theme contrast safety net — keep LAST in <head> (see the file header) -->
+    <link rel="stylesheet" href="modules/theme-contrast.css">
 </head>
 <body class="text-white">
     <div class="flex h-screen hex-pattern">
@@ -7283,19 +7285,27 @@
                 // Every alert is listed. The box is about three cards tall and
                 // scrolls — the old "+N more" line was text, not a button, so
                 // the alerts past the third could not be reached at all.
-                let html = expiredOrders.map(item => `
-                    <div data-prtt-alert class="mb-3 p-3 bg-red-500/10 border border-red-500/40 rounded-lg text-left cursor-pointer hover:bg-red-500/20 transition-colors" onclick="openCaseDetail(${item.caseId})">
+                let html = expiredOrders.map(item => {
+                    const soon = item.days < 0;
+                    const tone = soon
+                        ? { box: 'bg-amber-500/10 border-amber-500/40 hover:bg-amber-500/20', text: 'text-amber-400', btn: 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/30' }
+                        : { box: 'bg-red-500/10 border-red-500/40 hover:bg-red-500/20', text: 'text-red-400', btn: 'bg-red-500/15 border-red-500/40 text-red-300 hover:bg-red-500/30' };
+                    const when = soon ? (item.days === -1 ? 'expires tomorrow' : 'expires in ' + (-item.days) + 'd')
+                        : item.days === 0 ? 'expires today' : item.days + 'd expired';
+                    return `
+                    <div data-prtt-alert class="mb-3 p-3 ${tone.box} border rounded-lg text-left cursor-pointer transition-colors" onclick="openCaseDetail(${item.caseId})">
                         <div class="flex items-center justify-between mb-1">
-                            <span class="text-sm font-medium text-red-400">Case ${caseTextEsc(item.caseNumber)}</span>
-                            <span class="text-xs text-red-400">${item.days === 0 ? 'expires today' : item.days + 'd expired'}</span>
+                            <span class="text-sm font-medium ${tone.text}">Case ${caseTextEsc(item.caseNumber)}</span>
+                            <span class="text-xs ${tone.text}">${when}</span>
                         </div>
-                        <div class="text-xs text-gray-300">PRTT order${item.warrant.issuedTo ? ' → ' + caseTextEsc(item.warrant.issuedTo) : ''}</div>
+                        <div class="text-xs text-gray-300">${caseTextEsc(item.noun || 'PRTT order')}${item.warrant.issuedTo ? ' → ' + caseTextEsc(item.warrant.issuedTo) : ''}</div>
                         <div class="flex items-center justify-between gap-2 mt-1">
-                            <span class="text-xs text-gray-400">${item.days === 0 ? 'Expires' : 'Expired'}: ${new Date(item.warrant.expirationDate + 'T00:00:00').toLocaleDateString()}</span>
-                            <button type="button" data-prtt-ack onclick="event.stopPropagation(); acknowledgePrttExpiration(${JSON.stringify(String(item.caseNumber)).replace(/"/g, '&quot;')}, ${JSON.stringify(item.warrant.id).replace(/"/g, '&quot;')})" class="px-2 py-1 rounded text-xs font-medium bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/30 transition-colors">Acknowledge</button>
+                            <span class="text-xs text-gray-400">${item.days <= 0 ? 'Expires' : 'Expired'}: ${new Date(item.warrant.expirationDate + 'T00:00:00').toLocaleDateString()}</span>
+                            <button type="button" data-prtt-ack onclick="event.stopPropagation(); acknowledgePrttExpiration(${JSON.stringify(String(item.caseNumber)).replace(/"/g, '&quot;')}, ${JSON.stringify(item.warrant.id).replace(/"/g, '&quot;')})" class="px-2 py-1 rounded text-xs font-medium border ${tone.btn} transition-colors">Acknowledge</button>
                         </div>
                     </div>
-                `).join('');
+                `;
+                }).join('');
                 html += overdueWarrants.map(item => `
                     <div class="mb-3 p-3 bg-viper-orange/10 border border-viper-orange/30 rounded-lg text-left cursor-pointer hover:bg-viper-orange/20 transition-colors" onclick="openCaseDetail(${item.caseId})">
                         <div class="flex items-center justify-between mb-1">
@@ -8217,6 +8227,9 @@
         // it (or closes the order out). The rule — including "an extended
         // order alerts again on its new date" — is WarrantStatus's, shared
         // with the case page.
+        // Preservation requests may carry an expiration date too; for those
+        // the reminder starts 10 days ahead (days < 0 below = still upcoming)
+        // and survives a close-out.
         function getExpiredOrdersList() {
             const allWarrants = JSON.parse(localStorage.getItem('viperCaseWarrants')) || {};
             const allCases = JSON.parse(localStorage.getItem('viperCases')) || [];
@@ -8230,12 +8243,14 @@
                         caseNumber,
                         warrant,
                         caseId: caseInfo ? caseInfo.id : null,
-                        days: -WarrantStatus.daysUntilExpiration(warrant), // 0 = expires today
+                        days: -WarrantStatus.daysUntilExpiration(warrant), // 0 = expires today, <0 = upcoming
+                        noun: WarrantStatus.expiryNoun ? WarrantStatus.expiryNoun(warrant) : 'PRTT order',
                     });
                 });
             });
-            // Expiring today first, then the most recently lapsed.
-            out.sort((a, b) => a.days - b.days);
+            // Expiring today first, then the most recently lapsed, then the
+            // upcoming ones soonest first.
+            out.sort((a, b) => ((a.days < 0) - (b.days < 0)) || (a.days >= 0 ? a.days - b.days : b.days - a.days));
             return out;
         }
 
@@ -8261,13 +8276,16 @@
                     warrant_id: warrant.id,
                     type: warrant.type,
                     expiration_date: warrant.expirationDate,
+                    stage: warrant.expirationAcknowledgedStage || null,
                     from: 'dashboard',
                 });
             } catch (_) {}
             updateWarrantAlerts();
             try { updateNotificationBadge(); } catch (_) {}
             if (document.getElementById('bellDropdown')) { try { renderBellDropdown(); } catch (_) {} }
-            if (typeof viperToast === 'function') viperToast('Alert acknowledged. The expiration date stays on the warrant.', 'success');
+            if (typeof viperToast === 'function') viperToast(warrant.expirationAcknowledgedStage === 'soon'
+                ? 'Reminder acknowledged. You will be alerted again on the expiration date.'
+                : 'Alert acknowledged. The expiration date stays on the warrant.', 'success');
         }
 
         function closeBellDropdown() {
@@ -8340,28 +8358,33 @@
             try { expired = getExpiredOrdersList(); } catch (_) {}
             if (expired.length) {
                 anything = true;
-                body.appendChild(_bellSectionTitle('Expired PRTT Orders (' + expired.length + ')'));
+                const allLapsedPrtt = expired.every(i => i.days >= 0 && (i.noun || 'PRTT order') === 'PRTT order');
+                body.appendChild(_bellSectionTitle((allLapsedPrtt ? 'Expired PRTT Orders (' : 'Expiring / Expired Orders (') + expired.length + ')'));
                 expired.forEach(item => {
+                    const soon = item.days < 0;
+                    const col = soon ? '#f59e0b' : '#f87171';
                     const row = document.createElement('div');
                     row.setAttribute('data-prtt-bell', '');
-                    row.style.cssText = 'border:1px solid rgba(248,113,113,.3);border-radius:10px;padding:11px 13px;'
+                    row.style.cssText = 'border:1px solid ' + (soon ? 'rgba(245,158,11,.35)' : 'rgba(248,113,113,.3)') + ';border-radius:10px;padding:11px 13px;'
                         + 'margin-bottom:9px;background:#151b28;cursor:pointer;';
                     const top = document.createElement('div');
                     top.style.cssText = 'display:flex;align-items:center;gap:8px;';
-                    const icon = document.createElement('span'); icon.style.color = '#f87171'; icon.textContent = '\u26A0';
+                    const icon = document.createElement('span'); icon.style.color = col; icon.textContent = '\u26A0';
                     const cn = document.createElement('span');
                     cn.style.cssText = 'color:#fff;font-size:13.5px;font-weight:600;';
                     cn.textContent = 'Case ' + item.caseNumber;
                     const when = document.createElement('span');
-                    when.style.cssText = 'margin-left:auto;color:#f87171;font-size:12px;';
-                    when.textContent = item.days === 0 ? 'expires today' : item.days + 'd expired';
-                    top.append(icon, cn, when, _bellRemoveBtn(
-                        'Remove from list (acknowledges the expiration)',
-                        () => acknowledgePrttExpiration(item.caseNumber, item.warrant.id)));
+                    when.style.cssText = 'margin-left:auto;color:' + col + ';font-size:12px;';
+                    when.textContent = soon ? (item.days === -1 ? 'expires tomorrow' : 'expires in ' + (-item.days) + 'd')
+                        : item.days === 0 ? 'expires today' : item.days + 'd expired';
+                    const ackFn = () => acknowledgePrttExpiration(item.caseNumber, item.warrant.id);
+                    top.append(icon, cn, when, soon
+                        ? _bellRemoveBtn('Remove from list (reminds again on the expiration date)', ackFn)
+                        : _bellRemoveBtn('Remove from list (acknowledges the expiration)', ackFn));
                     const sub = document.createElement('div');
                     sub.style.cssText = 'display:flex;align-items:center;gap:8px;color:#9aa4b2;font-size:12px;margin-top:5px;';
                     const what = document.createElement('span');
-                    what.textContent = 'PRTT order' + (item.warrant.issuedTo ? ' to ' + item.warrant.issuedTo : '');
+                    what.textContent = (item.noun || 'PRTT order') + (item.warrant.issuedTo ? ' to ' + item.warrant.issuedTo : '');
                     const ack = document.createElement('button');
                     ack.type = 'button';
                     ack.textContent = 'Acknowledge';

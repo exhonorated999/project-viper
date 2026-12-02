@@ -132,6 +132,13 @@ ok('agenda unknown case keeps number, no id', (a => a.caseNumber === 'GONE-1' &&
 ok('agenda returned warrant skipped', !/w2/.test(kinds));
 ok('agenda includes PRTT expiry (returned but not closed out)', /prtt:w3/.test(kinds));
 ok('agenda skips closed-out PRTT', !/w4/.test(kinds));
+const agP = D.agendaItems({ tasks: [], cases: [], days: 7, now: NOW, WarrantStatus: WS, warrants: { 'C-8': [
+    { id: 'p1', type: 'preservation', closedOut: true, issuedTo: 'Snap Inc.', expirationDate: '2026-11-17' },
+    { id: 'p2', type: 'preservation', closedOut: true, expirationDate: '' },
+] } });
+ok('agenda includes a closed-out preservation expiry', agP.length === 1 && agP[0].id === 'p1' && agP[0].kind === 'prtt');
+ok('agenda preservation wording', agP[0].title === 'Preservation expires (Snap Inc.)' && agP[0].kindLabel === 'Preservation');
+ok('agenda PRTT kindLabel', ag.find(a => a.id === 'w3').kindLabel === 'PRTT order');
 const ag2 = D.agendaItems({ tasks, warrants, cases: [], days: 7, now: NOW, WarrantStatus: WS, include: { tasks: false, court: true, warrants: false } });
 ok('agenda include filters', ag2.length === 1 && ag2[0].kind === 'court');
 ok('agenda case id null when no case', ag.find(a => a.id === 't1').caseId === null);

@@ -303,13 +303,16 @@
                             });
                         }
                     }
-                    if (!w.closedOut && WS.hasExpiration && WS.hasExpiration(w) && !(WS.isExpirationAcknowledged && WS.isExpirationAcknowledged(w))) {
+                    const isPresW = String(w.type || '').toLowerCase() === 'preservation';
+                    if ((!w.closedOut || isPresW) && WS.hasExpiration && WS.hasExpiration(w) && !(WS.isExpirationAcknowledged && WS.isExpirationAcknowledged(w))) {
                         const de = WS.daysUntilExpiration(w, now);
                         if (de !== null && de !== undefined && de >= 0 && de <= days) {
+                            const noun = WS.expiryNoun ? WS.expiryNoun(w) : 'PRTT order';
                             out.push({
                                 kind: 'prtt', id: w.id, date: parseDate(String(w.expirationDate).slice(0, 10)) || now,
                                 days: de, overdue: false,
-                                title: 'PRTT order expires' + (w.issuedTo ? ' (' + w.issuedTo + ')' : ''),
+                                kindLabel: noun,
+                                title: noun + ' expires' + (w.issuedTo ? ' (' + w.issuedTo + ')' : ''),
                                 caseId: c ? c.id : null, caseNumber: cn,
                             });
                         }

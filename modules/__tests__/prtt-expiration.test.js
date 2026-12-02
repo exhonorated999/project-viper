@@ -68,7 +68,7 @@ function isoDay(offset) {
 function makeEl(id) {
     const cls = new Set();
     return {
-        id, innerHTML: '', textContent: '', value: '', required: false,
+        id, innerHTML: '', textContent: '', value: '', required: false, focus() {},
         classList: {
             toggle(c, on) { if (on === undefined) on = !cls.has(c); if (on) cls.add(c); else cls.delete(c); return on; },
             add(c) { cls.add(c); }, remove(c) { cls.delete(c); }, contains(c) { return cls.has(c); },
@@ -267,14 +267,17 @@ section('dashboard: bad rows in storage do not break the card');
 function casePage(warrants) {
     const ids = ['warrantType', 'warrantDateSignedField', 'warrantDueDateField', 'warrantExpirationField',
         'warrantCourtFieldsRow', 'warrantCourtLevelRow', 'warrantExpirationDate', 'warrantDatesRow',
-        'warrantDateServedLabel', 'warrantFileLabel', 'warrantFileButtonText'];
+        'warrantDateServedLabel', 'warrantFileLabel', 'warrantFileButtonText',
+        'warrantExpirationPresets', 'warrantExpirationLabel', 'warrantExpirationHint', 'warrantDateServed',
+        'warrantExpirationOtherDays', 'warrantExpirationPeriodNote'];
     const els = {};
     ids.forEach(id => { els[id] = makeEl(id); });
     els.warrantExpirationField.classList.add('hidden');
+    els.warrantExpirationPresets.classList.add('hidden');
     const calls = { saved: 0, rendered: [], toasts: [], audits: [] };
     const sb = {
-        WarrantStatus, Date, JSON, console,
-        document: { getElementById: (id) => els[id] || null },
+        WarrantStatus, Date, JSON, console, Number, String, Math, isFinite,
+        document: { getElementById: (id) => els[id] || null, querySelectorAll: () => [] },
         caseWarrants: warrants || [],
         currentCase: { id: 501, caseNumber: '26-1001' },
         saveWarrantsToStorage: () => { calls.saved++; },
@@ -339,6 +342,118 @@ section('case page: Acknowledge from the warrant card');
     p2.sb.acknowledgeWarrantExpiration(8);
     eq('a search warrant cannot be "acknowledged" away', p2.calls.saved, 0);
     check('and nothing was written to it', !('expirationAcknowledgedAt' in s));
+}
+
+// ------------------------------------------------------------ preservation
+
+function pres(id, exp, extra) {
+    return Object.assign({ id, type: 'preservation', issuedTo: 'Snap Inc.', dateServed: isoDay(-80), expirationDate: exp,
+        expirationAcknowledgedAt: null, expirationAcknowledgedFor: null, closedOut: true }, extra || {});
+}
+
+section('dashboard: a preservation request reminds 10 days ahead, even when closed out');
+{
+    const d = dashboard(seed({ '26-1001': [pres(101, isoDay(10)), pres(102, isoDay(11)), pres(103, '')] }));
+    d.sb.updateWarrantAlerts();
+    const html = d.els.warrantAlertsList.innerHTML;
+    eq('only the 10-day one alerts', d.els.warrantAlertCount.textContent, '1 Active');
+    check('says "expires in 10d"', html.includes('expires in 10d'));
+    check('names it a preservation', html.includes('Preservation → Snap Inc.'));
+    check('amber, not red', html.includes('text-amber-400') && !html.includes('text-red-400'));
+    eq('list days is negative (upcoming)', d.sb.getExpiredOrdersList()[0].days, -10);
+    eq('noun carried', d.sb.getExpiredOrdersList()[0].noun, 'Preservation');
+}
+
+section('dashboard: order — lapsed/today first, then upcoming soonest');
+{
+    const d = dashboard(seed({ '26-1001': [pres(111, isoDay(9)), pres(112, isoDay(2)), prtt(113, isoDay(-4)), pres(114, isoDay(0))] }));
+    const ids = d.sb.getExpiredOrdersList().map(i => i.warrant.id);
+    eq('sorted', ids.join(','), '114,113,112,111');
+    d.sb.updateWarrantAlerts();
+    const html = d.els.warrantAlertsList.innerHTML;
+    check('today first', html.indexOf('expires today') < html.indexOf('4d expired'));
+    check('upcoming after the lapsed', html.indexOf('4d expired') < html.indexOf('expires in 2d') && html.indexOf('expires in 2d') < html.indexOf('expires in 9d'));
+}
+
+section('dashboard: acknowledging early reminds again on the day');
+{
+    const d = dashboard(seed({ '26-1001': [pres(121, isoDay(5))] }));
+    d.sb.acknowledgePrttExpiration('26-1001', 121);
+    const w = JSON.parse(d.ls.data.viperCaseWarrants)['26-1001'][0];
+    eq('stage soon', w.expirationAcknowledgedStage, 'soon');
+    eq('reminder gone', d.sb.getExpiredOrdersList().length, 0);
+    check('toast says it comes back', d.toasts.some(t => t.kind === 'success' && /again on the expiration date/.test(t.msg)));
+    check('audit has the stage', d.audits.some(a => a.data.stage === 'soon'));
+    const onDay = Object.assign({}, w, { expirationDate: isoDay(0), expirationAcknowledgedFor: isoDay(0) });
+    const d2 = dashboard(seed({ '26-1001': [onDay] }));
+    eq('back on the expiration day', d2.sb.getExpiredOrdersList().length, 1);
+}
+
+section('case page: preservation shows an optional expiration with quick picks');
+{
+    const p = casePage();
+    p.els.warrantType.value = 'preservation';
+    p.sb.warrantTypeChanged();
+    check('expiration field shown', !p.els.warrantExpirationField.classList.contains('hidden'));
+    check('preset row shown', !p.els.warrantExpirationPresets.classList.contains('hidden'));
+    eq('optional for preservation', p.els.warrantExpirationDate.required, false);
+    eq('label', p.els.warrantExpirationLabel.textContent, 'Preservation Expires (optional)');
+    check('hint mentions 10 days', /10 days before/.test(p.els.warrantExpirationHint.textContent));
+    check('dates row is two columns', p.els.warrantDatesRow.classList.contains('grid-cols-2') && !p.els.warrantDatesRow.classList.contains('grid-cols-3'));
+    check('due date hidden', p.els.warrantDueDateField.classList.contains('hidden'));
+
+    // No sent date yet → refuse, explain.
+    p.sb.applyWarrantExpirationPreset(90);
+    eq('no date written without a sent date', p.els.warrantExpirationDate.value, '');
+    check('toast explains', p.calls.toasts.some(t => /Date Sent to Provider/.test(t.m)));
+
+    p.els.warrantDateServed.value = '2026-01-01';
+    p.sb.applyWarrantExpirationPreset(90);
+    eq('90 days from the sent date', p.els.warrantExpirationDate.value, '2026-04-01');
+    p.els.warrantDateServed.value = '2026-01-15';
+    p.sb.warrantSentDateChanged();
+    eq('moves with the sent date', p.els.warrantExpirationDate.value, '2026-04-15');
+    p.els.warrantExpirationOtherDays.value = '45';
+    p.sb.applyWarrantExpirationOther();
+    eq('other: 45 days', p.els.warrantExpirationDate.value, '2026-03-01');
+    eq('other period noted', p.els.warrantExpirationPeriodNote.textContent, '45 days from the sent date');
+    p.els.warrantExpirationOtherDays.value = '-3';
+    p.sb.applyWarrantExpirationOther();
+    eq('a bad count changes nothing', p.els.warrantExpirationDate.value, '2026-03-01');
+    p.sb.warrantExpirationTyped();
+    p.els.warrantDateServed.value = '2026-02-01';
+    p.sb.warrantSentDateChanged();
+    eq('a hand-typed date does not move', p.els.warrantExpirationDate.value, '2026-03-01');
+
+    p.els.warrantType.value = 'prtt';
+    p.sb.warrantTypeChanged();
+    eq('PRTT label back', p.els.warrantExpirationLabel.textContent, 'Order Expires *');
+    check('presets hidden for PRTT', p.els.warrantExpirationPresets.classList.contains('hidden'));
+    eq('required for PRTT', p.els.warrantExpirationDate.required, true);
+}
+
+section('case page: preservation chip and acknowledge');
+{
+    const p = casePage();
+    const soon = p.sb._warrantHeaderChip(pres(131, isoDay(6)));
+    check('reminder window: orange, not red', soon.includes('text-viper-orange') && !soon.includes('text-red-300'));
+    check('closed-out preservation shows its expiry', soon.includes('Expires in 6 days'));
+    check('lapsed: red', p.sb._warrantHeaderChip(pres(132, isoDay(-1))).includes('text-red-300'));
+    check('no date: closed-out wording', p.sb._warrantHeaderChip(pres(133, '')).includes('Closed out (no return expected)'));
+
+    const w = pres(134, isoDay(4));
+    const p2 = casePage([w]);
+    p2.sb.acknowledgeWarrantExpiration(134);
+    eq('stage soon', w.expirationAcknowledgedStage, 'soon');
+    check('toast explains the second reminder', p2.calls.toasts.some(t => /again on the expiration date/.test(t.m)));
+}
+
+section('case page: the form markup');
+{
+    check('preset buttons 30/60/90/180', [30, 60, 90, 180].every(n => CASE.includes('data-exp-preset="' + n + '" onclick="applyWarrantExpirationPreset(' + n + ')"')));
+    check('other-days input', /id="warrantExpirationOtherDays"/.test(CASE));
+    check('sent date drives the preset', /id="warrantDateServed" onchange="warrantSentDateChanged\(\)"/.test(CASE));
+    check('typing a date drops the preset', /id="warrantExpirationDate" oninput="warrantExpirationTyped\(\)"/.test(CASE));
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

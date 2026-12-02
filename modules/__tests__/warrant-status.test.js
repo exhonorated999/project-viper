@@ -223,6 +223,69 @@ eq(W.typeLabel({ type: 'court-order' }), 'Court Order', 'court order type label'
 eq(W.typeLabel({ type: 'custom-thing' }), 'custom-thing', 'an unknown type comes back as stored');
 eq(W.typeLabel({}), 'Warrant', 'no type reads Warrant');
 
+// ── Preservation: optional expiry, reminder 10 days ahead ───────────
+console.log('\n-- preservation expiration --');
+const pres = (offset, extra) => Object.assign({ id: 11, type: 'preservation', expirationDate: offset === null ? '' : localDate(offset) }, extra || {});
+eq(W.hasExpiration({ type: 'preservation' }), true, 'preservation carries an expiration');
+eq(W.expirationRequired({ type: 'preservation' }), false, 'the date is optional for preservation');
+eq(W.expirationRequired({ type: 'prtt' }), true, 'and required for PRTT');
+eq(W.expirationLeadDays({ type: 'preservation' }), 10, 'preservation reminds 10 days ahead');
+eq(W.expirationLeadDays({ type: 'prtt' }), 0, 'PRTT alerts on the day');
+eq(W.expirationLeadDays({ type: 'search' }), 0, 'non-expiring type has no lead');
+eq(W.expiryNoun({ type: 'preservation' }), 'Preservation', 'preservation noun');
+eq(W.expiryNoun({ type: 'prtt' }), 'PRTT order', 'prtt noun');
+
+eq(W.needsExpirationAlert(pres(11)), false, '11 days out → quiet');
+eq(W.needsExpirationAlert(pres(10)), true, '10 days out → reminder');
+eq(W.isExpiringSoon(pres(10)), true, '10 days out is "expiring soon"');
+eq(W.needsExpirationAlert(pres(1)), true, 'tomorrow → reminder');
+eq(W.needsExpirationAlert(pres(0)), true, 'expiration day → alert');
+eq(W.isExpiringSoon(pres(0)), false, 'the day itself is expired, not soon');
+eq(W.needsExpirationAlert(pres(-3)), true, 'lapsed → alert');
+eq(W.needsExpirationAlert(pres(null)), false, 'no date → never alerts');
+eq(W.needsExpirationAlert(prtt(5)), false, 'PRTT keeps alerting only on the day');
+
+// Preservation requests are closed out as soon as they are sent; the
+// expiry reminder must survive that.
+eq(W.needsExpirationAlert(pres(5, { closedOut: true })), true, 'closed-out preservation still gets its expiry reminder');
+eq(W.label(pres(5, { closedOut: true })), 'Expires in 5 days', 'closed-out preservation with a date shows the expiry');
+eq(W.label(pres(null, { closedOut: true })), 'Closed out (no return expected)', 'closed-out preservation without a date reads as before');
+eq(W.label(pres(null)), 'Pending', 'open preservation without a date reads Pending');
+
+// Two-stage acknowledgement: an early ack comes back on the day.
+const pSoon = pres(6);
+W.acknowledgeExpiration(pSoon, '2026-12-01T10:00:00.000Z');
+eq(pSoon.expirationAcknowledgedStage, 'soon', 'ack before the date is stage soon');
+eq(W.needsExpirationAlert(pSoon), false, 'soon-ack hides the reminder');
+eq(W.isExpirationAcknowledged(pSoon), false, 'but is not a final acknowledgement');
+pSoon.expirationDate = localDate(0);
+pSoon.expirationAcknowledgedFor = pSoon.expirationDate; // same date, now reached
+eq(W.needsExpirationAlert(pSoon), true, 'alerts again on the expiration day');
+W.acknowledgeExpiration(pSoon);
+eq(pSoon.expirationAcknowledgedStage, 'expired', 'ack on the day is final');
+eq(W.needsExpirationAlert(pSoon), false, 'final ack hides it');
+const legacyAck = pres(-1, { expirationAcknowledgedAt: '2026-11-01T00:00:00.000Z' });
+legacyAck.expirationAcknowledgedFor = legacyAck.expirationDate;
+eq(W.needsExpirationAlert(legacyAck), false, 'an ack without a stage counts as final');
+// Pinned clock for the stage decision.
+const pinAck = { type: 'preservation', expirationDate: '2026-10-20' };
+W.acknowledgeExpiration(pinAck, '2026-10-14T12:00:00.000Z', new Date(2026, 9, 14, 12));
+eq(pinAck.expirationAcknowledgedStage, 'soon', 'pinned clock decides the stage');
+
+// Preset arithmetic from the "sent to provider" date.
+eq(W.addDays('2026-01-01', 90), '2026-04-01', '90 days from Jan 1');
+eq(W.addDays('2026-01-31', 30), '2026-03-02', 'month rollover');
+eq(W.addDays('2024-02-01', 30), '2024-03-02', 'leap year');
+eq(W.addDays('2026-03-01', 180), '2026-08-28', '180 days across DST');
+eq(W.addDays('2026-11-01', 60), '2026-12-31', '60 days across the November change');
+eq(W.addDays('2026-12-15', 30), '2027-01-14', 'year rollover');
+eq(W.addDays('2026-06-01T00:00', 0), '2026-06-01', 'datetime input accepted');
+eq(W.addDays('', 30), '', 'no start → empty');
+eq(W.addDays('garbage', 30), '', 'bad start → empty');
+eq(W.addDays('2026-06-01', 'x'), '', 'bad count → empty');
+eq(W.addDays('2026-06-01', 1.5), '', 'fractional count → empty');
+eq(JSON.stringify(W.EXPIRATION_PRESET_DAYS), '[30,60,90,180]', 'preset periods');
+
 // ── surface ─────────────────────────────────────────────────────────
 console.log('\n-- module surface --');
 ['isResolved', 'isOpen', 'isOverdue', 'daysOverdue', 'daysUntilDue', 'hasNothingToReceive', 'label',

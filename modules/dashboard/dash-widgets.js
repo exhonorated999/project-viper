@@ -623,7 +623,7 @@
             const meta = [
                 it.caseNumber ? 'Case ' + it.caseNumber : '',
                 it.time ? it.time + (it.timeUTC ? ' UTC' : '') : '',
-                it.kind === 'court' ? 'Court' : it.kind === 'warrant' ? 'Warrant return' : it.kind === 'prtt' ? 'PRTT order' : '',
+                it.kind === 'court' ? 'Court' : it.kind === 'warrant' ? 'Warrant return' : it.kind === 'prtt' ? (it.kindLabel || 'PRTT order') : '',
                 when,
             ].filter(Boolean).join(' · ');
             const isTask = it.kind === 'task' || it.kind === 'court';

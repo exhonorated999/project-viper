@@ -150,6 +150,8 @@ const mainEnv = {
 mainEnv.globalThis = mainEnv;
 // Evidence folder names are cleaned by a helper the handlers share.
 mainEnv._evidenceFolderLib = require('../evidence-folder-name.js');
+// Streamed copy / async listing / cancel registry (large evidence).
+mainEnv._evidenceCopy = require('../evidence-copy.js');
 vm.createContext(mainEnv);
 {
     const a = MAIN.indexOf('function _evidenceFolder(');
@@ -867,7 +869,8 @@ const resetLogs = () => { AUDITS = []; TOASTS = []; RENDERS = []; VIEWS = []; DI
     {
         const CAP_LINE = 'const EVIDENCE_ENCRYPT_MAX_BYTES = 1900 * 1024 * 1024;';
         ok(MAIN.indexOf(CAP_LINE) !== -1, 'the encryption ceiling is still 1.9 GB (under the 2 GB Buffer limit)');
-        const fnA = MAIN.indexOf('function _listEvidenceFolder(');
+        const fnA = MAIN.indexOf('async function _listEvidenceFolder(');
+        ok(fnA !== -1, 'the folder listing is asynchronous (a 100k-file extraction must not freeze the app)');
         const LIST_FN = MAIN.slice(fnA, MAIN.indexOf('\n}\n', fnA) + 3);
         // Test-only: a 10-byte ceiling instead of writing a 1.9 GB file.
         vm.runInContext('const EVIDENCE_ENCRYPT_MAX_BYTES = 10;\n' + LIST_FN + '\n' +
@@ -896,6 +899,14 @@ const resetLogs = () => { AUDITS = []; TOASTS = []; RENDERS = []; VIEWS = []; DI
         eq(dest, at('26-600', 'Evidence', 'Phone', 'files', 'Image', 'a.jpg'), 'Copy keeps the subfolder layout under the case Evidence folder');
         eq(fs.readFileSync(dest).toString(), 'j'.repeat(25), 'a plain copy is byte-identical');
         ok(fs.statSync(dest).size > 10, 'and has no size ceiling (25 bytes > the test ceiling of 10)');
+        ok(!exists(dest + '.viperpart'), 'and no ".viperpart" partial is left next to it');
+        mainEnv._evidenceCopy.cancelJob('job-cancelled');
+        let cerr = null;
+        try { await copyFile(null, { caseNumber: '26-600', evidenceTag: 'Cancelled', sourcePath: jpg.path, jobId: 'job-cancelled' }); }
+        catch (e) { cerr = e; }
+        ok(cerr && /^COPY_CANCELLED:/.test(cerr.message), 'a cancelled job refuses its next file');
+        ok(!exists(at('26-600', 'Evidence', 'Cancelled', 'a.jpg')), 'and copies nothing');
+        mainEnv._evidenceCopy.clearJob('job-cancelled');
 
         securityStub.unlocked = true;
         dest = await copyFile(null, { caseNumber: '26-600', evidenceTag: 'Small', sourcePath: path.join(SRC, 'Extraction', 'report.html') });

@@ -6913,27 +6913,21 @@ ipcMain.handle('audit-log-write', async (event, payload) => {
 // picker and by "Point to where it's stored", which needs the listing of a
 // folder the officer has already chosen (e.g. a Cellebrite Reader package).
 // An unreadable sub-folder is reported, not fatal.
-function _listEvidenceFolder(dirPath) {
-  const files = [];
-  const unreadable = [];
-  const walk = (dir, rel) => {
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (e) { unreadable.push(rel || '.'); return; }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(full, relPath);
-      } else {
-        let size = 0;
-        try { size = fs.statSync(full).size; } catch (_) { unreadable.push(relPath); continue; }
-        files.push({ name: entry.name, path: full, relativePath: relPath, size });
-      }
-    }
-  };
-  walk(dirPath, '');
-  return { folderName: path.basename(dirPath), folderPath: dirPath, files, unreadable };
+// Asynchronous: a phone extraction can hold hundreds of thousands of files,
+// and the old synchronous walk froze the whole app while it ran. Progress
+// goes to the asking window as 'evidence-scan-progress' so it can show
+// "Reading folder… N files".
+const _evidenceCopy = require('./modules/_shared/evidence-copy.js');
+async function _listEvidenceFolder(dirPath, event) {
+  const send = _evidenceCopy.progressSender(event, 'evidence-scan-progress', { folder: path.basename(dirPath) });
+  send({ phase: 'start', files: 0, bytes: 0 }, true);
+  try {
+    return await _evidenceCopy.listFolder(dirPath, {
+      onProgress: (p, force) => send({ phase: 'scan', files: p.files, bytes: p.bytes }, force),
+    });
+  } finally {
+    send({ phase: 'done' }, true);
+  }
 }
 
 ipcMain.handle('evidence-list-folder', async (event, folderPath) => {
@@ -6942,7 +6936,7 @@ ipcMain.handle('evidence-list-folder', async (event, folderPath) => {
     if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) {
       return { success: false, error: 'That folder could not be found.' };
     }
-    return { success: true, ..._listEvidenceFolder(p) };
+    return { success: true, ...(await _listEvidenceFolder(p, event)) };
   } catch (e) {
     return { success: false, error: e.message };
   }
@@ -6968,7 +6962,7 @@ ipcMain.handle('select-evidence-files', async (event, { mode, filters: customFil
 
   if (mode === 'folder') {
     // Recursively collect all files in folder
-    return _listEvidenceFolder(result.filePaths[0]);
+    return _listEvidenceFolder(result.filePaths[0], event);
   }
 
   // files mode — return list of selected files
@@ -6983,10 +6977,12 @@ ipcMain.handle('select-evidence-files', async (event, { mode, filters: customFil
 // Measured: the Node runtime inside Electron refuses readFileSync on anything
 // over 2 GiB (ERR_FS_FILE_TOO_LARGE), so this handler used to fail on every
 // long surveillance video and every phone or computer extraction. An
-// unencrypted copy is now a plain OS file copy — no size limit and no memory
-// cost. Field Security encrypts whole files in memory, so an ENCRYPTED copy
-// still has a ceiling; past it we refuse with a message that points the
-// officer at "Point to where it's stored" instead of failing obscurely.
+// unencrypted copy is now STREAMED (evidence-copy.js) — no size limit, flat
+// memory, byte progress on 'evidence-copy-progress' (tagged with the
+// caller's jobId) and cancellable through 'evidence-copy-cancel'. Field
+// Security encrypts whole files in memory, so an ENCRYPTED copy still has a
+// ceiling; past it we refuse with a message that points the officer at
+// "Point to where it's stored" instead of failing obscurely.
 const EVIDENCE_ENCRYPT_MAX_BYTES = 1900 * 1024 * 1024;
 // Every evidence folder name from the renderer goes through this: the name now
 // carries the item's free-text description, so it must stay one safe segment.
@@ -6996,7 +6992,7 @@ function _evidenceFolder(tag) {
   if (!f) throw new Error('Invalid evidence folder name');
   return f;
 }
-ipcMain.handle('copy-evidence-file', async (event, { caseNumber, evidenceTag, sourcePath, relativePath }) => {
+ipcMain.handle('copy-evidence-file', async (event, { caseNumber, evidenceTag, sourcePath, relativePath, jobId }) => {
   try {
     const fileName = relativePath || path.basename(sourcePath);
     const evidenceDir = path.join(casesDir, caseNumber, 'Evidence', _evidenceFolder(evidenceTag));
@@ -7007,23 +7003,54 @@ ipcMain.handle('copy-evidence-file', async (event, { caseNumber, evidenceTag, so
     const destDir = path.dirname(destPath);
     fs.mkdirSync(destDir, { recursive: true });
 
+    const send = _evidenceCopy.progressSender(event, 'evidence-copy-progress', { jobId: jobId == null ? null : String(jobId), file: fileName });
     const encrypting = !!(security && security.isEnabled() && security.isUnlocked());
     if (!encrypting) {
-      await fs.promises.copyFile(sourcePath, destPath);
+      const ac = _evidenceCopy.beginJob(jobId);
+      try {
+        await _evidenceCopy.streamCopy(sourcePath, destPath, {
+          signal: ac.signal,
+          onProgress: (done, total) => send({ fileBytesDone: done, fileBytes: total }),
+        });
+      } finally {
+        _evidenceCopy.endJob(jobId);
+      }
       return destPath;
     }
 
+    if (_evidenceCopy.isCancelled(jobId)) throw new Error('COPY_CANCELLED: The copy was cancelled.');
     const size = (await fs.promises.stat(sourcePath)).size;
     if (size > EVIDENCE_ENCRYPT_MAX_BYTES) {
       const gb = (size / (1024 * 1024 * 1024)).toFixed(1);
       throw new Error(`TOO_LARGE_TO_ENCRYPT: "${path.basename(sourcePath)}" is ${gb} GB, too large to encrypt into the case folder while Field Security is on. Choose "Reference only — do not copy" for this evidence instead.`);
     }
+    send({ fileBytesDone: 0, fileBytes: size, encrypting: true }, true);
     const buffer = await fs.promises.readFile(sourcePath);
     await fs.promises.writeFile(destPath, security.encryptBuffer(buffer));
+    send({ fileBytesDone: size, fileBytes: size, encrypting: true }, true);
     return destPath;
   } catch (error) {
-    console.error('Failed to copy evidence file:', error);
+    if (!/^COPY_CANCELLED:/.test(String(error && error.message))) console.error('Failed to copy evidence file:', error);
     throw error;
+  }
+});
+
+// Cancel a running evidence copy (Cancel button on the progress window).
+// The job stays cancelled, so the renderer's next per-file call refuses too;
+// 'evidence-copy-clear' forgets it once the renderer has cleaned up.
+ipcMain.handle('evidence-copy-cancel', async (event, jobId) => ({ success: _evidenceCopy.cancelJob(jobId) }));
+ipcMain.handle('evidence-copy-clear', async (event, jobId) => { _evidenceCopy.clearJob(jobId); return { success: true }; });
+
+// Free space on the drive that holds this case's folder — checked before a
+// copy starts, so a 200 GB extraction fails up front, not 90% of the way in.
+ipcMain.handle('evidence-free-space', async (event, { caseNumber } = {}) => {
+  try {
+    const cn = String(caseNumber || '');
+    const target = (cn && !/[\\/]/.test(cn) && cn !== '.' && cn !== '..') ? path.join(casesDir, cn) : casesDir;
+    const free = await _evidenceCopy.freeBytes(target);
+    return { success: free != null, freeBytes: free, path: target };
+  } catch (e) {
+    return { success: false, error: e.message };
   }
 });
 
@@ -11572,7 +11599,7 @@ ipcMain.handle('cellebrite-close', async () => {
   return { success: true };
 });
 
-ipcMain.handle('copy-cellebrite-folder', async (event, { sourcePath, caseNumber, evidenceTag }) => {
+ipcMain.handle('copy-cellebrite-folder', async (event, { sourcePath, caseNumber, evidenceTag, jobId }) => {
   try {
     // Uses the real case-data root. This used to re-declare casesDir as
     // userData/cases, so on a portable install or a moved case folder the
@@ -11580,57 +11607,49 @@ ipcMain.handle('copy-cellebrite-folder', async (event, { sourcePath, caseNumber,
     const destDir = path.join(casesDir, caseNumber, 'Evidence', _evidenceFolder(evidenceTag));
     fs.mkdirSync(destDir, { recursive: true });
 
-    // Recursively enumerate source files
-    const allFiles = [];
-    const walk = (dir, rel) => {
-      const items = fs.readdirSync(dir);
-      for (const item of items) {
-        const full = path.join(dir, item);
-        const relPath = rel ? `${rel}/${item}` : item;
-        const stat = fs.statSync(full);
-        if (stat.isDirectory()) {
-          walk(full, relPath);
-        } else {
-          allFiles.push({ src: full, rel: relPath, size: stat.size });
-        }
-      }
-    };
-    walk(sourcePath, '');
+    // Enumerate asynchronously (a report folder can hold 100k+ files) and
+    // stream every file; progress is throttled and cancellable by jobId.
+    const listed = await _listEvidenceFolder(sourcePath, event);
+    const allFiles = listed.files.map(f => ({ src: f.path, rel: f.relativePath, size: f.size }));
 
     const totalSize = allFiles.reduce((s, f) => s + f.size, 0);
+    await _evidenceCopy.ensureSpace(destDir, totalSize);
     let copiedSize = 0;
     const fileRecords = [];
     let readerExePath = null;
     let ufdrPath = null;
+    const send = _evidenceCopy.progressSender(event, 'cellebrite-copy-progress', { jobId: jobId == null ? null : String(jobId) });
 
-    // Copy each file using streams for memory efficiency
-    for (const file of allFiles) {
-      const destFile = path.join(destDir, file.rel);
-      fs.mkdirSync(path.dirname(destFile), { recursive: true });
+    try {
+      for (let i = 0; i < allFiles.length; i++) {
+        const file = allFiles[i];
+        const destFile = path.join(destDir, file.rel);
+        const ac = _evidenceCopy.beginJob(jobId);
+        const before = copiedSize;
+        try {
+          await _evidenceCopy.streamCopy(file.src, destFile, {
+            signal: ac.signal,
+            onProgress: (done) => {
+              copiedSize = before + done;
+              send({ percent: totalSize ? Math.floor((copiedSize / totalSize) * 100) : 100, copiedSize, totalSize, currentFile: file.rel, filesDone: i, fileCount: allFiles.length });
+            },
+          });
+        } finally {
+          _evidenceCopy.endJob(jobId);
+        }
+        copiedSize = before + file.size;
+        send({ percent: totalSize ? Math.floor((copiedSize / totalSize) * 100) : 100, copiedSize, totalSize, currentFile: file.rel, filesDone: i + 1, fileCount: allFiles.length }, i === allFiles.length - 1);
 
-      // Stream copy
-      await new Promise((resolve, reject) => {
-        const rs = fs.createReadStream(file.src);
-        const ws = fs.createWriteStream(destFile);
-        rs.on('data', (chunk) => {
-          copiedSize += chunk.length;
-          // Send progress to renderer
-          const pct = Math.round((copiedSize / totalSize) * 100);
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('cellebrite-copy-progress', { percent: pct, copiedSize, totalSize, currentFile: file.rel });
-          }
-        });
-        rs.on('error', reject);
-        ws.on('error', reject);
-        ws.on('finish', resolve);
-        rs.pipe(ws);
-      });
+        fileRecords.push({ name: path.basename(file.rel), path: destFile, size: file.size, type: '' });
 
-      fileRecords.push({ name: path.basename(file.rel), path: destFile, size: file.size, type: '' });
-
-      const lower = path.basename(file.rel).toLowerCase();
-      if (lower === 'cellebritereader.exe') readerExePath = destFile;
-      if (lower.endsWith('.ufdr')) ufdrPath = destFile;
+        const lower = path.basename(file.rel).toLowerCase();
+        if (lower === 'cellebritereader.exe') readerExePath = destFile;
+        if (lower.endsWith('.ufdr')) ufdrPath = destFile;
+      }
+    } catch (e) {
+      // Nothing is filed on failure — remove what this call copied.
+      for (const r of fileRecords) { try { await fs.promises.unlink(r.path); } catch (_) {} }
+      throw e;
     }
 
     return {
@@ -11642,8 +11661,9 @@ ipcMain.handle('copy-cellebrite-folder', async (event, { sourcePath, caseNumber,
       ufdrPath
     };
   } catch (error) {
-    console.error('Copy Cellebrite folder failed:', error);
-    return { success: false, error: error.message };
+    const cancelled = /^COPY_CANCELLED:/.test(String(error && error.message));
+    if (!cancelled) console.error('Copy Cellebrite folder failed:', error);
+    return { success: false, cancelled, error: error.message };
   }
 });
 
@@ -15728,7 +15748,9 @@ ipcMain.handle('datapilot-folder-size', async (event, { folderPath }) => {
  *
  * Returns { success, destPath, fileCount, totalBytes }
  */
-ipcMain.handle('datapilot-copy-to-evidence', async (event, { caseNumber, evidenceTag, sourcePath }) => {
+ipcMain.handle('datapilot-copy-to-evidence', async (event, { caseNumber, evidenceTag, sourcePath, jobId }) => {
+  let signal = null;
+  const written = [];   // files this call created — removed again if it fails or is cancelled
   try {
     if (!caseNumber || !evidenceTag || !sourcePath) {
       return { success: false, error: 'Missing caseNumber, evidenceTag, or sourcePath' };
@@ -15736,79 +15758,51 @@ ipcMain.handle('datapilot-copy-to-evidence', async (event, { caseNumber, evidenc
     if (!fs.existsSync(sourcePath)) {
       return { success: false, error: 'Source folder no longer exists: ' + sourcePath };
     }
+    if (jobId) signal = _evidenceCopy.beginJob(jobId).signal;
 
     // Sanitize tag for filesystem use
     const safeTag = _evidenceFolderLib.safeSegment(evidenceTag) || `datapilot_${Date.now()}`;
     const destRoot = path.join(casesDir, caseNumber, 'Evidence', safeTag);
-    fs.mkdirSync(destRoot, { recursive: true });
+    await fs.promises.mkdir(destRoot, { recursive: true });
 
-    // Two-pass: count first so progress UI knows the total.
-    const allFiles = [];
-    let totalBytes = 0;
-    const collect = (dir, relBase) => {
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const ent of entries) {
-        const full = path.join(dir, ent.name);
-        const rel  = relBase ? path.join(relBase, ent.name) : ent.name;
-        try {
-          if (ent.isDirectory()) collect(full, rel);
-          else if (ent.isFile()) {
-            const st = fs.statSync(full);
-            allFiles.push({ src: full, rel, size: st.size });
-            totalBytes += st.size;
-          }
-        } catch (_) { /* skip */ }
-      }
-    };
-    collect(sourcePath, '');
+    // Count first (async walk, never blocks the main process) so the progress UI knows the total.
+    const listing = await _listEvidenceFolder(sourcePath, event);
+    const allFiles = listing.files.map(f => ({ src: f.path, rel: f.relativePath, size: f.size }));
+    const totalBytes = allFiles.reduce((s, f) => s + (f.size || 0), 0);
+    await _evidenceCopy.ensureSpace(destRoot, totalBytes);
 
-    const sender = event.sender;
-    const send = (payload) => {
-      try { if (sender && !sender.isDestroyed()) sender.send('datapilot-copy-progress', payload); } catch (_) {}
-    };
-
-    send({ phase: 'start', filesDone: 0, fileCount: allFiles.length, bytesDone: 0, totalBytes });
+    const send = _evidenceCopy.progressSender(event, 'datapilot-copy-progress', jobId ? { jobId } : {});
+    send({ phase: 'start', filesDone: 0, fileCount: allFiles.length, bytesDone: 0, totalBytes }, true);
 
     let bytesDone = 0;
-    let lastEmit = 0;
     const encryptOn = security && security.isEnabled() && security.isUnlocked();
+    const ENCRYPT_IN_MEMORY_MAX = 256 * 1024 * 1024;
 
     for (let i = 0; i < allFiles.length; i++) {
+      if (signal && signal.aborted) throw _evidenceCopy.cancelledError();
       const f = allFiles[i];
       const dest = path.join(destRoot, f.rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const base = bytesDone;
+      const report = (done) => send({
+        phase: 'copy', filesDone: i, fileCount: allFiles.length,
+        bytesDone: base + done, totalBytes, currentFile: f.rel
+      });
 
-      if (encryptOn) {
-        // Field Security: read+encrypt+write (small files only safe in memory; cap at 256MB)
-        if (f.size > 256 * 1024 * 1024) {
-          // Too large to encrypt in-memory — copy raw and warn
-          fs.copyFileSync(f.src, dest);
-        } else {
-          const buf = fs.readFileSync(f.src);
-          fs.writeFileSync(dest, security.encryptBuffer(buf));
-        }
+      if (encryptOn && f.size <= ENCRYPT_IN_MEMORY_MAX) {
+        // Field Security: read+encrypt+write in memory (bounded size), async so the UI stays live.
+        await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+        const buf = await fs.promises.readFile(f.src);
+        await fs.promises.writeFile(dest, security.encryptBuffer(buf));
       } else {
-        fs.copyFileSync(f.src, dest);
+        // Plain copy, or too large to encrypt in memory: stream it in chunks.
+        await _evidenceCopy.streamCopy(f.src, dest, { signal, onProgress: (done) => report(done) });
       }
+      written.push(dest);
       bytesDone += f.size;
-
-      // Throttle progress events to ~10/s
-      const now = Date.now();
-      if (now - lastEmit > 100 || i === allFiles.length - 1) {
-        send({
-          phase: 'copy',
-          filesDone: i + 1,
-          fileCount: allFiles.length,
-          bytesDone,
-          totalBytes,
-          currentFile: f.rel
-        });
-        lastEmit = now;
-      }
+      send({ phase: 'copy', filesDone: i + 1, fileCount: allFiles.length, bytesDone, totalBytes, currentFile: f.rel }, i === allFiles.length - 1);
     }
 
-    send({ phase: 'done', filesDone: allFiles.length, fileCount: allFiles.length, bytesDone, totalBytes });
+    send({ phase: 'done', filesDone: allFiles.length, fileCount: allFiles.length, bytesDone, totalBytes }, true);
 
     return {
       success: true,
@@ -15817,8 +15811,12 @@ ipcMain.handle('datapilot-copy-to-evidence', async (event, { caseNumber, evidenc
       totalBytes
     };
   } catch (error) {
-    console.error('Datapilot copy-to-evidence error:', error);
-    return { success: false, error: error.message };
+    const cancelled = error && error.code === 'COPY_CANCELLED';
+    if (!cancelled) console.error('Datapilot copy-to-evidence error:', error);
+    for (const p of written) { try { await fs.promises.unlink(p); } catch (_) {} }
+    return { success: false, cancelled, error: error.message };
+  } finally {
+    if (jobId) _evidenceCopy.endJob(jobId);
   }
 });
 

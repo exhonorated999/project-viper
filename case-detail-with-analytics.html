@@ -11134,12 +11134,15 @@
                                     </svg>
                                 </div>
                             </div>
-                            <h3 class="text-2xl font-bold text-white mb-2">Uploading Evidence</h3>
+                            <h3 class="text-2xl font-bold text-white mb-2" id="uploadProgressTitle">Uploading Evidence</h3>
                             <p class="text-gray-400 mb-4" id="uploadStatusText">Processing files...</p>
                             <div class="w-full bg-gray-700 rounded-full h-3 mb-2 overflow-hidden">
                                 <div id="uploadProgressBar" class="bg-gradient-to-r from-viper-green to-viper-cyan h-3 rounded-full transition-all duration-300" style="width: 0%"></div>
                             </div>
                             <p class="text-sm text-gray-500" id="uploadProgressPercent">0%</p>
+                            <p class="text-xs text-gray-400 mt-2" id="uploadProgressDetail"></p>
+                            <p class="text-xs text-gray-500 mt-1 truncate" id="uploadProgressFile" title=""></p>
+                            <button type="button" id="uploadCancelBtn" class="hidden mt-5 px-5 py-2 rounded-lg border border-red-500/60 text-red-300 hover:bg-red-500/10 text-sm font-semibold">Cancel copy</button>
                         </div>
                     </div>
                 </div>
@@ -11743,6 +11746,145 @@
         const EVIDENCE_ENCRYPT_MAX_BYTES = 1900 * 1024 * 1024;
         const EVIDENCE_SUGGEST_POINT_BYTES = 2 * 1024 * 1024 * 1024;
         const EVIDENCE_DEFAULT_POINT_BYTES = 10 * 1024 * 1024 * 1024;
+
+        // ====== Large-evidence copy progress (every copy path uses this) ======
+        // Phone extractions and carrier returns run to hundreds of GB. The main
+        // process streams every copy (no freeze, no 2 GiB limit); this window
+        // shows byte progress INSIDE a file, speed, time left, the file being
+        // copied and a Cancel button, plus a "Reading folder…" count while a
+        // big folder is listed.
+        const _evCopyUI = (() => {
+            let job = null;          // { id, cancelled, samples, scanOnly }
+            let scanTimer = null;
+            const $ = (id) => document.getElementById(id);
+            const fmt = (b) => (typeof formatFileSize === 'function' ? formatFileSize(b) : String(b) + ' B');
+            const setText = (id, t) => { const el = $(id); if (el) el.textContent = t; };
+            function _left(sec) {
+                if (!isFinite(sec) || sec <= 0) return '';
+                if (sec < 60) return 'less than a minute left';
+                const m = Math.round(sec / 60);
+                if (m < 60) return 'about ' + m + ' min left';
+                const h = Math.floor(m / 60), mm = m % 60;
+                return 'about ' + h + ' h' + (mm ? ' ' + mm + ' min' : '') + ' left';
+            }
+            function _show(o) {
+                const m = $('uploadProgressModal');
+                if (m) m.classList.add('show');
+                setText('uploadProgressTitle', o.title || 'Copying Evidence');
+                setText('uploadStatusText', o.status || 'Preparing…');
+                const bar = $('uploadProgressBar'); if (bar) bar.style.width = '0%';
+                setText('uploadProgressPercent', o.indeterminate ? '' : '0%');
+                setText('uploadProgressDetail', '');
+                const f = $('uploadProgressFile'); if (f) { f.textContent = ''; f.title = ''; }
+                const btn = $('uploadCancelBtn');
+                if (btn) {
+                    btn.classList.toggle('hidden', !o.cancellable);
+                    btn.disabled = false;
+                    btn.textContent = 'Cancel copy';
+                    btn.onclick = () => cancel();
+                }
+            }
+            function start(opts) {
+                const o = opts || {};
+                if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+                job = { id: 'evc_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8), cancelled: false, samples: [], scanOnly: false };
+                _show(Object.assign({ cancellable: true }, o));
+                return job.id;
+            }
+            function cancel() {
+                if (!job || job.cancelled || job.scanOnly) return;
+                job.cancelled = true;
+                const btn = $('uploadCancelBtn');
+                if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
+                setText('uploadStatusText', 'Cancelling — removing the partial copy…');
+                try { if (window.electronAPI && window.electronAPI.cancelEvidenceCopy) window.electronAPI.cancelEvidenceCopy(job.id); } catch (_) {}
+            }
+            // done/total in bytes for the WHOLE job; info: { file, status, encrypting }
+            function bytes(done, total, info) {
+                if (!job || job.scanOnly) return;
+                const i = info || {};
+                const pct = total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0;
+                const bar = $('uploadProgressBar'); if (bar) bar.style.width = pct + '%';
+                setText('uploadProgressPercent', pct + '%');
+                const now = Date.now();
+                job.samples.push([now, done]);
+                while (job.samples.length > 2 && now - job.samples[0][0] > 10000) job.samples.shift();
+                const t0 = job.samples[0][0], b0 = job.samples[0][1];
+                const rate = now - t0 > 800 ? (done - b0) / ((now - t0) / 1000) : 0;
+                let detail = fmt(done) + ' of ' + fmt(total);
+                if (rate > 0) {
+                    detail += ' · ' + fmt(rate) + '/s';
+                    const left = done < total ? _left((total - done) / rate) : '';
+                    if (left) detail += ' · ' + left;
+                }
+                if (i.encrypting) detail += ' · encrypting (Field Security)';
+                setText('uploadProgressDetail', detail);
+                if (!job.cancelled && i.status) setText('uploadStatusText', i.status);
+                if (i.file != null) { const f = $('uploadProgressFile'); if (f) { f.textContent = String(i.file); f.title = String(i.file); } }
+            }
+            function status(text) { if (job && !job.cancelled) setText('uploadStatusText', text); }
+            // 'evidence-scan-progress' from the main process: { phase, files, bytes, folder }
+            function scan(p) {
+                if (!p) return;
+                if (job && !job.scanOnly) {
+                    if (p.phase === 'scan' && !job.cancelled) setText('uploadStatusText', `Reading folder… ${Number(p.files || 0).toLocaleString()} files (${fmt(p.bytes || 0)}) found`);
+                    return;
+                }
+                if (p.phase === 'start') {
+                    // Only show for folders that take a moment to read.
+                    if (scanTimer) clearTimeout(scanTimer);
+                    scanTimer = setTimeout(() => {
+                        scanTimer = null;
+                        if (job) return;
+                        job = { id: null, cancelled: false, samples: [], scanOnly: true };
+                        _show({ title: 'Reading Folder', status: 'Counting files…', cancellable: false, indeterminate: true });
+                    }, 400);
+                } else if (p.phase === 'scan') {
+                    if (job && job.scanOnly) setText('uploadStatusText', `${Number(p.files || 0).toLocaleString()} files found (${fmt(p.bytes || 0)})…`);
+                } else if (p.phase === 'done') {
+                    if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+                    if (job && job.scanOnly) { job = null; const m = $('uploadProgressModal'); if (m) m.classList.remove('show'); }
+                }
+            }
+            // Close the window. Returns true when the officer cancelled.
+            function end(opts) {
+                const o = opts || {};
+                const was = job;
+                job = null;
+                const btn = $('uploadCancelBtn');
+                if (btn) { btn.classList.add('hidden'); btn.onclick = null; }
+                if (!o.keepOpen) { const m = $('uploadProgressModal'); if (m) m.classList.remove('show'); }
+                if (was && was.id && window.electronAPI && window.electronAPI.clearEvidenceCopy) {
+                    try { window.electronAPI.clearEvidenceCopy(was.id); } catch (_) {}
+                }
+                return !!(was && was.cancelled);
+            }
+            function wasCancelled(err) {
+                return !!((job && job.cancelled) || /COPY_CANCELLED/.test(String((err && err.message) || err || '')));
+            }
+            // Strip IPC wrapper and internal code prefixes for a readable toast.
+            function cleanError(err) {
+                return String((err && err.message) || err || 'unknown error')
+                    .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+                    .replace(/^(TOO_LARGE_TO_ENCRYPT|DISK_FULL|COPY_CANCELLED):\s*/, '');
+            }
+            return { start, bytes, status, scan, cancel, end, wasCancelled, cleanError, get jobId() { return job && job.id; } };
+        })();
+        window._evCopyUI = _evCopyUI;
+        if (window.electronAPI && window.electronAPI.onEvidenceScanProgress) {
+            window.electronAPI.onEvidenceScanProgress((p) => _evCopyUI.scan(p));
+        }
+
+        // Free space on the case drive vs. what a copy needs. Unknown = allow.
+        async function _evHasSpaceFor(bytesNeeded) {
+            if (!(bytesNeeded > 0) || !window.electronAPI || !window.electronAPI.evidenceFreeSpace) return true;
+            let r = null;
+            try { r = await window.electronAPI.evidenceFreeSpace({ caseNumber: currentCase.caseNumber }); } catch (_) { return true; }
+            if (!r || !r.success || typeof r.freeBytes !== 'number') return true;
+            if (bytesNeeded + 256 * 1024 * 1024 <= r.freeBytes) return true;
+            viperToast(`This evidence is ${formatFileSize(bytesNeeded)} but the case drive only has ${formatFileSize(r.freeBytes)} free. Nothing was copied. Free up space, or choose "Reference only — do not copy" so VIPER reads it where it is.`, 'error');
+            return false;
+        }
 
         function _evEsc(s) {
             return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12823,22 +12965,18 @@
                     }
 
                     const progressModal = document.getElementById('uploadProgressModal');
-                    if (progressModal) {
-                        progressModal.classList.add('show');
-                        document.getElementById('uploadStatusText').textContent = 'Copying Cellebrite files (this may take a while for large reports)...';
-                        document.getElementById('uploadProgressBar').style.width = '0%';
-                        document.getElementById('uploadProgressPercent').textContent = '0%';
-                    }
+                    const cbJobId = _evCopyUI.start({ title: 'Copying Cellebrite Report', status: 'Reading the report folder…' });
 
                     try {
                         const evidenceTag = _evFolderName(tag, description, 'cellebrite');
                         const result = await window.electronAPI.copyCellebriteFolder({
                             sourcePath: cellebriteFolderPath,
                             caseNumber: currentCase.caseNumber,
-                            evidenceTag: evidenceTag
+                            evidenceTag: evidenceTag,
+                            jobId: cbJobId
                         });
 
-                        if (!result.success) throw new Error(result.error);
+                        if (!result.success) throw new Error(result.error || 'unknown error');
 
                         // Build evidence item with Cellebrite metadata
                         const newEvidence = {
@@ -12876,7 +13014,7 @@
                             file_count: result.fileCount,
                         });
 
-                        progressModal.classList.remove('show');
+                        _evCopyUI.end();
                         document.getElementById('uploadSuccessModal').classList.add('show');
 
                         cellebriteFolderPath = null;
@@ -12886,9 +13024,14 @@
 
                         setTimeout(() => closeUploadSuccessModal(), 2000);
                     } catch (error) {
-                        console.error('Cellebrite copy failed:', error);
-                        progressModal.classList.remove('show');
-                        viperToast('Failed to copy Cellebrite files: ' + error.message, 'error');
+                        const cancelled = _evCopyUI.wasCancelled(error);
+                        _evCopyUI.end();
+                        if (cancelled) {
+                            viperToast('Copy cancelled. Nothing was added to Evidence.', 'info');
+                        } else {
+                            console.error('Cellebrite copy failed:', error);
+                            viperToast('Failed to copy Cellebrite files: ' + _evCopyUI.cleanError(error), 'error');
+                        }
                     }
                     return;
                 }
@@ -12910,40 +13053,36 @@
                         if (storageMode === 'copy') {
                             // Copy entire folder into cases/{caseNumber}/Evidence/{tag}/
                             const safeTag = _evFolderName((tag || '').trim(), description, 'datapilot');
-                            const progressModal = document.getElementById('uploadProgressModal');
-                            if (progressModal) {
-                                progressModal.classList.add('show');
-                                document.getElementById('uploadStatusText').textContent = 'Copying Datapilot extraction…';
-                                document.getElementById('uploadProgressBar').style.width = '0%';
-                                document.getElementById('uploadProgressPercent').textContent = '0%';
-                            }
+                            const dpJobId = _evCopyUI.start({ title: 'Copying Datapilot Extraction', status: 'Reading the extraction folder…' });
 
                             // Subscribe to progress events
                             let unsubscribe = null;
                             if (window.electronAPI && window.electronAPI.datapilotOnCopyProgress) {
                                 unsubscribe = window.electronAPI.datapilotOnCopyProgress((p) => {
-                                    if (!progressModal) return;
-                                    const pct = p.totalBytes > 0 ? Math.round((p.bytesDone / p.totalBytes) * 100) : 0;
-                                    document.getElementById('uploadProgressBar').style.width = pct + '%';
-                                    document.getElementById('uploadProgressPercent').textContent = pct + '%';
+                                    if (!p || (p.jobId != null && p.jobId !== dpJobId)) return;
                                     const status = p.phase === 'done'
-                                        ? `✓ Copied ${p.fileCount.toLocaleString()} files`
-                                        : `Copying ${p.filesDone}/${p.fileCount}: ${p.currentFile || ''}`;
-                                    document.getElementById('uploadStatusText').textContent = status;
+                                        ? `✓ Copied ${Number(p.fileCount || 0).toLocaleString()} files`
+                                        : `Copying file ${Math.min((p.filesDone || 0) + 1, p.fileCount || 0).toLocaleString()} of ${Number(p.fileCount || 0).toLocaleString()}…`;
+                                    _evCopyUI.bytes(p.bytesDone || 0, p.totalBytes || 0, { status, file: p.currentFile || '' });
                                 });
                             }
 
-                            const copyRes = await window.electronAPI.datapilotCopyToEvidence({
-                                caseNumber: currentCase.caseNumber,
-                                evidenceTag: safeTag,
-                                sourcePath: dr.folderPath
-                            });
-
-                            if (typeof unsubscribe === 'function') unsubscribe();
-                            if (progressModal) progressModal.classList.remove('show');
+                            let copyRes = null;
+                            try {
+                                copyRes = await window.electronAPI.datapilotCopyToEvidence({
+                                    caseNumber: currentCase.caseNumber,
+                                    evidenceTag: safeTag,
+                                    sourcePath: dr.folderPath,
+                                    jobId: dpJobId
+                                });
+                            } finally {
+                                if (typeof unsubscribe === 'function') unsubscribe();
+                            }
+                            const dpCancelled = _evCopyUI.end() || !!(copyRes && copyRes.cancelled);
 
                             if (!copyRes || !copyRes.success) {
-                                viperToast('Copy failed: ' + ((copyRes && copyRes.error) || 'unknown error'), 'error');
+                                if (dpCancelled) viperToast('Copy cancelled. Nothing was added to Evidence.', 'info');
+                                else viperToast('Copy failed: ' + _evCopyUI.cleanError((copyRes && copyRes.error) || 'unknown error') + ' Nothing was added to Evidence.', 'error');
                                 return;
                             }
                             finalFolderPath = copyRes.destPath;
@@ -13007,9 +13146,8 @@
                         cancelEvidenceForm();
                     } catch (error) {
                         console.error('Datapilot evidence save failed:', error);
-                        const progressModal = document.getElementById('uploadProgressModal');
-                        if (progressModal) progressModal.classList.remove('show');
-                        viperToast('Failed to save Datapilot evidence: ' + error.message, 'error');
+                        _evCopyUI.end();
+                        viperToast('Failed to save Datapilot evidence: ' + _evCopyUI.cleanError(error), 'error');
                     }
                     return;
                 }
@@ -13090,34 +13228,46 @@
                             return;
                         }
                     }
+                    // Room on the case drive for all of it? Refuse now, not 90% in.
+                    if (!(await _evHasSpaceFor(totalSize))) return;
+
+                    const jobId = _evCopyUI.start({ title: type === 'ncmecCybertip' ? 'Copying CyberTip' : 'Copying Evidence', status: `Copying ${fileCount.toLocaleString()} file${fileCount !== 1 ? 's' : ''}…` });
                     const progressModal = document.getElementById('uploadProgressModal');
-                    if (progressModal) {
-                        progressModal.classList.add('show');
-                        document.getElementById('uploadStatusText').textContent = `Copying ${fileCount} file${fileCount !== 1 ? 's' : ''}...`;
-                        document.getElementById('uploadProgressBar').style.width = '0%';
-                        document.getElementById('uploadProgressPercent').textContent = '0%';
-                    }
 
                     const evidenceTag = _evFolderName(tag, description, 'evidence');
                     const files = [];
                     let processedSize = 0;
+                    let curIndex = 0;
+                    // Byte progress inside the file being copied (a single 200 GB
+                    // extraction would otherwise sit at 0% until it finished).
+                    const unsubscribeCopy = (window.electronAPI.onEvidenceCopyProgress)
+                        ? window.electronAPI.onEvidenceCopyProgress((p) => {
+                            if (!p || p.jobId !== jobId) return;
+                            _evCopyUI.bytes(processedSize + (p.fileBytesDone || 0), totalSize, {
+                                file: p.file || '',
+                                encrypting: !!p.encrypting,
+                                status: `Copying file ${(curIndex + 1).toLocaleString()} of ${fileCount.toLocaleString()}…`
+                            });
+                        })
+                        : null;
 
                     try {
                         for (let i = 0; i < nativeEvidenceFiles.length; i++) {
                             const nf = nativeEvidenceFiles[i];
+                            curIndex = i;
+                            _evCopyUI.bytes(processedSize, totalSize, { file: nf.relativePath || nf.name, status: `Copying file ${(i + 1).toLocaleString()} of ${fileCount.toLocaleString()}…` });
                             const savedPath = await window.electronAPI.copyEvidenceFile({
                                 caseNumber: currentCase.caseNumber,
                                 evidenceTag: evidenceTag,
                                 sourcePath: nf.path,
-                                relativePath: nf.relativePath
+                                relativePath: nf.relativePath,
+                                jobId
                             });
                             files.push({ name: nf.name, path: savedPath, size: nf.size, type: '', lastModified: Date.now() });
                             processedSize += nf.size;
-                            const progress = Math.round((processedSize / totalSize) * 100);
-                            document.getElementById('uploadProgressBar').style.width = progress + '%';
-                            document.getElementById('uploadProgressPercent').textContent = progress + '%';
-                            document.getElementById('uploadStatusText').textContent = `Copying file ${i + 1} of ${fileCount}...`;
+                            _evCopyUI.bytes(processedSize, totalSize, {});
                         }
+                        if (typeof unsubscribeCopy === 'function') unsubscribeCopy();
 
                         const newEvidence = {
                             id: Date.now(),
@@ -13156,7 +13306,7 @@
                             source: 'native_copy',
                         });
 
-                        document.getElementById('uploadProgressModal').classList.remove('show');
+                        _evCopyUI.end();
                         document.getElementById('uploadSuccessModal').classList.add('show');
                         evidenceFiles = [];
                         nativeEvidenceFiles = null;
@@ -13165,8 +13315,10 @@
                         cancelEvidenceForm();
                         setTimeout(() => closeUploadSuccessModal(), 2000);
                     } catch (error) {
-                        console.error('Native copy failed:', error);
-                        if (progressModal) progressModal.classList.remove('show');
+                        if (typeof unsubscribeCopy === 'function') unsubscribeCopy();
+                        const cancelled = _evCopyUI.wasCancelled(error);
+                        if (!cancelled) console.error('Native copy failed:', error);
+                        _evCopyUI.end();
                         // Nothing was filed, so remove the partial copy — but never a
                         // file another evidence item already points at.
                         let cleaned = '';
@@ -13178,8 +13330,11 @@
                                 cleaned = (rr && rr.success) ? ' The partial copy was removed.' : ' Part of the copy may remain in the case folder.';
                             } catch (_) { cleaned = ' Part of the copy may remain in the case folder.'; }
                         }
-                        const msg = String(error && error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').replace(/^TOO_LARGE_TO_ENCRYPT:\s*/, '');
-                        viperToast('Failed to copy files: ' + msg + ' Nothing was added to Evidence.' + cleaned, 'error');
+                        if (cancelled) {
+                            viperToast('Copy cancelled. Nothing was added to Evidence.' + cleaned, 'info');
+                        } else {
+                            viperToast('Failed to copy files: ' + _evCopyUI.cleanError(error) + ' Nothing was added to Evidence.' + cleaned, 'error');
+                        }
                     }
                     return;
                 }
@@ -41981,6 +42136,13 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             // Cellebrite copy progress listener
             if (window.electronAPI && window.electronAPI.onCellebriteCopyProgress) {
                 window.electronAPI.onCellebriteCopyProgress((data) => {
+                    if (window._evCopyUI && data && data.jobId != null && window._evCopyUI.jobId === data.jobId) {
+                        window._evCopyUI.bytes(data.copiedSize || 0, data.totalSize || 0, {
+                            file: data.currentFile || '',
+                            status: data.fileCount ? `Copying file ${Math.min((data.filesDone || 0) + 1, data.fileCount).toLocaleString()} of ${Number(data.fileCount).toLocaleString()}…` : 'Copying…'
+                        });
+                        return;
+                    }
                     const bar = document.getElementById('uploadProgressBar');
                     const pct = document.getElementById('uploadProgressPercent');
                     const status = document.getElementById('uploadStatusText');

@@ -409,6 +409,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectEvidenceFiles: (data) => ipcRenderer.invoke('select-evidence-files', data),
   copyEvidenceFile: (data) => ipcRenderer.invoke('copy-evidence-file', data),
   evidenceListFolder: (folderPath) => ipcRenderer.invoke('evidence-list-folder', folderPath),
+  // Large-evidence copy: byte progress, cancel, free-space preflight, folder-scan progress.
+  onEvidenceCopyProgress: (cb) => {
+    const listener = (_e, payload) => { try { cb(payload); } catch (_) {} };
+    ipcRenderer.on('evidence-copy-progress', listener);
+    return () => ipcRenderer.removeListener('evidence-copy-progress', listener);
+  },
+  onEvidenceScanProgress: (cb) => {
+    const listener = (_e, payload) => { try { cb(payload); } catch (_) {} };
+    ipcRenderer.on('evidence-scan-progress', listener);
+    return () => ipcRenderer.removeListener('evidence-scan-progress', listener);
+  },
+  cancelEvidenceCopy: (jobId) => ipcRenderer.invoke('evidence-copy-cancel', jobId),
+  clearEvidenceCopy: (jobId) => ipcRenderer.invoke('evidence-copy-clear', jobId),
+  evidenceFreeSpace: (data) => ipcRenderer.invoke('evidence-free-space', data),
   evidenceReleaseFiles: (data) => ipcRenderer.invoke('evidence-release-files', data),
   saveEvidenceFile: (data) => ipcRenderer.invoke('save-evidence-file', data),
   saveAppDataFile: (data) => ipcRenderer.invoke('save-appdata-file', data),

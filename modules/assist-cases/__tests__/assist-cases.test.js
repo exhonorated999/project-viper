@@ -138,6 +138,27 @@ eq(statEnv._statCases([null, undefined, { caseRole: 'assist' }, {}]).length, 1,
 eq(statEnv.getTotalNewCases(), 2, 'total cases assigned excludes assists');
 eq(statEnv.getNewCasesThisMonth(), 2, 'cases this month excludes assists (c1 + c2, not c3)');
 
+// -- "This month" follows the officer's Date Assigned, not the day the case
+//    was typed in. A case entered in September but assigned in August is an
+//    August case; one entered later but assigned in September counts.
+ok(typeof statEnv._caseAssignedDate === 'function', '_caseAssignedDate lifted with getNewCasesThisMonth');
+STORE['viperCases'] = JSON.stringify([
+    { id: 'd1', status: 'active', createdAt: '2026-09-10T10:00:00Z', dateAssigned: '2026-08-31' },
+    { id: 'd2', status: 'active', createdAt: '2026-10-02T10:00:00Z', dateAssigned: '2026-09-30' },
+    { id: 'd3', status: 'active', createdAt: '2026-09-12T10:00:00Z', dateAssigned: '' },
+    { id: 'd4', status: 'active', createdAt: '2026-09-12T10:00:00Z', dateAssigned: 'garbage' },
+    { id: 'd5', status: 'active', createdAt: '2026-09-12T10:00:00Z', dateAssigned: '2026-08-15T00:00:00.000Z' },
+    { id: 'd6', status: 'active', createdAt: '2026-09-12T10:00:00Z', dateAssigned: '2026-09-01', caseRole: 'assist' }
+]);
+eq(statEnv.getNewCasesThisMonth(), 3,
+   'Date Assigned decides the month (d2, plus d3/d4 falling back to createdAt; not d1, d5 or the assist)');
+eq(statEnv._caseAssignedDate({ dateAssigned: '2026-08-31', createdAt: '2026-09-10T10:00:00Z' }), '2026-08-31',
+   'date-only Date Assigned is returned as-is (read as local midnight)');
+eq(statEnv._caseAssignedDate({ createdAt: '2026-09-10T10:00:00Z' }), '2026-09-10T10:00:00Z',
+   'no Date Assigned falls back to createdAt');
+eq(statEnv._caseAssignedDate(null), null, 'a null case does not throw');
+STORE['viperCases'] = JSON.stringify(CASES);
+
 // -- WORK PRODUCT: assists are in. c3 is an assist whose suspect this officer
 //    arrested; that arrest is their work and it must count.
 STORE['suspects_c1'] = JSON.stringify([{ arrested: false }]);

@@ -6582,13 +6582,23 @@
 
         function getNewCasesThisMonth() {
             // Case-level: assists are not cases assigned to this officer.
+            // Counted by the Date Assigned the officer entered, not by when
+            // the case was typed into VIPER.
             const cases = _statCases();
             let count = 0;
             cases.forEach(caseItem => {
-                if (_inThisMonth(caseItem.createdAt)) count++;
+                if (_inThisMonth(_caseAssignedDate(caseItem))) count++;
             });
 
             return count;
+        }
+        // When the case was assigned: the officer's Date Assigned (date-only,
+        // read as local midnight by _inThisMonth), else when it was created.
+        function _caseAssignedDate(c) {
+            if (!c) return null;
+            const a = c.dateAssigned ? String(c.dateAssigned).trim().slice(0, 10) : '';
+            if (/^\d{4}-\d{2}-\d{2}$/.test(a)) return a;
+            return c.createdAt || null;
         }
         function getTotalNewCases() {
             return _statCases().length;
@@ -6712,7 +6722,7 @@
                 const assistActive = assistCases.filter(c => !inactiveStatuses.includes(c.status));
                 dashboardMetrics['assist_cases'].value = assistCases.length;
                 dashboardMetrics['assist_cases'].monthly =
-                    assistCases.filter(c => _inThisMonth(c.createdAt)).length;
+                    assistCases.filter(c => _inThisMonth(_caseAssignedDate(c))).length;
                 dashboardMetrics['assist_cases'].subtitle =
                     assistActive.length + ' open · not in case stats';
             }

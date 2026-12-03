@@ -305,8 +305,11 @@
       byPriority[pl] = (byPriority[pl] || 0) + 1;
     });
     const now = new Date();
+    // "New this month" follows the officer's Date Assigned (date-only, read
+    // as local midnight), falling back to when the case was created.
     const newThisMonth = cases.filter((c) => {
-      const d = new Date(c.createdAt || 0);
+      const a = c.dateAssigned ? String(c.dateAssigned).trim().slice(0, 10) : '';
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(a) ? new Date(a + 'T00:00:00') : new Date(c.createdAt || 0);
       return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
     }).length;
     const clearance = total ? Math.round((closed / total) * 100) : 0;

@@ -120,7 +120,7 @@ class GoogleWarrantUI {
         } else if (notice && notice.targetId === record.id) {
             this._toast(`Merged into existing import for ${notice.accountEmail} — ${notice.partsCount} part(s) total`, 'success');
         } else {
-            const photoCount = (record.photos && record.photos.filter(p => p.isMedia).length) || 0;
+            const photoCount = GoogleWarrantUI.mediaItems(record).length;
             this._toast(`Imported: ${record.accountEmail || fallbackName}${partsTxt}${photoCount ? ` · ${photoCount} media file(s) extracted` : ''}`, 'success');
         }
     }
@@ -259,7 +259,8 @@ class GoogleWarrantUI {
         const meetCount = imp.meetHistory?.length || 0;
         const linkedCount = imp.linkedByPhone?.length || 0;
         const aggCount = (imp.aggregatedActivity?.length || 0) + (imp.accessLogActivity?.length || 0);
-        const photosCount = imp.photos?.filter(p => p.isMedia !== false).length || 0;
+        // Pictures and videos from every part (Photos, Drive, Gemini …).
+        const photosCount = GoogleWarrantUI.mediaItems(imp).length + (imp.photos || []).filter(p => p && p.stub && p.isMedia).length;
 
         const sections = [
             { id: 'overview', label: 'Account Overview', icon: '👤', show: true },
@@ -1387,11 +1388,11 @@ class GoogleWarrantUI {
         const mediaFiles = files.filter(f => f._isFile);
         const metadataItems = files.filter(f => !f._isFile);
 
-        const images = mediaFiles.filter(f => f.mimeType?.startsWith('image/'));
-        const videos = mediaFiles.filter(f => f.mimeType?.startsWith('video/'));
+        const images = mediaFiles.filter(f => GoogleWarrantUI.mediaMime(f).startsWith('image/'));
+        const videos = mediaFiles.filter(f => GoogleWarrantUI.mediaMime(f).startsWith('video/'));
         const pdfs = mediaFiles.filter(f => f.mimeType === 'application/pdf');
         const audio = mediaFiles.filter(f => f.mimeType?.startsWith('audio/'));
-        const otherFiles = mediaFiles.filter(f => !f.mimeType?.startsWith('image/') && !f.mimeType?.startsWith('video/') && !f.mimeType?.startsWith('audio/') && f.mimeType !== 'application/pdf');
+        const otherFiles = mediaFiles.filter(f => !images.includes(f) && !videos.includes(f) && !f.mimeType?.startsWith('audio/') && f.mimeType !== 'application/pdf');
 
         const formatSize = (s) => {
             if (!s) return '—';
@@ -1651,8 +1652,9 @@ class GoogleWarrantUI {
 
     _renderPhotos(imp) {
         const all = imp.photos || [];
-        // Split media vs companion metadata so the gallery doesn't show JSON tiles
-        const media = all.filter(p => p && p.isMedia && !p.stub);
+        // Pictures and videos from every part of the return (Google Photos,
+        // Drive, Gemini uploads, the CyberTip image …) — not only Photos.
+        const media = GoogleWarrantUI.mediaItems(imp);
         const stubs = all.filter(p => p && p.stub);  // imported without mediaRoot
         const metaFiles = all.filter(p => p && !p.isMedia && !p.stub);
 
@@ -1663,7 +1665,8 @@ class GoogleWarrantUI {
         // Bundle breakdown — show user that data came from N master parts
         const bundleBreakdown = {};
         for (const p of media) {
-            const b = p.bundle || 'unknown';
+            if (!p.bundle) continue;
+            const b = p.bundle;
             bundleBreakdown[b] = (bundleBreakdown[b] || 0) + 1;
         }
         const bundleList = Object.entries(bundleBreakdown).map(([b, n]) => `${this._escape(b)} (${n})`).join(' · ');
@@ -1865,7 +1868,7 @@ class GoogleWarrantUI {
     _driveLists(imp) {
         const files = ((imp && imp.driveFiles) || []).filter(f => f && f._isFile);
         const isPdf = (f) => f.mimeType === 'application/pdf';
-        const kind = (f, p) => !!(f.mimeType && f.mimeType.startsWith(p));
+        const kind = (f, p) => GoogleWarrantUI.mediaMime(f).startsWith(p);
         return {
             image: files.filter(f => kind(f, 'image/')),
             video: files.filter(f => kind(f, 'video/')),
@@ -1876,7 +1879,7 @@ class GoogleWarrantUI {
     }
 
     _driveAsPhotos(list) {
-        return list.map(f => ({ filename: f.name || '', relPath: f.relPath || '', mimeType: f.mimeType || '', size: f.size || 0 }));
+        return list.map(f => ({ filename: f.name || '', relPath: f.relPath || '', mimeType: GoogleWarrantUI.mediaMime(f), size: f.size || 0 }));
     }
 
     openDriveImage(i) {
@@ -2161,6 +2164,54 @@ class GoogleWarrantUI {
 // Types the Files section offers to "Open" — mirrors OPENABLE_EXT in
 // google-warrant-store.js (main refuses anything else).
 GoogleWarrantUI.OPENABLE_RE = /\.(jpg|jpeg|png|gif|bmp|webp|heic|tif|tiff|mp4|mov|avi|mkv|webm|3gp|m4v|wmv|mp3|wav|m4a|aac|ogg|flac|wma|pdf|txt|csv|rtf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|json|xml|log)$/i;
+// Picture / video types by extension, for records whose type was not read
+// (imports from older VIPER versions; Google's "photo.png(1)" duplicates).
+GoogleWarrantUI.MEDIA_EXT_MIME = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', png: 'image/png', gif: 'image/gif',
+    bmp: 'image/bmp', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif',
+    tif: 'image/tiff', tiff: 'image/tiff',
+    mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo', mkv: 'video/x-matroska',
+    webm: 'video/webm', '3gp': 'video/3gpp', wmv: 'video/x-ms-wmv',
+};
+/** A file record's MIME type; an unknown type is guessed from the name. */
+GoogleWarrantUI.mediaMime = function (f) {
+    const m = (f && f.mimeType) || '';
+    if (m && m !== 'application/octet-stream') return m;
+    const name = String((f && (f.name || f.filename)) || '').split('/').pop().replace(/\s*\(\d+\)$/, '').toLowerCase();
+    const i = name.lastIndexOf('.');
+    return (i > 0 && GoogleWarrantUI.MEDIA_EXT_MIME[name.slice(i + 1)]) || m;
+};
+/**
+ * Every picture and video of a return in one list: Google Photos media,
+ * Drive files, and files kept from other parts (Gemini uploads, the CyberTip
+ * image …).  A file is listed once.
+ */
+GoogleWarrantUI.mediaItems = function (imp) {
+    const out = [];
+    const seen = new Set();
+    const add = (p) => {
+        const k = p.relPath || ((p.category || '') + '|' + (p.filename || ''));
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push(p);
+    };
+    const visual = (m) => /^(image|video)\//.test(m || '');
+    for (const p of (imp && imp.photos) || []) if (p && p.isMedia && !p.stub) add(p);
+    for (const f of (imp && imp.driveFiles) || []) {
+        if (!f || !f._isFile || !f.relPath) continue;
+        const m = GoogleWarrantUI.mediaMime(f);
+        if (visual(m)) add({ filename: f.name || '', relPath: f.relPath, mimeType: m, size: f.size || 0, category: 'Drive' });
+    }
+    const raw = (imp && imp.rawSections) || {};
+    for (const cat of Object.keys(raw)) {
+        for (const o of (raw[cat] && raw[cat].other) || []) {
+            if (!o || !o.relPath || o.text) continue;
+            const m = GoogleWarrantUI.mediaMime(o);
+            if (visual(m)) add({ filename: o.name || '', relPath: o.relPath, mimeType: m, size: o.size || 0, category: cat });
+        }
+    }
+    return out;
+};
 window.GoogleWarrantUI = GoogleWarrantUI;
 
 // Global ARIN lookup for Google Warrant IP addresses

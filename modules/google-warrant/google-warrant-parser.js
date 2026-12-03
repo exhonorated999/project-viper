@@ -34,6 +34,9 @@ const INLINE_TEXT_CAP = 2 * 1024 * 1024;
 const RESULT_CHAR_BUDGET = 16 * 1000 * 1000;
 
 const FOLDER_SCAN_DEPTH = 4;
+// An extracted per-product ZIP (a folder) is read to this depth / file count.
+const DIR_PART_MAX_DEPTH = 12;
+const DIR_PART_MAX_FILES = 200000;
 const FOLDER_EXTS = /\.(zip|pdf|mbox)$/i;
 // Loose documents next to the per-product ZIPs (top of a folder, or inside a
 // bundle ZIP) — e.g. a CyberTip / production summary.  Kept under
@@ -55,6 +58,24 @@ const SUMMARY_MAX = 64 * 1024;
 const SUMMARY_LINE_RE = /^\s*(Originating Identifier|Resolved Identifier|Service|Resource|Start of date range|End of date range)\s*:/mi;
 const NO_RECORDS_RE = /no responsive records|no records (?:were |was )?(?:found|located|produced)|no (?:responsive )?data (?:was |were )?(?:found|located|produced)/i;
 const TEXTLIKE_RE = /\.(html?|csv|json|txt|vcf|ics|xml)$/i;
+// Google adds the duplicate number after the extension when two files share
+// a name ("photo.png(1)", "photo.json(1)").
+const DUP_SUFFIX_RE = /\s*\(\d+\)$/;
+const MIME_BY_EXT = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', png: 'image/png',
+    gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml',
+    heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', tif: 'image/tiff', tiff: 'image/tiff',
+    mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo',
+    mkv: 'video/x-matroska', webm: 'video/webm', '3gp': 'video/3gpp', wmv: 'video/x-ms-wmv',
+    mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg',
+    opus: 'audio/ogg', amr: 'audio/amr', flac: 'audio/flac',
+    pdf: 'application/pdf',
+    doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    json: 'application/json', html: 'text/html', htm: 'text/html', csv: 'text/csv',
+    txt: 'text/plain', xml: 'application/xml', zip: 'application/zip',
+};
 
 /**
  * A folder of Google's per-product ZIPs, presented with the ZipReader
@@ -74,6 +95,12 @@ class FolderReader {
     getEntries() {
         if (this._entries) return this._entries;
         const out = [];
+        // A per-product ZIP the officer already extracted (its export summary
+        // sits at the top of the folder) is read as that ZIP.
+        if (FolderReader.isExtractedPart(this.root, this.security)) {
+            this._entries = [FolderReader.dirPartEntry(this.root, path.basename(this.root))];
+            return this._entries;
+        }
         const walk = (dir, rel, depth) => {
             let names;
             try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
@@ -83,6 +110,7 @@ class FolderReader {
                 if (d.isDirectory()) {
                     if (depth >= FOLDER_SCAN_DEPTH) continue;
                     if (d.name === '_store' || this._skip.has(path.resolve(full).toLowerCase())) continue;
+                    if (FolderReader.isExtractedPart(full, this.security)) { out.push(FolderReader.dirPartEntry(full, relName)); continue; }
                     walk(full, relName, depth + 1);
                 } else if (d.isFile() && (FOLDER_EXTS.test(d.name) || (depth === 0 && LOOSE_DOC_EXTS.test(d.name)))) {
                     let size = 0;
@@ -94,6 +122,38 @@ class FolderReader {
         walk(this.root, '', 0);
         this._entries = out;
         return out;
+    }
+
+    /**
+     * True when a folder is an extracted per-product ZIP: an export summary
+     * at its top level (a file named *ExportSummary*, or a small .txt with
+     * the Service / Resource lines) and no ZIPs next to it.
+     */
+    static isExtractedPart(dir, security) {
+        let names;
+        try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return false; }
+        const files = names.filter(d => d.isFile());
+        if (!files.length || files.some(d => /\.zip$/i.test(d.name))) return false;
+        if (files.some(d => /exportsummary/i.test(d.name))) return true;
+        const s = security;
+        const canDecrypt = !!(s && s.isUnlocked && s.isUnlocked() && s.isEncryptedBuffer && s.decryptBuffer);
+        for (const d of files) {
+            if (!/\.txt$/i.test(d.name)) continue;
+            const full = path.join(dir, d.name);
+            try {
+                if (fs.statSync(full).size > SUMMARY_MAX) continue;
+                let buf = fs.readFileSync(full);
+                if (canDecrypt && s.isEncryptedBuffer(buf)) buf = s.decryptBuffer(buf);
+                const text = buf.toString('utf-8');
+                if (SUMMARY_LINE_RE.test(text) && /^\s*Service\s*:/mi.test(text)) return true;
+            } catch (_) { /* unreadable (e.g. encrypted) — not a part */ }
+        }
+        return false;
+    }
+
+    /** Queue entry for an extracted per-product folder (opened as a DirPartReader). */
+    static dirPartEntry(full, entryName) {
+        return { entryName, isDirectory: false, size: 0, _dir: full, getData() { return Buffer.alloc(0); } };
     }
 
     static fileEntry(full, entryName, size) {
@@ -161,7 +221,8 @@ class FileListReader extends FolderReader {
             if (st.isDirectory()) {
                 const base = path.basename(p);
                 for (const e of new FolderReader(p, this._options).getEntries()) {
-                    out.push(FolderReader.fileEntry(e._path, `${base}/${e.entryName}`, e.size));
+                    const name = e._dir && e._dir === p ? base : `${base}/${e.entryName}`;
+                    out.push(e._dir ? FolderReader.dirPartEntry(e._dir, name) : FolderReader.fileEntry(e._path, name, e.size));
                 }
             } else if (st.isFile()) {
                 out.push(FolderReader.fileEntry(p, path.basename(p), st.size));
@@ -169,6 +230,55 @@ class FileListReader extends FolderReader {
         }
         this._entries = out;
         return out;
+    }
+}
+
+/**
+ * An extracted per-product ZIP (a folder), read like the ZIP: every file
+ * under it, entry names relative to the folder.  Files VIPER encrypted
+ * (Field Security copies) are decrypted on read.
+ */
+class DirPartReader extends FolderReader {
+    getEntries() {
+        if (this._entries) return this._entries;
+        const out = [];
+        const reader = this;
+        const walk = (dir, rel, depth) => {
+            let names;
+            try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+            for (const d of names) {
+                if (out.length >= DIR_PART_MAX_FILES) return;
+                const full = path.join(dir, d.name);
+                const relName = rel ? `${rel}/${d.name}` : d.name;
+                if (d.isDirectory()) {
+                    if (depth < DIR_PART_MAX_DEPTH) walk(full, relName, depth + 1);
+                } else if (d.isFile()) {
+                    let size = 0;
+                    try { size = fs.statSync(full).size; } catch (_) {}
+                    out.push({
+                        entryName: relName,
+                        isDirectory: false,
+                        size,
+                        _path: full,
+                        getData() {
+                            const buf = fs.readFileSync(full);
+                            const s = reader.security;
+                            return (s && s.isUnlocked && s.isUnlocked() && s.isEncryptedBuffer && s.isEncryptedBuffer(buf)) ? s.decryptBuffer(buf) : buf;
+                        },
+                    });
+                }
+            }
+        };
+        walk(this.root, '', 0);
+        this._entries = out;
+        return out;
+    }
+
+    extractEntryToFile(entry, dest) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        if (this._isEncrypted(entry._path)) fs.writeFileSync(dest, entry.getData());
+        else fs.copyFileSync(entry._path, dest);
+        return Promise.resolve();
     }
 }
 
@@ -395,7 +505,7 @@ class GoogleWarrantParser {
                 if (!entry || entry.isDirectory) continue;
                 const name = entry.entryName || '';
                 const lower = name.toLowerCase();
-                if (lower.endsWith('.zip')) {
+                if (entry._dir || lower.endsWith('.zip')) {
                     workQueue.push({ entry, ownerZip: reader, sourceLabel, depth });
                     added++;
                 } else if (lower.endsWith('.pdf')) {
@@ -424,7 +534,9 @@ class GoogleWarrantParser {
             const fileName = path.basename(zipEntry.entryName);
             const sizeMB = ((zipEntry.size || 0) / (1024 * 1024)).toFixed(1);
 
-            const dedupKey = fileName.toLowerCase() + '|' + (zipEntry.size || 0);
+            const dedupKey = zipEntry._dir
+                ? 'dir|' + path.resolve(zipEntry._dir).toLowerCase()
+                : fileName.toLowerCase() + '|' + (zipEntry.size || 0);
             if (seenInner.has(dedupKey)) {
                 _diag.duplicates++;
                 console.log(`[google-warrant]   DEDUP skip: ${fileName} (already processed; src=${sourceLabel})`);
@@ -437,7 +549,8 @@ class GoogleWarrantParser {
             //   suspect@example.com.518160276335.GoogleMeet.UserSessions_001.Preserved.zip
             // (any extra dotted marker before .zip is accepted).  Names that
             // do not match are no longer skipped — the content decides.
-            const nameSvc = GoogleWarrantParser.serviceFromName(fileName);
+            // (an extracted folder keeps the ZIP's name without ".zip").
+            const nameSvc = GoogleWarrantParser.serviceFromName(zipEntry._dir && !/\.zip$/i.test(fileName) ? fileName + '.zip' : fileName);
             let category = nameSvc ? `${nameSvc.service}.${nameSvc.resource}` : null;
 
             // Declare cleanup-able locals OUTSIDE the try so the catch can also see them.
@@ -449,7 +562,9 @@ class GoogleWarrantParser {
                 // Files on disk are opened in place; inside a zip, anything over
                 // INNER_BUFFER_MAX is extracted to a temp file and read from
                 // disk instead of being buffered.
-                if (zipEntry._path) {
+                if (zipEntry._dir) {
+                    innerZip = new DirPartReader(zipEntry._dir, { security: ctx.security });
+                } else if (zipEntry._path) {
                     innerZip = await openZip(zipEntry._path, { security: ctx.security });
                 } else if (typeof ownerZip.extractEntryToTemp === 'function' && zipEntry.size && zipEntry.size > INNER_BUFFER_MAX) {
                     tempInnerPath = await ownerZip.extractEntryToTemp(zipEntry, '.zip');
@@ -671,7 +786,7 @@ class GoogleWarrantParser {
             const name = (e.entryName || '').split('/').pop();
             if (!name || /norecords/i.test(name)) continue;
             if ((e.size || 0) === 0) continue;
-            if (TEXTLIKE_RE.test(name) && (e.size || 0) <= MAX_INLINE_ENTRY) {
+            if (TEXTLIKE_RE.test(GoogleWarrantParser.baseName(name)) && (e.size || 0) <= MAX_INLINE_ENTRY) {
                 this._captureEntryToRawSection(key, e, result);
                 continue;
             }
@@ -680,7 +795,7 @@ class GoogleWarrantParser {
             const rec = await this._writeEntryToMedia(e, ctx, key, true);
             const item = { name, ext: ext || 'bin', size: rec ? rec.size : (e.size || 0), relPath: rec ? rec.relPath : null };
             if (rec) {
-                const mime = GoogleWarrantParser.sniffMime(rec.path);
+                const mime = GoogleWarrantParser.sniffMime(rec.path) || GoogleWarrantParser.mimeFromName(name);
                 if (mime) item.mimeType = mime;
             }
             this._rawBucket(result, key).other.push(item);
@@ -706,7 +821,10 @@ class GoogleWarrantParser {
         }
         innerEntries = keep;
 
-        switch (key) {
+        // Every Drive part (whatever Google calls the resource) holds the
+        // account's Drive files and their metadata.
+        const route = /^Drive\./.test(key) ? 'Drive.Files' : key;
+        switch (route) {
             case 'GoogleAccount.SubscriberInfo':
                 for (const e of innerEntries) {
                     if (e.entryName.endsWith('.html')) {
@@ -964,7 +1082,8 @@ class GoogleWarrantParser {
                     if (e.isDirectory) continue;
                     const name = e.entryName.split('/').pop();
                     if (!name) continue;
-                    const lower = name.toLowerCase();
+                    // "photo.json(1)" is Google's second "photo.json".
+                    const lower = GoogleWarrantParser.baseName(name).toLowerCase();
 
                     if (lower.endsWith('.json') && !lower.includes('exportsummary')) {
                         try { result.driveFiles.push(JSON.parse(e.getData().toString('utf-8'))); }
@@ -977,24 +1096,13 @@ class GoogleWarrantParser {
                         result.driveFiles.push(...rows);
                     } else {
                         // Binary file (image, video, PDF, doc, etc.)
-                        const ext = lower.substring(lower.lastIndexOf('.'));
-                        const mimeMap = {
-                            '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-                            '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp', '.svg': 'image/svg+xml',
-                            '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo',
-                            '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.3gp': 'video/3gpp',
-                            '.pdf': 'application/pdf',
-                            '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                            '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                            '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-                            '.txt': 'text/plain', '.html': 'text/html', '.htm': 'text/html',
-                            '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
-                        };
-                        const mimeType = mimeMap[ext] || 'application/octet-stream';
                         // Written to the case folder like photos — never
                         // base64-inlined (a large Drive used to be held in
                         // memory, cloned over IPC and put in localStorage).
+                        // Type by name, else by content (Google Docs come
+                        // with no extension; duplicates end in "(1)").
                         const rec = await this._writeEntryToMedia(e, ctx, key, true);
+                        const mimeType = GoogleWarrantParser.fileMime(name, rec && rec.path);
                         result.driveFiles.push({
                             _isFile: true,
                             name: name,
@@ -1121,7 +1229,7 @@ class GoogleWarrantParser {
                         }
                     }
                     // Binaries are kept afterwards by _keepUntouched.
-                    if (TEXTLIKE_RE.test(lower)) this._captureEntryToRawSection(key, e, result);
+                    if (TEXTLIKE_RE.test(GoogleWarrantParser.baseName(lower))) this._captureEntryToRawSection(key, e, result);
                 }
                 break;
         }
@@ -1206,31 +1314,92 @@ class GoogleWarrantParser {
         return 'Unclassified.' + (base || 'zip');
     }
 
+    /** File name without Google's duplicate marker: "a.png(1)" → "a.png". */
+    static baseName(name) {
+        return String(name || '').replace(DUP_SUFFIX_RE, '');
+    }
+
+    /** Lower-case extension (no dot) of a file name, ignoring "(1)" markers. */
+    static extOf(name) {
+        const n = GoogleWarrantParser.baseName(String(name || '').split('/').pop()).toLowerCase();
+        const i = n.lastIndexOf('.');
+        return i > 0 ? n.slice(i + 1) : '';
+    }
+
+    /** MIME type from the file name (null if the name gives none). */
+    static mimeFromName(name) {
+        return MIME_BY_EXT[GoogleWarrantParser.extOf(name)] || null;
+    }
+
+    /**
+     * MIME type of a file copied to the case folder: by name, else by its
+     * first bytes (files with no extension, ".gtraw", etc.).
+     */
+    static fileMime(name, filePath) {
+        const byName = GoogleWarrantParser.mimeFromName(name);
+        if (byName) return byName;
+        return (filePath && GoogleWarrantParser.sniffMime(filePath)) || 'application/octet-stream';
+    }
+
     /** MIME type from the first bytes of a file on disk (null if unknown). */
     static sniffMime(filePath) {
         let fd = null;
         try {
             fd = fs.openSync(filePath, 'r');
-            const b = Buffer.alloc(16);
-            const n = fs.readSync(fd, b, 0, 16, 0);
-            if (n < 4) return null;
-            if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'image/jpeg';
-            if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'image/png';
-            if (b.slice(0, 4).toString('latin1') === 'GIF8') return 'image/gif';
-            if (b.slice(0, 4).toString('latin1') === 'RIFF' && n >= 12 && b.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
-            if (n >= 12 && b.slice(4, 8).toString('latin1') === 'ftyp') {
-                const brand = b.slice(8, 12).toString('latin1');
-                if (/^(heic|heix|hevc|mif1)/.test(brand)) return 'image/heic';
-                if (/^qt/.test(brand)) return 'video/quicktime';
-                return 'video/mp4';
-            }
-            if (b.slice(0, 4).toString('latin1') === '%PDF') return 'application/pdf';
-            return null;
+            const b = Buffer.alloc(4096);
+            const n = fs.readSync(fd, b, 0, b.length, 0);
+            return GoogleWarrantParser.sniffMimeBuffer(b.subarray(0, n));
         } catch (_) {
             return null;
         } finally {
             if (fd != null) { try { fs.closeSync(fd); } catch (_) {} }
         }
+    }
+
+    /** MIME type from the first bytes (up to 4 KB) of a file (null if unknown). */
+    static sniffMimeBuffer(b) {
+        const n = b ? b.length : 0;
+        if (n < 4) return null;
+        const s = (a, z) => b.subarray(a, Math.min(z, n)).toString('latin1');
+        if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'image/jpeg';
+        if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'image/png';
+        if (s(0, 4) === 'GIF8') return 'image/gif';
+        if (s(0, 4) === 'RIFF' && n >= 12) {
+            const t = s(8, 12);
+            if (t === 'WEBP') return 'image/webp';
+            if (t === 'WAVE') return 'audio/wav';
+            if (t === 'AVI ') return 'video/x-msvideo';
+        }
+        if (n >= 12 && s(4, 8) === 'ftyp') {
+            const brand = s(8, 12);
+            if (/^(heic|heix|hevc|heim|heis|mif1|msf1)/.test(brand)) return 'image/heic';
+            if (/^avi[fs]/.test(brand)) return 'image/avif';
+            if (/^qt/.test(brand)) return 'video/quicktime';
+            if (/^M4A|^M4B/.test(brand)) return 'audio/mp4';
+            if (/^3g/.test(brand)) return 'video/3gpp';
+            return 'video/mp4';
+        }
+        if (b[0] === 0x1A && b[1] === 0x45 && b[2] === 0xDF && b[3] === 0xA3) {
+            return /webm/.test(s(0, 64)) ? 'video/webm' : 'video/x-matroska';
+        }
+        if (s(0, 4) === '%PDF') return 'application/pdf';
+        if (s(0, 4) === 'OggS') return 'audio/ogg';
+        if (s(0, 5) === '#!AMR') return 'audio/amr';
+        if (s(0, 4) === 'fLaC') return 'audio/flac';
+        if (s(0, 3) === 'ID3' || (b[0] === 0xFF && (b[1] & 0xE6) === 0xE2)) return 'audio/mpeg';
+        if ((s(0, 4) === 'II*\0') || (s(0, 4) === 'MM\0*')) return 'image/tiff';
+        if (s(0, 2) === 'BM' && n >= 26 && b.readUInt32LE(14) >= 12 && b.readUInt32LE(14) <= 124) return 'image/bmp';
+        if (s(0, 4) === 'PK\x03\x04') {
+            // Office documents are ZIPs; the first part names tell which.
+            const head = s(0, n);
+            if (/\[Content_Types\]\.xml|word\/|xl\/|ppt\//.test(head)) {
+                if (/word\//.test(head)) return MIME_BY_EXT.docx;
+                if (/xl\//.test(head)) return MIME_BY_EXT.xlsx;
+                if (/ppt\//.test(head)) return MIME_BY_EXT.pptx;
+            }
+            return 'application/zip';
+        }
+        return null;
     }
 
     _concat(prev, rows) {
@@ -1284,7 +1453,7 @@ class GoogleWarrantParser {
     _captureEntryToRawSection(category, entry, result) {
         if (entry.isDirectory) return;
         const name = entry.entryName.split('/').pop() || entry.entryName;
-        const lower = name.toLowerCase();
+        const lower = GoogleWarrantParser.baseName(name).toLowerCase();
         if (lower.includes('exportsummary') || lower.includes('norecords')) return;
 
         if (!result.rawSections[category]) {
@@ -1360,25 +1529,14 @@ class GoogleWarrantParser {
         const raw = entry.entryName;
         const name = raw.split('/').pop() || raw;
         if (!name) return;
-        const lower = name.toLowerCase();
+        const lower = GoogleWarrantParser.baseName(name).toLowerCase();
         if (lower.includes('exportsummary') || lower.includes('norecords')) return;
 
-        const ext = lower.includes('.') ? lower.substring(lower.lastIndexOf('.')) : '';
-        const mimeMap = {
-            '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-            '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp',
-            '.svg': 'image/svg+xml', '.heic': 'image/heic', '.heif': 'image/heif',
-            '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo',
-            '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.3gp': 'video/3gpp',
-            '.m4v': 'video/mp4',
-            '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4',
-            '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.amr': 'audio/amr',
-            '.pdf': 'application/pdf',
-            '.json': 'application/json', '.html': 'text/html', '.htm': 'text/html',
-            '.csv': 'text/csv', '.txt': 'text/plain', '.xml': 'application/xml',
-        };
-        const mimeType = mimeMap[ext] || 'application/octet-stream';
-        const isMedia = mimeType.startsWith('image/') || mimeType.startsWith('video/') || mimeType.startsWith('audio/');
+        // Type by name ("(1)" duplicate markers ignored), else by content
+        // once the file is on disk.
+        let mimeType = GoogleWarrantParser.mimeFromName(name) || 'application/octet-stream';
+        const mediaKind = (m) => m.startsWith('image/') || m.startsWith('video/') || m.startsWith('audio/');
+        let isMedia = mediaKind(mimeType);
         const isMetadata = lower.endsWith('.json') || lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.csv') || lower.endsWith('.xml');
 
         // Without a mediaRoot we can't write to disk — still record a stub
@@ -1398,6 +1556,10 @@ class GoogleWarrantParser {
 
         const rec = await this._writeEntryToMedia(entry, ctx, category, false);
         if (!rec) return;
+        if (mimeType === 'application/octet-stream' && !isMetadata) {
+            const sniffed = GoogleWarrantParser.sniffMime(rec.path);
+            if (sniffed) { mimeType = sniffed; isMedia = mediaKind(sniffed); }
+        }
         try {
             const targetPath = rec.path;
             const relPath = rec.relPath;
@@ -1468,7 +1630,7 @@ class GoogleWarrantParser {
         if (/^(Mail\.MessageContent|Mail\.Messages|Gmail\.Messages)$/.test(key) && lower.endsWith('.mbox')) return true;
         if (/^LocationHistory\.(Records|SemanticLocationHistory)$/.test(key) && lower.endsWith('.json')) return true;
         if (/^(GooglePhotos\.|GoogleFiWireless\.Voicemails|GoogleMeet\.(MediaInformation|UserSessions)$|YoutubeAndYoutubeMusic\.MediaUploads$|Keep\.Media$)/.test(key)) return true;
-        if (/^Drive\./.test(key) && !/\.(json|csv|html?)$/.test(lower)) return true;
+        if (/^Drive\./.test(key) && !/\.(json|csv|html?)$/.test(GoogleWarrantParser.baseName(lower))) return true;
         return false;
     }
 
@@ -2328,5 +2490,6 @@ class GoogleWarrantParser {
 GoogleWarrantParser.streamJsonArray = streamJsonArray;
 GoogleWarrantParser.FolderReader = FolderReader;
 GoogleWarrantParser.FileListReader = FileListReader;
+GoogleWarrantParser.DirPartReader = DirPartReader;
 GoogleWarrantParser.LIMITS = { INNER_BUFFER_MAX, MAX_INLINE_ENTRY, MBOX_MESSAGE_MAX, INLINE_ROW_CAP, INLINE_EMAIL_CAP, INLINE_LOCATION_CAP, INLINE_TEXT_CAP, RESULT_CHAR_BUDGET };
 module.exports = GoogleWarrantParser;

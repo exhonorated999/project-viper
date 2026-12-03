@@ -79,6 +79,27 @@
 
   function getCases() { return lsJSON('viperCases', []); }
 
+  // Same buckets as the dashboard (index.html updateDashboardCaseData):
+  // a case is open unless it is closed / closed-arrest / transferred /
+  // inactive or a custom status whose category is not 'active'. Unknown
+  // legacy strings ('Closed', 'Cleared by arrest') fall back to isClosed().
+  function _customStatusMap() {
+    const out = {};
+    const list = lsJSON('viperCustomStatuses', []);
+    (Array.isArray(list) ? list : []).forEach((s) => {
+      if (s && s.id) out[String(s.id)] = { name: s.name || s.label || '', category: s.category || '' };
+    });
+    return out;
+  }
+  const _BUILTIN_NOT_OPEN = new Set(['closed', 'closed-arrest', 'transferred', 'inactive']);
+  const _CUSTOM_NOT_OPEN = new Set(['closed', 'cleared-arrest', 'exceptionally-cleared', 'other']);
+  function _isOpenForStats(st, customs) {
+    const v = String(st || 'active');
+    if (_BUILTIN_NOT_OPEN.has(v)) return false;
+    if (customs[v]) return !_CUSTOM_NOT_OPEN.has(customs[v].category);
+    return !isClosed(v);
+  }
+
   // ── Case notes (OPT-IN) ─────────────────────────────────────────────────
   // Everything else this module sends is redacted metadata. Case notes are the
   // one payload carrying investigator-written content, so they ride only when
@@ -293,14 +314,24 @@
 
   // Productivity snapshot — small headline numbers + breakdowns. No content.
   function buildStatsSnapshot() {
-    const cases = getCases();
+    // Case-level headline: assists (work on another detective's case) are
+    // not this officer's caseload — same line as the dashboard's _statCases.
+    const cases = getCases().filter((c) => c && c.caseRole !== 'assist');
     const total = cases.length;
     let open = 0, closed = 0;
     const byStatus = {}, byPriority = {};
+    const customs = _customStatusMap();
+    // "Closed" = the dashboard's Cases Closed (every closure type). Inactive
+    // and transferred cases are neither open nor closed, as on the dashboard.
+    const isClosure = (st) => st === 'closed' || st === 'closed-arrest' ||
+      (customs[st] ? _CUSTOM_NOT_OPEN.has(customs[st].category)
+                   : (!_BUILTIN_NOT_OPEN.has(st) && isClosed(st) && !/inactiv/i.test(st)));
     cases.forEach((c) => {
       const st = String(c.status || 'active');
-      byStatus[statusLabel(st)] = (byStatus[statusLabel(st)] || 0) + 1;
-      if (isClosed(st)) closed++; else open++;
+      const lbl = (customs[st] && customs[st].name) ? customs[st].name : statusLabel(st);
+      byStatus[lbl] = (byStatus[lbl] || 0) + 1;
+      if (_isOpenForStats(st, customs)) open++;
+      else if (isClosure(st)) closed++;
       const pl = priorityLabel(c.priority);
       byPriority[pl] = (byPriority[pl] || 0) + 1;
     });

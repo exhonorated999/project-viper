@@ -30112,7 +30112,7 @@
                             <div class="space-y-4">
                                 <div>
                                     <label class="block text-sm text-gray-400 mb-2">Date Located *</label>
-                                    <input type="date" id="dateLocated" value="${new Date().toISOString().split('T')[0]}" class="w-full px-4 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white focus:border-viper-green focus:outline-none">
+                                    <input type="date" id="dateLocated" value="${_todayLocalDate()}" class="w-full px-4 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white focus:border-viper-green focus:outline-none">
                                 </div>
                                 <div>
                                     <label class="block text-sm text-gray-400 mb-2">Location Found / Contact Method *</label>
@@ -40208,7 +40208,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             const inactiveStatuses = getInactiveStatusIds();
             const becameInactive = inactiveStatuses.includes(newStatus) && !inactiveStatuses.includes(oldStatus);
             if (becameInactive) {
-                currentCase.dateClosed = new Date().toISOString().split('T')[0];
+                currentCase.dateClosed = _todayLocalDate(); // local day, not UTC
             } else if (!inactiveStatuses.includes(newStatus)) {
                 currentCase.dateClosed = null;
             }
@@ -40266,7 +40266,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             const inactiveStatuses = getInactiveStatusIds();
             const becameInactive = inactiveStatuses.includes(newStatus) && !inactiveStatuses.includes(oldStatus);
             if (becameInactive) {
-                currentCase.dateClosed = new Date().toISOString().split('T')[0];
+                currentCase.dateClosed = _todayLocalDate(); // local day, not UTC
             } else if (!inactiveStatuses.includes(newStatus)) {
                 currentCase.dateClosed = null;
             }

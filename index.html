@@ -255,8 +255,12 @@
             const allWarrants = JSON.parse(localStorage.getItem('viperCaseWarrants')) || {};
             let count = 0;
             Object.values(allWarrants).forEach(caseWarrants => {
+                if (!Array.isArray(caseWarrants)) return;
                 caseWarrants.forEach(warrant => {
-                    if (_inThisMonth(warrant.createdAt)) count++;
+                    // Dated by when the judge signed it (what the officer
+                    // typed); entries without one fall back to when they
+                    // were logged in VIPER.
+                    if (warrant && _inThisMonth(warrant.dateSigned || warrant.createdAt)) count++;
                 });
             });
 
@@ -366,19 +370,21 @@
         }
 
         // Aggregate one custom metric across all cases. Returns { value, monthly }.
-        // - checkbox: count of cases where checked (monthly = case.lastUpdated/createdAt this month)
-        // - counter:  sum of integer values (monthly = sum restricted to cases updated this month)
-        // - date:     count of cases where date is set (monthly = stored date itself is this month)
-        // - text:     count of cases where text is non-empty (monthly = case updated this month)
+        // Custom metrics are flags on a CASE, so assists stay out (see the
+        // statistics line by _statCases). "Monthly" = the active metric window:
+        // - checkbox / counter / text: cases ASSIGNED in the window (Date
+        //   Assigned, else created). It used to be case.lastUpdated, so any
+        //   edit to an old case pulled its flag into the current month.
+        // - date: the stored date itself falls in the window.
         function _computeCustomMetric(def) {
-            const cases = JSON.parse(localStorage.getItem('viperCases') || '[]');
+            let cases = [];
+            try { cases = _statCases(JSON.parse(localStorage.getItem('viperCases') || '[]') || []); } catch (_) { cases = []; }
             let total = 0, monthly = 0;
             cases.forEach(c => {
-                const vals = getCaseMetricsData(c.id);
+                const vals = getCaseMetricsData(c.id) || {};
                 const v = vals[def.id];
                 if (v === undefined || v === null || v === '') return;
-                const refDate = c.lastUpdated || c.createdAt;
-                const inMonth = _inThisMonth(refDate);
+                const inMonth = _inThisMonth(_caseAssignedDate(c));
                 switch (def.type) {
                     case 'checkbox':
                         if (v === true || v === 'true') {
@@ -1063,7 +1069,7 @@
                         <div class="flex items-end justify-between">
                             <div class="text-5xl font-bold card-value text-viper-cyan">7</div>
                             <div class="text-right">
-                                <p class="text-xs text-gray-400 card-subtitle">December 2025</p>
+                                <p class="text-xs text-gray-400 card-subtitle">This month</p>
                             </div>
                         </div>
                     </div>
@@ -2237,13 +2243,29 @@
             <div class="mb-6">
                 <h4 class="text-sm font-bold text-gray-300 mb-3">Report Period</h4>
                 <div class="space-y-3">
-                    <label class="flex items-center space-x-3 p-3 rounded-lg cursor-pointer hover:bg-viper-card/30 transition-colors border border-gray-700">
-                        <input type="radio" name="reportPeriod" value="current" checked class="w-4 h-4 text-viper-purple focus:ring-viper-purple" onchange="toggleDateRange()">
-                        <div>
-                            <span class="text-sm font-medium">Current Dashboard Data</span>
-                            <p class="text-xs text-gray-400">Include all data currently displayed (December 2025)</p>
-                        </div>
-                    </label>
+                    <div class="grid grid-cols-3 gap-3">
+                        <label class="flex items-center space-x-3 p-3 rounded-lg cursor-pointer hover:bg-viper-card/30 transition-colors border border-gray-700">
+                            <input type="radio" name="reportPeriod" value="month" checked class="w-4 h-4 text-viper-purple focus:ring-viper-purple" onchange="toggleDateRange()">
+                            <div>
+                                <span class="text-sm font-medium">This Month</span>
+                                <p class="text-xs text-gray-400" id="reportPeriodHintMonth"></p>
+                            </div>
+                        </label>
+                        <label class="flex items-center space-x-3 p-3 rounded-lg cursor-pointer hover:bg-viper-card/30 transition-colors border border-gray-700">
+                            <input type="radio" name="reportPeriod" value="quarter" class="w-4 h-4 text-viper-purple focus:ring-viper-purple" onchange="toggleDateRange()">
+                            <div>
+                                <span class="text-sm font-medium">This Quarter</span>
+                                <p class="text-xs text-gray-400" id="reportPeriodHintQuarter"></p>
+                            </div>
+                        </label>
+                        <label class="flex items-center space-x-3 p-3 rounded-lg cursor-pointer hover:bg-viper-card/30 transition-colors border border-gray-700">
+                            <input type="radio" name="reportPeriod" value="year" class="w-4 h-4 text-viper-purple focus:ring-viper-purple" onchange="toggleDateRange()">
+                            <div>
+                                <span class="text-sm font-medium">This Year</span>
+                                <p class="text-xs text-gray-400" id="reportPeriodHintYear"></p>
+                            </div>
+                        </label>
+                    </div>
                     <label class="flex items-center space-x-3 p-3 rounded-lg cursor-pointer hover:bg-viper-card/30 transition-colors border border-gray-700">
                         <input type="radio" name="reportPeriod" value="range" class="w-4 h-4 text-viper-purple focus:ring-viper-purple" onchange="toggleDateRange()">
                         <div class="flex-1">
@@ -2251,12 +2273,19 @@
                             <div id="dateRangeInputs" class="hidden mt-3 grid grid-cols-2 gap-3">
                                 <div>
                                     <label class="text-xs text-gray-400">Start Date</label>
-                                    <input type="date" id="reportStartDate" class="w-full mt-1 px-3 py-2 bg-viper-card/50 border border-gray-600 rounded-lg focus:border-viper-purple focus:ring-1 focus:ring-viper-purple outline-none text-white text-sm">
+                                    <input type="date" id="reportStartDate" oninput="reportRangeChanged()" class="w-full mt-1 px-3 py-2 bg-viper-card/50 border border-gray-600 rounded-lg focus:border-viper-purple focus:ring-1 focus:ring-viper-purple outline-none text-white text-sm">
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-400">End Date</label>
-                                    <input type="date" id="reportEndDate" class="w-full mt-1 px-3 py-2 bg-viper-card/50 border border-gray-600 rounded-lg focus:border-viper-purple focus:ring-1 focus:ring-viper-purple outline-none text-white text-sm">
+                                    <input type="date" id="reportEndDate" oninput="reportRangeChanged()" class="w-full mt-1 px-3 py-2 bg-viper-card/50 border border-gray-600 rounded-lg focus:border-viper-purple focus:ring-1 focus:ring-viper-purple outline-none text-white text-sm">
                                 </div>
+                                <div class="col-span-2 flex flex-wrap gap-2">
+                                    <button type="button" onclick="reportQuickRange('today')" class="px-2 py-1 text-xs rounded border border-gray-600 text-gray-300 hover:border-viper-purple">Today</button>
+                                    <button type="button" onclick="reportQuickRange('7')" class="px-2 py-1 text-xs rounded border border-gray-600 text-gray-300 hover:border-viper-purple">Last 7 days</button>
+                                    <button type="button" onclick="reportQuickRange('30')" class="px-2 py-1 text-xs rounded border border-gray-600 text-gray-300 hover:border-viper-purple">Last 30 days</button>
+                                    <button type="button" onclick="reportQuickRange('lastMonth')" class="px-2 py-1 text-xs rounded border border-gray-600 text-gray-300 hover:border-viper-purple">Last month</button>
+                                </div>
+                                <p id="reportRangeHint" class="col-span-2 text-xs text-gray-400"></p>
                             </div>
                         </div>
                     </label>
@@ -2529,8 +2558,6 @@
         function updateCard(cardNum, metricKey) {
             const card = document.querySelector(`[data-card="${cardNum}"]`);
             const metric = dashboardMetrics[metricKey];
-            
-            console.log(`updateCard(${cardNum}, ${metricKey}), value:`, metric.value, 'monthly:', metric.monthly, 'type:', typeof metric.value);
             
             card.querySelector('.card-title').textContent = metricLabels[metricKey];
             const hasMonthly = metric.monthly !== null && metric.monthly !== undefined;
@@ -4899,16 +4926,138 @@
             window.location.href = 'case-detail-with-analytics.html';
         }
         
+        // ═══ Dashboard report period ═════════════════════════════════════
+        // The PDF report is built from the SAME engine as the dashboard cards:
+        // install a window with _setMetricPeriod, recompute, read each metric's
+        // `monthly` (= inside the window) next to its `value` (= all time),
+        // then hand the dashboard back its normal month. (Until 5.6.13 the
+        // custom range only changed the printed label — every number in the
+        // PDF was all-time.)
+        //
+        // Dates from <input type=date> are LOCAL calendar days. Never parse
+        // them with new Date('YYYY-MM-DD') (UTC midnight) and never build them
+        // with toISOString() (UTC) — both shift a day in US time zones.
+        // PDF text stays ASCII: the built-in jsPDF fonts mangle dashes.
+        function _rptYmd(d) {
+            const p = n => String(n).padStart(2, '0');
+            return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+        }
+        function _rptParseDay(s) {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s == null ? '' : s).trim());
+            if (!m) return null;
+            const y = +m[1], mo = +m[2] - 1, da = +m[3];
+            const d = new Date(y, mo, da);
+            return (d.getFullYear() === y && d.getMonth() === mo && d.getDate() === da) ? d : null;
+        }
+        function _rptFmtDay(d) {
+            return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        }
+        // kind: 'month' | 'quarter' | 'year' | 'range' (anything else = month).
+        // Returns { kind, start, end (exclusive, local midnight), last, days,
+        //           label, fileTag } — or { error } for a bad custom range.
+        function viperReportWindow(kind, startStr, endStr, now) {
+            if (kind === 'range') {
+                const s = _rptParseDay(startStr), e = _rptParseDay(endStr);
+                if (!s || !e) return { error: 'Pick both a start date and an end date for the custom range.' };
+                if (s > e) return { error: 'The start date is after the end date.' };
+                const end = new Date(e.getFullYear(), e.getMonth(), e.getDate() + 1);
+                const days = Math.round((end - s) / 86400000);
+                const one = s.getTime() === e.getTime();
+                return {
+                    kind: 'range', start: s, end, last: e, days,
+                    label: (one ? _rptFmtDay(s) : _rptFmtDay(s) + ' - ' + _rptFmtDay(e)) +
+                           ' (' + days + (days === 1 ? ' day' : ' days') + ')',
+                    fileTag: _rptYmd(s) + (one ? '' : '_to_' + _rptYmd(e)),
+                };
+            }
+            const k = (kind === 'quarter' || kind === 'year') ? kind : 'month';
+            const w = viperPeriodWindow(k, now);
+            const last = new Date(w.end.getFullYear(), w.end.getMonth(), w.end.getDate() - 1);
+            return {
+                kind: k, start: w.start, end: w.end, last,
+                days: Math.round((w.end - w.start) / 86400000),
+                label: w.label + ' (' + _rptFmtDay(w.start) + ' - ' + _rptFmtDay(last) + ')',
+                fileTag: _rptYmd(w.start) + '_to_' + _rptYmd(last),
+            };
+        }
+
+        // Every metric for the window: { key: { period, allTime } }. `period`
+        // is null for point-in-time metrics (open cases, devices pending
+        // review, active missing persons …) that have no per-period count.
+        function viperReportFigures(win) {
+            const out = {};
+            const copy = v => (v && typeof v === 'object') ? Object.assign({}, v) : v;
+            try {
+                _setMetricPeriod({ start: win.start, end: win.end, label: win.label });
+                viperComputeAllMetrics({ metricsOnly: true });
+                for (const k in dashboardMetrics) {
+                    const m = dashboardMetrics[k];
+                    out[k] = {
+                        period: (m.monthly === null || m.monthly === undefined) ? null : copy(m.monthly),
+                        allTime: copy(m.value),
+                    };
+                }
+                // Denominators for the custom-metric rows: cases assigned in
+                // the window / overall (case-level, so no assists).
+                out._casesAssigned = {
+                    period: dashboardMetrics['new_cases_assigned'] ? dashboardMetrics['new_cases_assigned'].monthly : 0,
+                    allTime: dashboardMetrics['new_cases_assigned'] ? dashboardMetrics['new_cases_assigned'].value : 0,
+                };
+            } finally {
+                // Always hand the dashboard back its normal month window.
+                _setMetricPeriod(null);
+                try { viperComputeAllMetrics({ metricsOnly: true }); } catch (_) {}
+            }
+            return out;
+        }
+
+        function _rptFmtValue(v) {
+            if (v === null || v === undefined) return '-';
+            if (typeof v === 'object') {
+                const parts = [];
+                if (v.kg > 0) parts.push(v.kg.toFixed(2) + ' kg');
+                if (v.lbs > 0) parts.push(v.lbs.toFixed(2) + ' lbs');
+                if (v.pills > 0) parts.push(Math.round(v.pills).toLocaleString('en-US') + ' pills');
+                return parts.length ? parts.join('  |  ') : '0';
+            }
+            return String(v);
+        }
+
+        // Metric labels can carry an emoji icon (custom metrics) and HTML
+        // escapes; the PDF gets plain text.
+        function _rptPlain(s) {
+            return String(s == null ? '' : s)
+                .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+                .replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+                .replace(/[^\x20-\x7E\xA0-\xFF]/g, '').replace(/\s+/g, ' ').trim();
+        }
+
+        // [label, period, allTime] rows for a list of metric keys.
+        function viperReportMetricRows(keys, figures) {
+            const rows = [];
+            (keys || []).forEach(key => {
+                const f = figures[key];
+                if (!f) return;
+                rows.push([_rptPlain(metricLabels[key] || key), _rptFmtValue(f.period), _rptFmtValue(f.allTime)]);
+            });
+            return rows;
+        }
         // Report Generation
         function openGenerateReportModal() {
             document.getElementById('generateReportModal').classList.add('show');
-            // Set default end date to today
-            const today = new Date().toISOString().split('T')[0];
-            document.getElementById('reportEndDate').value = today;
-            // Set default start date to 30 days ago
-            const thirtyDaysAgo = new Date();
-            thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-            document.getElementById('reportStartDate').value = thirtyDaysAgo.toISOString().split('T')[0];
+            // Default custom range: the last 30 days, as LOCAL calendar days.
+            const now = new Date();
+            const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+            document.getElementById('reportEndDate').value = _rptYmd(now);
+            document.getElementById('reportStartDate').value = _rptYmd(from);
+            // What each preset covers, so nobody has to guess.
+            [['month', 'reportPeriodHintMonth'], ['quarter', 'reportPeriodHintQuarter'], ['year', 'reportPeriodHintYear']]
+                .forEach(([kind, id]) => {
+                    const el = document.getElementById(id);
+                    const w = viperReportWindow(kind);
+                    if (el) el.textContent = _rptFmtDay(w.start) + ' - ' + _rptFmtDay(w.last);
+                });
+            reportRangeChanged();
             // Show/hide Custom Metrics checkbox
             const cmLabel = document.getElementById('reportCustomMetricsLabel');
             if (cmLabel) {
@@ -4928,6 +5077,32 @@
             } else {
                 dateRangeInputs.classList.add('hidden');
             }
+            reportRangeChanged();
+        }
+
+        // Live check of the custom range: shows what it covers, or what's wrong.
+        function reportRangeChanged() {
+            const hint = document.getElementById('reportRangeHint');
+            if (!hint) return;
+            const w = viperReportWindow('range',
+                document.getElementById('reportStartDate').value,
+                document.getElementById('reportEndDate').value);
+            hint.textContent = w.error ? w.error : 'Covers ' + w.label;
+            hint.className = 'col-span-2 text-xs ' + (w.error ? 'text-viper-red' : 'text-gray-400');
+        }
+
+        function reportQuickRange(which) {
+            const now = new Date();
+            const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+            let s = new Date(y, m, d), e = new Date(y, m, d);
+            if (which === '7') s = new Date(y, m, d - 6);
+            else if (which === '30') s = new Date(y, m, d - 29);
+            else if (which === 'lastMonth') { s = new Date(y, m - 1, 1); e = new Date(y, m, 0); }
+            document.getElementById('reportStartDate').value = _rptYmd(s);
+            document.getElementById('reportEndDate').value = _rptYmd(e);
+            const r = document.querySelector('input[name="reportPeriod"][value="range"]');
+            if (r) r.checked = true;
+            toggleDateRange();
         }
         
         function toggleAllReportSections() {
@@ -4949,14 +5124,37 @@
                 return;
             }
             
-            // Get period info
+            // Period: every figure below is computed for this window.
             const periodType = document.querySelector('input[name="reportPeriod"]:checked').value;
-            let periodText = 'December 2025 (Current Dashboard)';
-            if (periodType === 'range') {
-                const startDate = document.getElementById('reportStartDate').value;
-                const endDate = document.getElementById('reportEndDate').value;
-                periodText = `${startDate} to ${endDate}`;
+            const win = viperReportWindow(periodType,
+                document.getElementById('reportStartDate').value,
+                document.getElementById('reportEndDate').value);
+            if (win.error) {
+                viperToast(win.error, 'error');
+                return;
             }
+            let figures;
+            try {
+                figures = viperReportFigures(win);
+            } catch (e) {
+                console.error('Report figures failed:', e);
+                viperToast('Could not compute the report figures: ' + (e && e.message ? e.message : e), 'error');
+                return;
+            }
+            const periodText = win.label;
+            const periodHead = win.kind === 'range' ? 'Selected period'
+                : win.kind === 'quarter' ? 'This quarter' : win.kind === 'year' ? 'This year' : 'This month';
+            const asOfText = 'as of ' + _rptFmtDay(new Date());
+            const POINT_NOTE = 'A "-" in the period column marks a point-in-time figure; its current value is in the right-hand column.';
+            const addNote = (text) => {
+                if (yPos > 272) { doc.addPage(); yPos = 20; }
+                doc.setFontSize(8);
+                doc.setFont(undefined, 'normal');
+                doc.setTextColor(120, 120, 120);
+                const lines = doc.splitTextToSize(text, 180);
+                doc.text(lines, 15, yPos);
+                yPos += lines.length * 4 + 6;
+            };
             
             let yPos = 20;
             
@@ -5002,83 +5200,66 @@
             // Key Metrics Section
             if (selectedSections.includes('metrics')) {
                 yPos = addSectionHeader(doc, 'Key Metrics', yPos);
-                
-                const metricsData = [
-                    [cardPreferences[1], dashboardMetrics[cardPreferences[1]].value],
-                    [cardPreferences[2], dashboardMetrics[cardPreferences[2]].value],
-                    [cardPreferences[3], dashboardMetrics[cardPreferences[3]].value],
-                    [cardPreferences[4], dashboardMetrics[cardPreferences[4]].value]
-                ].map(([key, value]) => {
-                    // Special handling for narcotics_seized
-                    if (key === 'narcotics_seized' && typeof value === 'object') {
-                        const parts = [];
-                        if (value.kg > 0) parts.push(`${value.kg.toFixed(2)} kg`);
-                        if (value.lbs > 0) parts.push(`${value.lbs.toFixed(2)} lbs`);
-                        if (value.pills > 0) parts.push(`${Math.round(value.pills).toLocaleString()} pills`);
-                        value = parts.length > 0 ? parts.join('  |  ') : '0';
-                    }
-                    return [metricLabels[key], value.toString()];
-                });
-                
+
+                const metricsData = viperReportMetricRows(
+                    [cardPreferences[1], cardPreferences[2], cardPreferences[3], cardPreferences[4]], figures);
+
                 doc.autoTable({
                     startY: yPos,
-                    head: [['Metric', 'Value']],
+                    head: [['Metric', periodHead, 'All time']],
                     body: metricsData,
                     theme: 'grid',
                     headStyles: { fillColor: [0, 217, 255], textColor: [10, 14, 20], fontStyle: 'bold' },
                     alternateRowStyles: { fillColor: [240, 240, 240] },
                     margin: { left: 15, right: 15 },
                     columnStyles: {
-                        1: { cellWidth: 'auto', minCellWidth: 80 }
+                        1: { cellWidth: 'auto', minCellWidth: 50 },
+                        2: { cellWidth: 'auto', minCellWidth: 50 }
                     }
                 });
-                
-                yPos = doc.lastAutoTable.finalY + 15;
+
+                yPos = doc.lastAutoTable.finalY + 6;
+                if (metricsData.some(r => r[1] === '-')) addNote(POINT_NOTE);
+                else yPos += 9;
             }
             
-            // Case Analytics Section
+            // Case Analytics Section — the dashboard's own case buckets
+            // (assists excluded, custom statuses folded in by category).
             if (selectedSections.includes('caseAnalytics')) {
                 yPos = addSectionHeader(doc, 'Case Analytics', yPos);
-                
-                // Get real case data
-                const allCases = JSON.parse(localStorage.getItem('viperCases')) || [];
-                const customStAll = JSON.parse(localStorage.getItem('viperCustomStatuses') || '[]');
-                // Custom statuses fold into their parent bucket by category.
-                const csClearedArrestIds = customStAll.filter(s => s.category === 'cleared-arrest').map(s => s.id);
-                const csClosedIds        = customStAll.filter(s => s.category === 'closed' || s.category === 'exceptionally-cleared').map(s => s.id);
-                const csOtherClosureIds  = customStAll.filter(s => s.category === 'other').map(s => s.id);
-                const inactiveSt = ['closed', 'closed-arrest', 'transferred', 'inactive',
-                                    ...csClearedArrestIds, ...csClosedIds, ...csOtherClosureIds];
-                const openCases        = allCases.filter(c => !inactiveSt.includes(c.status)).length;
-                const inactiveCount    = allCases.filter(c => c.status === 'inactive').length;
-                const closedCases      = allCases.filter(c => c.status === 'closed' || csClosedIds.includes(c.status) || csOtherClosureIds.includes(c.status)).length;
-                const closedWithArrest = allCases.filter(c => c.status === 'closed-arrest' || csClearedArrestIds.includes(c.status)).length;
-                const totalCases = allCases.length;
-                
+
+                const f = (k) => figures[k] || { period: null, allTime: 0 };
+                const row = (label, k, pointInTime) => [label,
+                    pointInTime ? '-' : _rptFmtValue(f(k).period), _rptFmtValue(f(k).allTime)];
                 const caseData = [
-                    ['Open Cases', openCases.toString()],
-                    ['Inactive Cases', inactiveCount.toString()],
-                    ['Closed Cases', closedCases.toString()],
-                    ['Closed with Arrest', closedWithArrest.toString()],
-                    ['Total Cases', totalCases.toString()]
+                    row('Cases Assigned', 'new_cases_assigned'),
+                    row('Cases Closed (all closure types)', 'cases_closed'),
+                    row('   of which Closed with Arrest', 'closed_with_arrest'),
+                    row('Transferred', 'transferred_cases'),
+                    row('Open Cases (' + asOfText + ')', 'open_cases', true),
+                    row('Inactive Cases (' + asOfText + ')', 'inactive_cases', true),
                 ];
-                
+                if (figures['assist_cases']) {
+                    caseData.push(row('Assists on other detectives\' cases (not counted above)', 'assist_cases'));
+                }
+
                 doc.autoTable({
                     startY: yPos,
-                    head: [['Category', 'Count']],
+                    head: [['Category', periodHead, 'All time']],
                     body: caseData,
                     theme: 'grid',
                     headStyles: { fillColor: [0, 217, 255], textColor: [10, 14, 20], fontStyle: 'bold' },
                     alternateRowStyles: { fillColor: [240, 240, 240] },
                     margin: { left: 15, right: 15 }
                 });
-                
-                yPos = doc.lastAutoTable.finalY + 15;
+
+                yPos = doc.lastAutoTable.finalY + 6;
+                addNote('Cases are counted by Date Assigned and closures by Date Closed. ' + POINT_NOTE);
             }
             
-            // Warrant Alerts Section
+            // Warrant Alerts Section — open warrants right now.
             if (selectedSections.includes('warrants')) {
-                yPos = addSectionHeader(doc, 'Warrant Alerts', yPos);
+                yPos = addSectionHeader(doc, 'Warrant Alerts (' + asOfText + ')', yPos);
                 
                 // Get real warrant data
                 const allWarrants = JSON.parse(localStorage.getItem('viperCaseWarrants')) || {};
@@ -5093,21 +5274,23 @@
                             // alert section.
                             if (WarrantStatus.isOpen(warrant)) {
                                 // Calculate days since issued
-                                const issuedDate = new Date(warrant.issuedDate || warrant.dateIssued);
+                                const issuedRaw = warrant.dateSigned || warrant.issuedDate || warrant.dateIssued;
+                                const issuedDate = issuedRaw ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(issuedRaw)) ? issuedRaw + 'T00:00:00' : issuedRaw) : null;
                                 const dueDate = new Date(warrant.dueDate + 'T00:00:00');
                                 const today = new Date();
-                                const daysSinceIssued = Math.floor((today - issuedDate) / (1000 * 60 * 60 * 24));
+                                const daysSinceIssued = (issuedDate && !isNaN(issuedDate)) ? Math.floor((today - issuedDate) / (1000 * 60 * 60 * 24)) : null;
                                 
-                                // Check if overdue
+                                // Overdue = the due DAY has passed (due today is still on track).
                                 let status = 'On track';
-                                if (warrant.dueDate && dueDate < today) {
-                                    const daysOverdue = Math.floor((today - dueDate) / (1000 * 60 * 60 * 24));
-                                    status = `${daysOverdue} days overdue`;
+                                const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+                                if (warrant.dueDate && !isNaN(dueDate) && dueDate < todayMid) {
+                                    const daysOverdue = Math.round((todayMid - dueDate) / (1000 * 60 * 60 * 24));
+                                    status = `${daysOverdue} day${daysOverdue === 1 ? '' : 's'} overdue`;
                                 }
                                 
                                 warrantData.push([
                                     warrant.type || 'Unknown Warrant',
-                                    `Issued ${daysSinceIssued} days ago`,
+                                    daysSinceIssued === null ? 'Date signed not recorded' : `Signed ${daysSinceIssued} day${daysSinceIssued === 1 ? '' : 's'} ago`,
                                     status
                                 ]);
                             }
@@ -5122,7 +5305,7 @@
                 
                 doc.autoTable({
                     startY: yPos,
-                    head: [['Warrant', 'Issued', 'Status']],
+                    head: [['Warrant', 'Signed', 'Status']],
                     body: warrantData,
                     theme: 'grid',
                     headStyles: { fillColor: [255, 167, 38], textColor: [10, 14, 20], fontStyle: 'bold' },
@@ -5142,45 +5325,35 @@
                 
                 yPos = addSectionHeader(doc, 'Quick Stats', yPos);
                 
-                const quickStatsData = quickStatsPreferences.map(metric => {
-                    let value = dashboardMetrics[metric].value;
-                    
-                    // Special handling for narcotics_seized
-                    if (metric === 'narcotics_seized' && typeof value === 'object') {
-                        const parts = [];
-                        if (value.kg > 0) parts.push(`${value.kg.toFixed(2)} kg`);
-                        if (value.lbs > 0) parts.push(`${value.lbs.toFixed(2)} lbs`);
-                        if (value.pills > 0) parts.push(`${Math.round(value.pills).toLocaleString()} pills`);
-                        value = parts.length > 0 ? parts.join('  |  ') : '0';
-                    }
-                    
-                    return [metricLabels[metric], value.toString()];
-                });
+                const quickStatsData = viperReportMetricRows(quickStatsPreferences, figures);
                 
                 doc.autoTable({
                     startY: yPos,
-                    head: [['Statistic', 'Value']],
+                    head: [['Statistic', periodHead, 'All time']],
                     body: quickStatsData,
                     theme: 'grid',
                     headStyles: { fillColor: [0, 217, 255], textColor: [10, 14, 20], fontStyle: 'bold' },
                     alternateRowStyles: { fillColor: [240, 240, 240] },
                     margin: { left: 15, right: 15 },
                     columnStyles: {
-                        1: { cellWidth: 'auto', minCellWidth: 80 }
+                        1: { cellWidth: 'auto', minCellWidth: 50 },
+                        2: { cellWidth: 'auto', minCellWidth: 50 }
                     }
                 });
                 
-                yPos = doc.lastAutoTable.finalY + 15;
+                yPos = doc.lastAutoTable.finalY + 6;
+                if (quickStatsData.some(r => r[1] === '-')) addNote(POINT_NOTE);
+                else yPos += 9;
             }
             
-            // Active Investigations Section
+            // Active Investigations Section — open right now.
             if (selectedSections.includes('investigations')) {
                 if (yPos > 250) {
                     doc.addPage();
                     yPos = 20;
                 }
                 
-                yPos = addSectionHeader(doc, 'Active Investigations', yPos);
+                yPos = addSectionHeader(doc, 'Active Investigations (' + asOfText + ')', yPos);
                 
                 // Get real case data
                 const allCases = JSON.parse(localStorage.getItem('viperCases')) || [];
@@ -5197,7 +5370,7 @@
                     return [
                         caseItem.caseNumber || 'N/A',
                         synopsis + truncated,
-                        caseItem.status || 'Active'
+                        (caseItem.status || 'Active') + (_isAssistCase(caseItem) ? ' (assist)' : '')
                     ];
                 });
                 
@@ -5231,7 +5404,7 @@
                     yPos = 20;
                 }
                 
-                yPos = addSectionHeader(doc, 'Tasks Summary', yPos);
+                yPos = addSectionHeader(doc, 'Tasks Summary (' + asOfText + ')', yPos);
                 
                 const incompleteTasks = tasks.filter(t => !t.completed);
                 const highPriority = incompleteTasks.filter(t => t.priority === 'high').length;
@@ -5297,53 +5470,28 @@
                     if (yPos > 230) { doc.addPage(); yPos = 20; }
                     yPos = addSectionHeader(doc, 'Custom Metrics Summary', yPos);
 
-                    const allCases = JSON.parse(localStorage.getItem('viperCases') || '[]');
-                    // Filter by period if custom date range selected
-                    let reportCases = allCases;
-                    if (periodType === 'range') {
-                        const sDate = document.getElementById('reportStartDate').value;
-                        const eDate = document.getElementById('reportEndDate').value;
-                        if (sDate && eDate) {
-                            const start = new Date(sDate + 'T00:00:00');
-                            const end = new Date(eDate + 'T23:59:59');
-                            reportCases = allCases.filter(c => {
-                                const d = new Date(c.createdAt);
-                                return d >= start && d <= end;
-                            });
-                        }
-                    }
-
+                    // Same figures as the dashboard's custom-metric cards,
+                    // computed for the report window. Flags / text count the
+                    // cases ASSIGNED in the window; dates count the dates
+                    // that fall inside it; counters sum.
+                    const nCases = figures._casesAssigned || { period: 0, allTime: 0 };
+                    const cell = (type, v, n) => {
+                        const x = Number(v) || 0;
+                        if (type === 'counter') return String(x);
+                        if (type === 'date') return x + (x === 1 ? ' date' : ' dates');
+                        const pct = n > 0 ? Math.round(x / n * 100) : 0;
+                        return `${x} of ${n} cases (${pct}%)`;
+                    };
                     const metricsTableData = cmDefs.map(m => {
-                        let activeCount = 0;
-                        let total = 0;
-                        let values = [];
-                        reportCases.forEach(c => {
-                            const mVals = getCaseMetricsData(c.id);
-                            const v = mVals[m.id];
-                            if (m.type === 'checkbox') {
-                                if (v) activeCount++;
-                            } else if (m.type === 'counter') {
-                                const n = parseInt(v) || 0;
-                                if (n > 0) { activeCount++; total += n; }
-                                values.push(n);
-                            } else if (m.type === 'date') {
-                                if (v) { activeCount++; values.push(v); }
-                            } else if (m.type === 'text') {
-                                if (v) activeCount++;
-                            }
-                        });
-                        const pct = reportCases.length > 0 ? Math.round(activeCount / reportCases.length * 100) : 0;
-                        let detail = `${activeCount} / ${reportCases.length} (${pct}%)`;
-                        if (m.type === 'counter' && total > 0) {
-                            detail += `  |  Total: ${total}`;
-                        }
+                        const f = figures['custom_' + m.id] || { period: 0, allTime: 0 };
                         const typeLabel = { checkbox: 'Checkbox', counter: 'Counter', date: 'Date', text: 'Text' }[m.type] || m.type;
-                        return [(m.icon ? m.icon + ' ' : '') + m.name, typeLabel, detail];
+                        return [_rptPlain(m.name || 'Custom'), typeLabel,
+                            cell(m.type, f.period, nCases.period), cell(m.type, f.allTime, nCases.allTime)];
                     });
 
                     doc.autoTable({
                         startY: yPos,
-                        head: [['Metric', 'Type', 'Cases']],
+                        head: [['Metric', 'Type', periodHead, 'All time']],
                         body: metricsTableData,
                         theme: 'grid',
                         headStyles: { fillColor: [157, 78, 221], textColor: [255, 255, 255], fontStyle: 'bold' },
@@ -5365,8 +5513,8 @@
                 doc.text('CONFIDENTIAL - LAW ENFORCEMENT USE ONLY', 105, 290, { align: 'center' });
             }
             
-            // Save and open PDF
-            const filename = `VIPER_Dashboard_Report_${new Date().toISOString().split('T')[0]}.pdf`;
+            // Save and open PDF — the name carries the period it covers.
+            const filename = `VIPER_Dashboard_Report_${win.fileTag}.pdf`;
             doc.save(filename);
             
             // Show success message
@@ -6305,22 +6453,45 @@
             return (b && typeof b.getRaw === 'function') ? b.getRaw(key) : localStorage.getItem(key);
         }
 
+        // Rows the metric getters walk. A corrupt or null row in viperCases or
+        // in a per-case list must not throw and blank the whole dashboard (or
+        // a report) — it is skipped, the same as _statCases() does.
+        function _metricCases() {
+            let a = null;
+            try { a = JSON.parse(localStorage.getItem('viperCases')); } catch (_) { a = null; }
+            return Array.isArray(a) ? a.filter(c => c && typeof c === 'object') : [];
+        }
+        function _metricList(key) {
+            let a = null;
+            try { a = JSON.parse(_lsRaw(key) || 'null'); } catch (_) { a = null; }
+            return Array.isArray(a) ? a.filter(x => x && typeof x === 'object') : [];
+        }
+        // The shared money / narcotics / firearms maps are keyed by CASE NUMBER
+        // (CaseStores pattern 1), not by case id. Index both so the case-date
+        // fallback in _itemDate finds the case either way.
+        function _caseLookup(cases) {
+            const m = {};
+            cases.forEach(c => { if (c.id != null) m[c.id] = c; });
+            cases.forEach(c => { if (c.caseNumber != null && c.caseNumber !== '') m[c.caseNumber] = c; });
+            return m;
+        }
+
         function getTotalRecoveredVehicles() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let totalVehicles = 0;
             
             cases.forEach(caseItem => {
-                const recoveredVehicles = JSON.parse(_lsRaw(`recoveredVehicles_${caseItem.id}`)) || [];
+                const recoveredVehicles = _metricList(`recoveredVehicles_${caseItem.id}`);
                 totalVehicles += recoveredVehicles.length;
             });
             
             return totalVehicles;
         }
         function getMonthlyRecoveredVehicles() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let count = 0;
             cases.forEach(caseItem => {
-                const recoveredVehicles = JSON.parse(_lsRaw(`recoveredVehicles_${caseItem.id}`)) || [];
+                const recoveredVehicles = _metricList(`recoveredVehicles_${caseItem.id}`);
                 recoveredVehicles.forEach(v => { if (_inThisMonth(_itemDate(v, caseItem))) count++; });
             });
             return count;
@@ -6328,34 +6499,31 @@
         
         function getTotalMoneySeized() {
             const allMoney = JSON.parse(localStorage.getItem('viperCaseMoney')) || {};
-            console.log('All money data:', allMoney);
             let totalMoney = 0;
             
             Object.values(allMoney).forEach(caseMoneyArray => {
-                console.log('Processing case money array:', caseMoneyArray);
                 if (Array.isArray(caseMoneyArray)) {
                     caseMoneyArray.forEach(entry => {
+                        if (!entry) return;
                         // Use totalValue field (not amount)
                         const amount = parseFloat(entry.totalValue) || parseFloat(entry.amount) || 0;
-                        console.log('Adding money amount:', amount);
                         totalMoney += amount;
                     });
                 }
             });
             
-            console.log('Total money seized:', totalMoney);
             return '$' + totalMoney.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
         }
         function getMonthlyMoneySeized() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             const allMoney = JSON.parse(localStorage.getItem('viperCaseMoney')) || {};
-            const caseById = Object.fromEntries(cases.map(c => [c.id, c]));
+            const caseById = _caseLookup(cases);
             let total = 0;
             Object.entries(allMoney).forEach(([caseId, arr]) => {
                 if (!Array.isArray(arr)) return;
                 const caseItem = caseById[caseId];
                 arr.forEach(entry => {
-                    if (!_inThisMonth(_itemDate(entry, caseItem))) return;
+                    if (!entry || !_inThisMonth(_itemDate(entry, caseItem))) return;
                     total += parseFloat(entry.totalValue) || parseFloat(entry.amount) || 0;
                 });
             });
@@ -6375,14 +6543,14 @@
             return totalFirearms;
         }
         function getMonthlyFirearmsRecovered() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             const allFirearms = JSON.parse(localStorage.getItem('viperCaseFirearms')) || {};
-            const caseById = Object.fromEntries(cases.map(c => [c.id, c]));
+            const caseById = _caseLookup(cases);
             let count = 0;
             Object.entries(allFirearms).forEach(([caseId, arr]) => {
                 if (!Array.isArray(arr)) return;
                 const caseItem = caseById[caseId];
-                arr.forEach(f => { if (_inThisMonth(_itemDate(f, caseItem))) count++; });
+                arr.forEach(f => { if (f && _inThisMonth(_itemDate(f, caseItem))) count++; });
             });
             return count;
         }
@@ -6393,16 +6561,13 @@
             let totalLbs = 0;
             let totalPills = 0;
             
-            console.log('getTotalNarcoticsSeized called, data:', allNarcotics);
-            
             Object.values(allNarcotics).forEach(caseNarcoticsArray => {
                 if (Array.isArray(caseNarcoticsArray)) {
                     caseNarcoticsArray.forEach(entry => {
+                        if (!entry) return;
                         // Use 'amount' field (not 'weight')
                         const amount = parseFloat(entry.amount) || 0;
                         const unit = entry.unit || '';
-                        
-                        console.log('Processing narcotic:', entry.type, amount, unit);
                         
                         // Track by original unit
                         if (unit === 'pounds' || unit === 'lbs') {
@@ -6424,21 +6589,19 @@
                 pills: totalPills
             };
             
-            console.log('getTotalNarcoticsSeized result:', result);
-            
             // Return object with all metrics
             return result;
         }
         function getMonthlyNarcoticsSeized() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             const allNarcotics = JSON.parse(localStorage.getItem('viperCaseNarcotics')) || {};
-            const caseById = Object.fromEntries(cases.map(c => [c.id, c]));
+            const caseById = _caseLookup(cases);
             let totalKg = 0, totalLbs = 0, totalPills = 0;
             Object.entries(allNarcotics).forEach(([caseId, arr]) => {
                 if (!Array.isArray(arr)) return;
                 const caseItem = caseById[caseId];
                 arr.forEach(entry => {
-                    if (!_inThisMonth(_itemDate(entry, caseItem))) return;
+                    if (!entry || !_inThisMonth(_itemDate(entry, caseItem))) return;
                     const amount = parseFloat(entry.amount) || 0;
                     const unit = entry.unit || '';
                     if (unit === 'pounds' || unit === 'lbs') totalLbs += amount;
@@ -6451,11 +6614,11 @@
         }
         
         function getTotalMissingPersonsLocated() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let totalLocated = 0;
             
             cases.forEach(caseItem => {
-                const missingPersons = JSON.parse(_lsRaw(`missingpersons_${caseItem.id}`)) || [];
+                const missingPersons = _metricList(`missingpersons_${caseItem.id}`);
                 missingPersons.forEach(person => {
                     if (person.located === true) {
                         totalLocated++;
@@ -6466,10 +6629,10 @@
             return totalLocated;
         }
         function getMonthlyMissingPersonsLocated() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let count = 0;
             cases.forEach(caseItem => {
-                const missingPersons = JSON.parse(_lsRaw(`missingpersons_${caseItem.id}`)) || [];
+                const missingPersons = _metricList(`missingpersons_${caseItem.id}`);
                 missingPersons.forEach(p => {
                     if (!p.located) return;
                     // Use locatedDate if present, fall back to item createdAt or case createdAt
@@ -6481,11 +6644,11 @@
         }
         
         function getTotalActiveMissingPersons() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let totalActive = 0;
             
             cases.forEach(caseItem => {
-                const missingPersons = JSON.parse(_lsRaw(`missingpersons_${caseItem.id}`)) || [];
+                const missingPersons = _metricList(`missingpersons_${caseItem.id}`);
                 missingPersons.forEach(person => {
                     if (!person.located) {
                         totalActive++;
@@ -6497,12 +6660,12 @@
         }
         
         function getTotalCargoStats() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let totalValue = 0;
             let recoveredValue = 0;
 
             cases.forEach(caseItem => {
-                const cargo = JSON.parse(_lsRaw(`cargo_${caseItem.id}`)) || [];
+                const cargo = _metricList(`cargo_${caseItem.id}`);
                 cargo.forEach(item => {
                     const raw = parseFloat(item.estimatedValue) || 0;
                     const val = item.valueType === 'total' ? raw : raw * (parseInt(item.quantity) || 1);
@@ -6514,27 +6677,35 @@
             return { totalValue, recoveredValue, lossValue: totalValue - recoveredValue };
         }
         function getMonthlyCargoStats() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let totalValue = 0;
             let recoveredValue = 0;
+            let lossValue = 0;
+            // Two clocks: the loss is dated when the item was logged (and is
+            // what is still unrecovered of it); the recovery is dated by its
+            // own Recovery Date (else the log date). Never negative.
             cases.forEach(caseItem => {
-                const cargo = JSON.parse(_lsRaw(`cargo_${caseItem.id}`)) || [];
+                const cargo = _metricList(`cargo_${caseItem.id}`);
                 cargo.forEach(item => {
-                    if (!_inThisMonth(_itemDate(item, caseItem))) return;
+                    if (!item) return;
+                    const logged = item.createdAt || item.dateAdded || (caseItem && caseItem.createdAt) || null;
                     const raw = parseFloat(item.estimatedValue) || 0;
                     const val = item.valueType === 'total' ? raw : raw * (parseInt(item.quantity) || 1);
-                    totalValue += val;
-                    if (item.recovered) recoveredValue += val;
+                    if (_inThisMonth(logged)) {
+                        totalValue += val;
+                        if (!item.recovered) lossValue += val;
+                    }
+                    if (item.recovered && _inThisMonth(item.recoveryDate || logged)) recoveredValue += val;
                 });
             });
-            return { totalValue, recoveredValue, lossValue: totalValue - recoveredValue };
+            return { totalValue, recoveredValue, lossValue };
         }
 
         function getTotalArrests() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let total = 0;
             cases.forEach(caseItem => {
-                const suspects = JSON.parse(_lsRaw(`suspects_${caseItem.id}`) || '[]');
+                const suspects = _metricList(`suspects_${caseItem.id}`);
                 suspects.forEach(s => { if (s.arrested) total++; });
             });
             // Also count closed-with-arrest cases (built-in + custom 'cleared-arrest' category)
@@ -6554,10 +6725,10 @@
             return Math.max(total, arrestCases);
         }
         function getMonthlyArrests() {
-            const cases = JSON.parse(localStorage.getItem('viperCases')) || [];
+            const cases = _metricCases();
             let total = 0;
             cases.forEach(caseItem => {
-                const suspects = JSON.parse(_lsRaw(`suspects_${caseItem.id}`) || '[]');
+                const suspects = _metricList(`suspects_${caseItem.id}`);
                 suspects.forEach(s => {
                     if (!s.arrested) return;
                     const d = s.arrestDate || s.dateArrested || _itemDate(s, caseItem);
@@ -6675,9 +6846,15 @@
             const now = new Date();
             return dt.getMonth() === now.getMonth() && dt.getFullYear() === now.getFullYear();
         }
+        // The EVENT date wins (seized / recovered / arrested — what the officer
+        // typed), then when the entry was made, then the case. Recovered
+        // vehicles carry only `recoveryDate`, so before 5.6.13 they fell back
+        // to the case's createdAt and a car recovered today on an older case
+        // never counted in this month (or in a custom report range).
         function _itemDate(item, caseItem) {
-            return (item && (item.createdAt || item.dateSeized || item.dateRecovered ||
-                item.recoveredDate || item.seizedDate || item.dateAdded || item.arrestDate))
+            return (item && (item.dateSeized || item.seizedDate || item.dateRecovered ||
+                item.recoveredDate || item.recoveryDate || item.arrestDate ||
+                item.createdAt || item.dateAdded))
                 || (caseItem && caseItem.createdAt) || null;
         }
         
@@ -7747,7 +7924,7 @@
         // Single pass over viperCaseForensicDevices populates the 13 metric
         // keys (examined + pending review + by-tool + by-category).
         function _recomputeDeviceMetrics() {
-            const all = JSON.parse(localStorage.getItem('viperCaseForensicDevices') || '{}');
+            const all = JSON.parse(localStorage.getItem('viperCaseForensicDevices') || '{}') || {};
             // Period-aware (honours _setMetricPeriod; defaults to this month).
             const inMonth = (iso) => _inThisMonth(iso);
 
@@ -7781,6 +7958,7 @@
             Object.values(all).forEach(arr => {
                 if (!Array.isArray(arr)) return;
                 arr.forEach(d => {
+                    if (!d || typeof d !== 'object') return;
                     const when = d.acquisitionDate || d.createdAt;
                     const isM = inMonth(when);
                     dashboardMetrics['devices_examined'].value++;
@@ -11268,7 +11446,7 @@
     function uid() { return Date.now() + '_' + Math.floor(Math.random() * 100000); }
     function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
     function fmtDate(d) { if (!d) return ''; const t = new Date(d); return isNaN(t) ? String(d) : t.toLocaleDateString(); }
-    function todayISO() { const d = new Date(); return d.toISOString().slice(0, 10); }
+    function todayISO() { const d = new Date(); const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); } // local day, not UTC
 
     /* ── file upload helper ──────────────────────────────────── */
     // Large presentations (250 MB+) used to hang here: the file was turned into

@@ -1,0 +1,84 @@
+
+
+Dec 3, 2026 09:41:07 AMPrinted By: 00000 from: W00W
+Page 1 of 4
+Received Time:08:12:44 12-03-26 Source ORI:GAIII0000
+Summary:QR: FBI=123456AB7 PUR=C
+SAMPLE TERMINAL USER
+12/03/2026 08:12 Message received from GA NLETS/2L0000T1,MRI0000000
+ATN/000
+********************** CRIMINAL HISTORY RECORD ***********************
+**************************** Introduction ****************************
+This rap sheet was produced in response to the following request:
+FBI Number 123456AB7
+State Id Number GA9999999A ()
+Purpose Code C
+Attention 000
+The information in this rap sheet is subject to the following caveats:
+**THIS RESPONSE IS BEING PRODUCED FOR YOUR REQUEST SENT: 2026-12-03
+Important! Criminal history record information is obtained one of two 
+ways: 1) by conducting an inquiry using personal identifiers such as 
+name and date of birth (name search), or 2) by submitting fingerprint 
+cards to the state repository. When conducting a 
+name search for criminal history record information, there is a 
+possibility that the information returned belongs to a different person 
+with the same, or similar, identifiers. In this case, a positive match 
+of the person whose criminal history record is sought requires 
+submission of fingerprint cards. When conducting a fingerprint 
+search for criminal history record information, the information 
+returned does, in fact, belong to the individual. In this case, 
+conducting a name search using the individual's personal identifiers
+would be the same information.
+In the event that identifiers are not clearly associated to a specific 
+cycle, the information is most likely non-fingerprint based information 
+
+Dec 3, 2026 09:41:07 AMPrinted By: 00000 from: W00W
+Page 2 of 4
+received from the Department of Corrections at the time of release from 
+incarceration.
+*************************** IDENTIFICATION ***************************
+Subject Name(s)
+SAMPLE-TESTER, JORDAN Q 
+Subject Description
+FBI Number State Id Number 
+123456AB7 GA9999999A
+Sex Race 
+Female White
+Height Weight Date of Birth
+5'04" (2025-06-01) 131 (2025-06-01) 1990-01-15
+Hair Color Eye Color 
+Blonde (2025-06-01) Blue (2025-06-01)
+Place of Birth 
+CANADA
+************************** CRIMINAL HISTORY **************************
+=============================== Cycle 001 ==============================
+Tracking Number 00000000000
+Earliest Event Date 2025-06-01 Offense Date 2025-06-01
+------------------------------------------------------------------------
+Arrest Date 2025-06-01
+Arrest Case Number 25-0000
+Arresting Agency GA0000000 SAMPLE COUNTY SHERIFFS OFFICE 
+Subject's Name SAMPLE-TESTER, JORDAN Q
+Subject Age Adult
+Charge 1
+ Charge Tracking Number 00000000000001
+Offense Tracking Number 00000000000
+ Charge Literal THEFT BY SHOPLIFTING
+ Statute (16-8-14 GA)
+ NCIC Offense Code 2303
+ State Offense Code 0000
+ Severity Misdemeanor 
+ Disposition Unknown( 2025-06-01; REFERRED TO PROSECUTING AGENCY)
+
+Dec 3, 2026 09:41:07 AMPrinted By: 00000 from: W00W
+Page 3 of 4
+Height 6'02"
+Date of Birth 1955-05-05
+************************* INDEX OF AGENCIES **************************
+Agency SAMPLE COUNTY SHERIFFS OFFICE; GA0000000;
+------------------------------------------------------------------------
+Agency SAMPLE COUNTY STATE COURT; GA000000J;
+ * * * END OF RECORD * * * 
+MRI 0000000 IN: NLETS 00000 AT 08:12 03DEC26
+OUT: W00W 16 AT 08:12 03DEC26
+ 

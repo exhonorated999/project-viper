@@ -1,0 +1,50 @@
+State Crime Information Center
+100 Sample Road
+Sampletown, ZZ 00000
+********************** CRIMINAL HISTORY RECORD ***********************
+Produced on 2026-04-23
+**************************** Introduction ****************************
+This rap sheet was produced in response to the following request:
+FBI Number 98765XY4
+State Id Number GA1111111E (GA)
+ARN TRAINING TEST
+Purpose Code C
+Attention SAMPLE INSTRUCTOR
+The information in this rap sheet is subject to the following caveats:
+**THIS RESPONSE IS BEING PRODUCED FOR YOUR REQUEST SENT: 2026-04-23
+*************************** IDENTIFICATION ***************************
+Registered Sex Offender
+Subject Name(s)
+EXAMPLE, ROBIN WALLACE (2007-08-08)
+EXAMPLE, ROB (AKA)
+EXAMPLE, ROBIN WALLACE JR (AKA)
+Subject Description
+FBI Number State Id Number
+98765XY4 GA1111111E
+Sex Offender Number DOC Number
+000000002 000000001
+Social Security Number
+111-11-1111 (1992-10-06)
+222222222 (2002-11-26)
+Sex Race
+Male (2002-11-26) White (2002-11-26)
+Height Weight Date of Birth
+5'10" (2002-11-26) 154 (1992-10-06) 1961-06-17 (1992-10-06)
+168 (2002-11-26) 1962-07-16 (2002-11-26)
+Hair Color Eye Color
+Brown (1992-10-06) Hazel (2002-11-26)
+Grey (2002-11-26)
+Place of Birth
+ALABAMA (2002-11-26)
+Miscellaneous Information
+III Record MSO
+Comment CONVICTED FELON (GA)
+************************** CRIMINAL HISTORY **************************
+===================== OTN 00012121212(Cycle 001 of 002) ===============
+Offender Tracking Number (OTN) 00012121212
+Earliest Event Date 1992-10-06
+------------------------------------------------------------------------
+Arrest (Cycle 001)
+Arrest Date 1992-10-06
+Subject's Name EXAMPLE, ROBIN WALLACE
+* * * END OF RECORD * * *

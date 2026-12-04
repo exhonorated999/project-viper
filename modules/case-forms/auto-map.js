@@ -76,6 +76,9 @@
         [/street|\baddress\b|direccion|domicilio/, 'person.street'],
         [/\bcity\b|ciudad/, 'person.city'],
         [/\bzip\b|postal/, 'person.zip'],
+        // Before the bare "state" rule: "State ID" is a number, not a state.
+        [/\bfbi/, 'person.fbiNumber'],
+        [/\bsid\b|state id\b|state identification/, 'person.sidNumber'],
         [/\bstate\b/, 'person.state'],
         [/phone|telefono/, 'person.phone'],
         [/\bsex\b|gender/, 'person.sex'],

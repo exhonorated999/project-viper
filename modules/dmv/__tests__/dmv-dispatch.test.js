@@ -18,6 +18,7 @@ const vm = require('vm');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const TX = require(path.join(__dirname, '..', 'tx-dps-parser.js'));
 const FOX = require(path.join(__dirname, '..', 'co-openfox-parser.js'));
+const RAP = require(path.join(__dirname, '..', 'rap-sheet-parser.js'));
 
 let pass = 0, fail = 0;
 const ok = (n, c, x) => { if (c) { pass++; console.log('  PASS  ' + n); } else { fail++; console.log('  FAIL  ' + n + (x !== undefined ? ' -> ' + JSON.stringify(x) : '')); } };
@@ -40,6 +41,7 @@ const sandbox = {
     console, Math, JSON, parseInt, parseFloat, String, RegExp, Object, Array, Date, isNaN,
     TxDpsParser: TX,
     CoOpenFoxParser: FOX,
+    RapSheetParser: RAP,
     showToast: function () {},
     _viewSuspectDocPopup: function () {}
 };
@@ -213,9 +215,92 @@ ok('all four person importers prefer the merged OCR read',
     (PAGE.match(/const parsed = pdfResult\.dmvParsed \|\| parseDmvText\(pdfResult\.text\);/g) || []).length);
 
 /* ------------------------------------------------------------------ */
-console.log('\n[an OCR-only Texas page gets a second, column-mode read]');
+console.log('\n[a criminal history record (rap sheet) imports like a DMV printout]');
 
 const FX = n => fs.readFileSync(path.join(__dirname, '..', 'fixtures', n), 'utf8');
+const RAPDOC = FX('rap-sheet-nlets.synthetic.txt');
+const RAPMULTI = FX('rap-sheet-multi.synthetic.txt');
+
+const rp = parseDmvText(RAPDOC);
+ok('a rap sheet reaches the rap sheet reader', rp && rp.isRapSheet === true && rp.format === 'rap-sheet', rp && rp.format);
+ok('the name comes through for the importers', rp.name === 'SAMPLE-TESTER, JORDAN Q', rp.name);
+ok('the date of birth comes through', rp.dob === '1990-01-15', rp.dob);
+ok('the FBI number and SID come through', rp.fbiNumber === '123456AB7' && rp.sid === 'GA9999999A', [rp.fbiNumber, rp.sid]);
+ok('Texas does not claim a rap sheet', detectDmvState(RAPDOC) !== 'TX');
+ok('the rap sheet reader does not claim a Texas printout', !RAP.detect(TXDOC));
+ok('the rap sheet reader does not claim a CAL-PHOTO record', !RAP.detect(CAL));
+ok('the rap sheet reader does not claim a Colorado DOR record', !RAP.detect(CO));
+ok('the rap sheet reader does not claim an Open Fox record', !RAP.detect(FOXDOC));
+ok('Texas still reads through the Texas reader', !parseDmvText(TXDOC).isRapSheet);
+ok('Open Fox still reads through the Open Fox reader', !parseDmvText(FOXDOC).isRapSheet);
+ok('parseDmvText does not throw without the rap sheet module',
+    (function () { try { alt.parseDmvText(RAPDOC); return true; } catch (e) { return false; } })());
+ok('without the module a rap sheet is not mistaken for one',
+    !(alt.parseDmvText(RAPDOC) || {}).isRapSheet);
+
+console.log('\n[rap sheet preview and apply helpers]');
+const prevDriver = sandbox._rapSheetPreview(parseDmvText(CAL), 'suspect');
+ok('a driver record gets no rap sheet preview lines', prevDriver.fields.length === 0 && prevDriver.notes === '');
+const pv = sandbox._rapSheetPreview(rp, 'suspect');
+ok('the preview shows the FBI number', pv.fields.some(f => f.indexOf('FBI #') >= 0 && f.indexOf('123456AB7') >= 0), pv.fields);
+ok('the preview shows the SID', pv.fields.some(f => f.indexOf('SID') >= 0 && f.indexOf('GA9999999A') >= 0), pv.fields);
+ok('the suspect preview says the PDF is attached', pv.notes.indexOf('attached under Criminal History') >= 0);
+ok('a victim preview says the PDF is not kept', sandbox._rapSheetPreview(rp, 'victim').notes.indexOf('not kept') >= 0);
+const rm = parseDmvText(RAPMULTI);
+const pm = sandbox._rapSheetPreview(rm, 'witness');
+ok('aliases are listed as not imported', rm.aliases.length > 0 && pm.notes.indexOf('Also known as (not imported)') >= 0);
+ok('SSNs are masked in the preview', pm.fields.some(f => f.indexOf('***-**-1111') >= 0) && pm.fields.join('').indexOf('111-11-1111') < 0, pm.fields);
+const pmS = sandbox._rapSheetPreview(rm, 'suspect');
+ok('the suspect preview only lists SSNs past the first', pmS.fields.some(f => f.indexOf('Other SSN') >= 0 && f.indexOf('1111') < 0), pmS.fields);
+ok('scars and marks are not previewed for a witness', !pm.fields.some(f => f.indexOf('Scars/marks') >= 0));
+
+const susp = { name: 'x', identifiers: [{ type: 'fbi', value: '123456-ab7', platform: 'typed' }] };
+const FILE = { fileName: 'rap.pdf', fileSize: 10, fileType: 'application/pdf', fileData: 'data:x' };
+sandbox._applyRapSheet(susp, rp, FILE, 'suspect');
+ok('an FBI number already on file is not added twice', susp.identifiers.filter(i => i.type === 'fbi').length === 1, susp.identifiers);
+ok('the SID is added with its state', susp.identifiers.some(i => i.type === 'sid' && i.value === 'GA9999999A' && /Criminal History/.test(i.platform)), susp.identifiers);
+ok('the PDF is attached as the suspect\'s rap sheet', susp.rapSheet && susp.rapSheet.fileName === 'rap.pdf' && !!susp.rapSheet.importedAt);
+sandbox._applyRapSheet(susp, rp, FILE, 'suspect');
+ok('applying twice adds nothing new', susp.identifiers.filter(i => i.type === 'sid').length === 1);
+const keep = { rapSheet: { fileName: 'older.pdf' } };
+sandbox._applyRapSheet(keep, rp, FILE, 'suspect');
+ok('an existing rap sheet is never replaced', keep.rapSheet.fileName === 'older.pdf');
+const wit = {};
+sandbox._applyRapSheet(wit, rm, FILE, 'witness');
+ok('a witness gets the identifiers', wit.identifiers.some(i => i.type === 'fbi') && wit.identifiers.filter(i => i.type === 'ssn').length === rm.ssns.length, wit.identifiers);
+ok('a witness gets no rap sheet attachment', !wit.rapSheet);
+const drv = { identifiers: [] };
+sandbox._applyRapSheet(drv, parseDmvText(CAL), FILE, 'suspect');
+ok('a driver record is left alone by the rap sheet apply', drv.identifiers.length === 0 && !drv.rapSheet);
+
+console.log('\n[rap sheet wiring in the page]');
+ok('the rap sheet reader is loaded synchronously by the page',
+    /<script src="modules\/dmv\/rap-sheet-parser\.js"><\/script>/.test(RAW));
+ok('all four importers build the rap sheet preview',
+    ['suspect', 'victim', 'witness', 'involved'].every(k => PAGE.indexOf(`_rapSheetPreview(parsed, '${k}')`) >= 0));
+ok('all four importers apply the rap sheet extras',
+    ['suspect', 'victim', 'witness', 'involved'].every(k => new RegExp(`_applyRapSheet\\([^)]*'${k}'\\)`).test(PAGE)));
+ok('a rap sheet is never stored as a DMV printout',
+    (PAGE.match(/const isRap = !!parsed\.isRapSheet;/g) || []).length === 4,
+    (PAGE.match(/const isRap = !!parsed\.isRapSheet;/g) || []).length);
+ok('the drop zone offers rap sheets on all four person tabs',
+    (PAGE.match(/label: 'DMV or rap sheet PDF'/g) || []).length === 4);
+
+console.log('\n[FBI number and state ID identifier types]');
+ok('FBI Number is offered in all four identifier lists',
+    (PAGE.match(/<option value="fbi"[^>]*>FBI Number<\/option>/g) || []).length === 4,
+    (PAGE.match(/<option value="fbi"[^>]*>FBI Number<\/option>/g) || []).length);
+ok('State ID is offered in all four identifier lists',
+    (PAGE.match(/<option value="sid"[^>]*>State ID \(SID\)<\/option>/g) || []).length === 4,
+    (PAGE.match(/<option value="sid"[^>]*>State ID \(SID\)<\/option>/g) || []).length);
+ok('both identifier colour maps know fbi and sid',
+    (PAGE.match(/const typeColors = \{[^}]*fbi: '[^']+'[^}]*sid: '[^']+'/g) || []).length === 2);
+ok('both identifier icon maps know fbi and sid',
+    (PAGE.match(/const typeIcons = \{[^}]*fbi: '[^']+'[^}]*sid: '[^']+'/g) || []).length === 2);
+
+/* ------------------------------------------------------------------ */
+console.log('\n[an OCR-only Texas page gets a second, column-mode read]');
+
 const OCR_TXT = FX('tx-dps-search-results-ocr.synthetic.txt');
 const P4_TXT = FX('tx-dps-search-results-psm4.synthetic.txt');
 const SR_TXT = FX('tx-dps-search-results.synthetic.txt');

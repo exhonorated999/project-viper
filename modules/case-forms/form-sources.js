@@ -77,6 +77,8 @@
         { id: 'person.email', label: 'Email', group: 'Person', needs: 'person' },
         { id: 'person.dlNumber', label: "Driver's license #", group: 'Person', needs: 'person' },
         { id: 'person.dlState', label: "Driver's license state", group: 'Person', needs: 'person' },
+        { id: 'person.fbiNumber', label: 'FBI number', group: 'Person', needs: 'person' },
+        { id: 'person.sidNumber', label: 'State ID (SID) number', group: 'Person', needs: 'person' },
 
         { id: 'vehicle.year', label: 'Year', group: 'Vehicle', needs: 'vehicle' },
         { id: 'vehicle.make', label: 'Make', group: 'Vehicle', needs: 'vehicle' },
@@ -248,6 +250,8 @@
             email: str(r.email) || identifier(r, 'email'),
             dlNumber: str(r.dlNumber) || identifier(r, 'dl'),
             dlState: str(r.dlState),
+            fbiNumber: identifier(r, 'fbi'),
+            sidNumber: identifier(r, 'sid'),
         };
     }
 

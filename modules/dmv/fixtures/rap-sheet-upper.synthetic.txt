@@ -1,0 +1,45 @@
+THIS RECORD IS BASED ONLY ON THE SID OR FBI NUMBER IN YOUR REQUEST ( 
+7654321 ) BECAUSE ADDITIONS OR DELETIONS MAY BE MADE AT ANY TIME, A NEW 
+COPY SHOULD BE REQUESTED WHEN NEEDED FOR SUBSEQUENT USE. (ZZ; 2005-06-28)
+
+***************************  IDENTIFICATION  ***************************
+
+SUBJECT NAME(S)
+
+PLACEHOLDER, CASEY LEE
+
+, CJ  (AKA)
+PLACEHOLDER, CASEY LEE JR (AKA)
+PLACEHOLDER, CASEY LEE  (AKA)
+
+SUBJECT DESCRIPTION
+
+FBI NUMBER              STATE ID NUMBER
+555555CC5               7654321
+
+SOCIAL SECURITY NUMBER
+333-33-3333
+
+SEX                     RACE                    SKIN TONE
+MALE                    BLACK                   UNKNOWN
+HEIGHT                  WEIGHT                  DATE OF BIRTH
+6'00"                   260                     1982-01-02
+                                                1982-01-12
+                                                1985-01-12
+
+HAIR COLOR              EYE COLOR                                  
+BLACK                   BROWN
+
+SCARS, MARKS, AND TATTOOS
+CODE                    DESCRIPTION, COMMENTS, AND IMAGES
+TAT R ARM               TATTOO, NAME
+TAT L ARM               TATTOO, STAR
+SC L CHK
+
+PLACE OF BIRTH
+SAMPLE STATE
+
+**************************  CRIMINAL HISTORY  **************************
+ARREST DATE             2002-02-21
+SUBJECT'S NAME          CASEY LEE PLACEHOLDER
+* * * END OF RECORD * * *

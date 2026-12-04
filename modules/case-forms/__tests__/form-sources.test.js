@@ -166,5 +166,14 @@ eq([src(es, 'Número de caso Case Number'), src(es, 'Apellido del individuo Subj
 
 eq(AM.suggest([]).bindings, {}, 'auto-map: empty form');
 
+// FBI number / state ID (SID) — identifiers on the person record.
+const p2 = FS.normPerson({ name: 'Doe, Sam', identifiers: [{ type: 'fbi', value: '123456AB7' }, { type: 'sid', value: 'ZZ1234567' }] });
+eq([p2.fbiNumber, p2.sidNumber], ['123456AB7', 'ZZ1234567'], 'person: FBI and SID from identifiers');
+eq([FS.normPerson({ name: 'X' }).fbiNumber, FS.normPerson({ name: 'X' }).sidNumber], ['', ''], 'person: no FBI/SID gives empty');
+const ids = AM.suggest([F('Last Name'), F('FBI Number'), F('FBINumber'), F('SID'), F('State ID Number'), F('State Identification'), F('State'), F('Zip')]);
+eq(['FBI Number', 'FBINumber', 'SID', 'State ID Number', 'State Identification', 'State'].map(n => src(ids, n)),
+  ['person.fbiNumber@subject', 'person.fbiNumber@subject', 'person.sidNumber@subject', 'person.sidNumber@subject', 'person.sidNumber@subject', 'person.state@subject'],
+  'auto-map: FBI / SID before the bare state rule');
+
 console.log(`case-forms sources/auto-map: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

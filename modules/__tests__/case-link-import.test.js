@@ -214,6 +214,27 @@ console.log('\n-- manual links --');
     'manual link with no underlying record resolves to null');
 }
 
+// ── FBI number / state ID link cases on their own ───────────────────
+console.log('\n-- FBI number / SID links --');
+{
+  const { CaseLink } = load({
+    viperCases: JSON.stringify(CASES.concat([{ id: 'c4', caseNumber: '26-0004', title: 'Theft', status: 'Active' }])),
+    victims_c3: JSON.stringify([{ id: 5, name: 'Alpha, Pat', identifiers: [{ type: 'fbi', value: '123456-ab7' }] }]),
+    suspects_c4: JSON.stringify([{ id: 6, name: 'Beta, Lee', identifiers: [{ type: 'fbi', value: '123456AB7' }, { type: 'sid', value: 'ZZ1234567' }] }]),
+    witnesses_c2: JSON.stringify([{ id: 7, identifiers: [{ type: 'sid', value: 'zz 1234567' }] }]),
+  });
+  const r3 = CaseLink.getRelatedCases('c3');
+  const c4 = r3.find(r => r.caseId === 'c4');
+  ok(!!c4, 'a shared FBI number links two cases with different names');
+  const sp = c4 && c4.sharedPersons.find(s => s.via === 'FBI number');
+  ok(!!sp, 'the link says it came from the FBI number');
+  eq(sp && sp.confidence, 'HIGH', 'an FBI number match is HIGH confidence');
+  eq(sp && CaseLink.getPersonRecord(sp.ref) && CaseLink.getPersonRecord(sp.ref).id, 6, 'the FBI-number ref resolves to the record');
+  const r4 = CaseLink.getRelatedCases('c4');
+  ok(r4.some(r => r.caseId === 'c2' && r.sharedPersons.some(s => s.via === 'State ID (SID)')),
+    'a nameless record with only a SID still links (spacing/case ignored)');
+}
+
 // ── surface ─────────────────────────────────────────────────────────
 console.log('\n-- module surface --');
 {

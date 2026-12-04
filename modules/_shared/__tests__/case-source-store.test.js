@@ -172,7 +172,7 @@ const rmsDir = path.join(casesDir, 'CASE-001', 'RMS_Reports');
     '10 RMS import takes dropped paths, else shows the dialog');
   ok(/rmsImport:\s*\{\s*label: 'RMS report PDFs', multiple: true,[^}]*run: \(paths\) => handleRmsImport\(paths\)/.test(CD),
     '10 PDFs dropped on the RMS tab go to handleRmsImport (all of them)');
-  ok(/suspects:\s*\{\s*label: 'DMV PDF', run: \(paths\) => importDmvPrintout\(undefined, paths\[0\]\)/.test(CD),
+  ok(/suspects:\s*\{\s*label: 'DMV or rap sheet PDF', run: \(paths\) => importDmvPrintout\(undefined, paths\[0\]\)/.test(CD),
     '10 DMV tabs still take only the first dropped PDF');
   ok(/onclick="handleRmsImport\(\)"/.test(CD), '10 Import button still opens the dialog');
   ok(/report\.sourceFile = /.test(hBody), '10 every document gets sourceFile');

@@ -160,6 +160,11 @@
         if (Array.isArray(raw.ipAddresses)) raw.ipAddresses.forEach(addIp);
 
         // Generic identifiers[] array: { type, value }
+        // FBI numbers and state IDs (SIDs) come off criminal history records;
+        // each names one person, so a shared one links the cases.
+        const fbis = [];
+        const sids = [];
+        const normRecId = (v) => { const s = String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return s.length >= 4 ? s : ''; };
         if (Array.isArray(raw.identifiers)) {
             raw.identifiers.forEach(id => {
                 if (!id || !id.value) return;
@@ -168,6 +173,8 @@
                 else if (t === 'username' || t === 'handle' || t === 'screenname' ||
                          t === 'screen_name' || t === 'alias' || t === 'social' || t === 'kik') addUser(id.value);
                 else if (t === 'ip' || t === 'ip_address' || t === 'ipaddress') addIp(id.value);
+                else if (t === 'fbi') { const v = normRecId(id.value); if (v) fbis.push(v); }
+                else if (t === 'sid') { const v = normRecId(id.value); if (v) sids.push(v); }
                 // phone handled above
             });
         }
@@ -179,9 +186,12 @@
         const cleanEmails = Array.from(new Set(emails));
         const cleanUsers  = Array.from(new Set(usernames));
         const cleanIps    = Array.from(new Set(ips));
+        const cleanFbis   = Array.from(new Set(fbis));
+        const cleanSids   = Array.from(new Set(sids));
 
         const hasName  = !!(firstN && lastN);
-        const hasIdent = cleanPhones.length || cleanEmails.length || cleanUsers.length || cleanIps.length || ssn;
+        const hasIdent = cleanPhones.length || cleanEmails.length || cleanUsers.length || cleanIps.length || ssn ||
+            cleanFbis.length || cleanSids.length;
         // Keep the record if it has a usable name OR at least one linkable identifier.
         if (!hasName && !hasIdent) return null;
 
@@ -193,6 +203,8 @@
             emails: cleanEmails,
             usernames: cleanUsers,
             ips: cleanIps,
+            fbis: cleanFbis,
+            sids: cleanSids,
             ssn,
             raw, // original object retained for "Copy" action
         };
@@ -250,11 +262,13 @@
         (p.ips || []).forEach(v => toks.push({ type: 'ip', value: v }));
         (p.phones || []).forEach(v => toks.push({ type: 'phone', value: v }));
         if (p.ssn) toks.push({ type: 'ssn', value: p.ssn });
+        (p.fbis || []).forEach(v => toks.push({ type: 'fbi', value: v }));
+        (p.sids || []).forEach(v => toks.push({ type: 'sid', value: v }));
         return toks;
     }
     // IP is MEDIUM (can be shared/NAT/public); the rest are strong identifiers.
-    const IDENT_CONF  = { email: 'HIGH', username: 'HIGH', phone: 'HIGH', ssn: 'HIGH', ip: 'MEDIUM' };
-    const IDENT_LABEL = { email: 'Email', username: 'Username', phone: 'Phone', ssn: 'SSN', ip: 'IP address' };
+    const IDENT_CONF  = { email: 'HIGH', username: 'HIGH', phone: 'HIGH', ssn: 'HIGH', ip: 'MEDIUM', fbi: 'HIGH', sid: 'HIGH' };
+    const IDENT_LABEL = { email: 'Email', username: 'Username', phone: 'Phone', ssn: 'SSN', ip: 'IP address', fbi: 'FBI number', sid: 'State ID (SID)' };
     function identDisplay(tok) {
         if (!tok) return '';
         if (tok.type === 'phone') {

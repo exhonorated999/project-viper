@@ -103,6 +103,9 @@
          (Westminster PD). The general-purpose reader filled the licence
          number with the page heading and a disclaimer line. -->
     <script src="modules/dmv/co-openfox-parser.js"></script>
+    <!-- Criminal history records (interstate rap sheets) dropped on a person
+         tab like a driver record: name, DOB, description, FBI # and SID. -->
+    <script src="modules/dmv/rap-sheet-parser.js"></script>
     <!-- Colorado VEHICLE query printouts (the "RESPONSE FROM DMV" page out
          of the Central Square records window). Separate from the driver
          readers above: it fills a vehicle form, not a person. -->
@@ -19898,8 +19901,8 @@
                             ${suspect.identifiers && suspect.identifiers.length > 0 ? `
                                 <div class="space-y-3">
                                     ${suspect.identifiers.map((ident, iIdx) => {
-                                        const typeColors = { email: 'viper-cyan', phone: 'viper-orange', username: 'viper-purple', ip: 'yellow-400', ssn: 'red-400', dl: 'amber-400' };
-                                        const typeIcons = { email: '📧', phone: '📱', username: '👤', ip: '🌐', ssn: '🔒', dl: '🪪' };
+                                        const typeColors = { email: 'viper-cyan', phone: 'viper-orange', username: 'viper-purple', ip: 'yellow-400', ssn: 'red-400', dl: 'amber-400', fbi: 'blue-400', sid: 'indigo-400' };
+                                        const typeIcons = { email: '📧', phone: '📱', username: '👤', ip: '🌐', ssn: '🔒', dl: '🪪', fbi: '🛡️', sid: '🆔' };
                                         const color = typeColors[ident.type] || 'gray-400';
                                         return `
                                         <div class="bg-gradient-to-r from-${color}/10 to-transparent border border-${color}/20 rounded-lg p-4 flex items-center justify-between">
@@ -20157,6 +20160,13 @@
             catch (_) { return (typeof window !== 'undefined' && window.CoOpenFoxParser) || null; }
         }
 
+        // Criminal history records (rap sheets) are read by
+        // modules/dmv/rap-sheet-parser.js, resolved lazily for the same reason.
+        function _rapSheetReader() {
+            try { return (typeof RapSheetParser !== 'undefined' && RapSheetParser) ? RapSheetParser : (window.RapSheetParser || null); }
+            catch (_) { return (typeof window !== 'undefined' && window.RapSheetParser) || null; }
+        }
+
         // Detect issuing state from the printout (e.g. Colorado DOR header, OLN
         // state suffix, CO__LICENSE_CATEGORY label).  Returns a 2-letter code
         // or '' when nothing recognisable was found.  Later printouts (CA, TX…)
@@ -20350,6 +20360,17 @@
         }
 
         function parseDmvText(text) {
+            // A criminal history record (rap sheet) is not a driver record,
+            // but it is dropped in the same place for a person who has no
+            // driver record. Its description is laid out label-row over
+            // value-row, which the readers below would misread (and its
+            // "Height"/"Date of Birth" labels appear again in the arrest
+            // cycles). Read by its own module, and checked first.
+            const rap = _rapSheetReader();
+            if (rap && rap.detect(text)) {
+                return rap.parse(text);
+            }
+
             // Texas DPS Image Manager printouts are label-over-value with a
             // block of browser boilerplate underneath.  The general-purpose
             // reader below does not just miss fields on that page, it fills
@@ -20473,6 +20494,78 @@
             }
 
             return result;
+        }
+
+        // ---- Criminal history (rap sheet) import extras ----
+        // parseDmvText hands a rap sheet back in the driver-record shape, so
+        // the four person importers fill name / DOB / description from it
+        // exactly as they do from a DMV printout. These two helpers add what
+        // a driver record does not have. `kind` is 'suspect' | 'victim' |
+        // 'witness' | 'involved'.
+        function _rapEsc(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // Extra preview lines (appended to the importer's field grid) and a
+        // notes block for under the grid. Empty for a driver record.
+        function _rapSheetPreview(parsed, kind) {
+            const out = { fields: [], notes: '' };
+            if (!parsed || !parsed.isRapSheet) return out;
+            const fmt = d => (typeof formatDate === 'function' ? formatDate(d) : d);
+            const ssns = Array.isArray(parsed.ssns) ? parsed.ssns : [];
+            const mask = s => '***-**-' + _rapEsc(String(s).slice(-4));
+            if (parsed.fbiNumber) out.fields.push(`<b>FBI #:</b> ${_rapEsc(parsed.fbiNumber)}`);
+            if (parsed.sid) {
+                const st = parsed.sidState && parsed.sid.indexOf(parsed.sidState) !== 0 ? ` (${_rapEsc(parsed.sidState)})` : '';
+                out.fields.push(`<b>SID:</b> ${_rapEsc(parsed.sid)}${st}`);
+            }
+            // The suspect importer already shows the first SSN.
+            const ssnShown = kind === 'suspect' ? ssns.slice(1) : ssns;
+            if (ssnShown.length) out.fields.push(`<b>${kind === 'suspect' ? 'Other SSN' : 'SSN'}:</b> ${ssnShown.map(mask).join(', ')}`);
+            if (parsed.scarsMarksTattoos && (kind === 'suspect' || kind === 'involved')) {
+                out.fields.push(`<b>Scars/marks:</b> ${_rapEsc(parsed.scarsMarksTattoos)}`);
+            }
+            const notes = [];
+            const p = (color, html) => notes.push(`<p style="color:${color};font-size:12px;margin-top:8px;">${html}</p>`);
+            if (Array.isArray(parsed.otherDobs) && parsed.otherDobs.length) {
+                p('#facc15', `⚠ This record lists ${parsed.otherDobs.length + 1} dates of birth. The first one is filled in; the record also has ${parsed.otherDobs.map(d => _rapEsc(fmt(d))).join(', ')}.`);
+            }
+            if (Array.isArray(parsed.aliases) && parsed.aliases.length) {
+                p('#9ca3af', `Also known as (not imported): ${parsed.aliases.map(_rapEsc).join('; ')}`);
+            }
+            if (parsed.fbiNumber || parsed.sid || ssns.length) {
+                p('#9ca3af', 'FBI number, state ID and SSN are added as identifiers.');
+            }
+            p('#9ca3af', kind === 'suspect'
+                ? 'The rap sheet PDF is attached under Criminal History.'
+                : 'The rap sheet PDF itself is not kept on this record — only suspects have a Criminal History section.');
+            out.notes = notes.join('');
+            return out;
+        }
+
+        // After the officer confirms: add the FBI number, SID and SSNs as
+        // identifiers (never twice), fill a blank scars/marks field, and on
+        // a suspect attach the PDF as the rap sheet if none is on file.
+        function _applyRapSheet(person, parsed, printoutFile, kind) {
+            if (!person || !parsed || !parsed.isRapSheet) return;
+            if (!Array.isArray(person.identifiers)) person.identifiers = [];
+            const ids = person.identifiers;
+            const key = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const add = (type, value, platform) => {
+                if (!value) return;
+                if (ids.some(id => id && id.type === type && key(id.value) === key(value))) return;
+                ids.push({ type, value, platform: platform || 'Criminal History' });
+            };
+            add('fbi', parsed.fbiNumber);
+            add('sid', parsed.sid, parsed.sidState ? `Criminal History (${parsed.sidState})` : '');
+            (Array.isArray(parsed.ssns) ? parsed.ssns : []).forEach(s => add('ssn', s));
+            if (parsed.dlNumber) add('dl', parsed.dlNumber);
+            if ((kind === 'suspect' || kind === 'involved') && parsed.scarsMarksTattoos && !person.scarsMarksTattoos) {
+                person.scarsMarksTattoos = parsed.scarsMarksTattoos;
+            }
+            if (kind === 'suspect' && printoutFile && !person.rapSheet) {
+                person.rapSheet = { ...printoutFile, importedAt: new Date().toISOString() };
+            }
         }
 
         /* ══════════════════════════════════════════════════════════════
@@ -20787,22 +20880,27 @@
                 if (parsed.address) fields.push(`<b>Address:</b> ${parsed.address}`);
                 if (parsed.addressCityStateZip) fields.push(`<b>City/State:</b> ${parsed.addressCityStateZip}`);
                 if (parsed.ssn) fields.push(`<b>SSN:</b> ***-**-${parsed.ssn.slice(-4)}`);
+                const isRap = !!parsed.isRapSheet;
+                const rap = _rapSheetPreview(parsed, 'suspect');
+                fields.push(...rap.fields);
 
                 const previewHtml = `
                     <div style="text-align:left;margin:12px 0;">
-                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">Extracted from: ${pdfResult.fileName}</p>
+                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">${isRap ? 'Criminal history record' : 'Extracted from'}: ${pdfResult.fileName}</p>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:14px;">
                             ${fields.map(f => `<div>${f}</div>`).join('')}
                         </div>
                         ${parsed.dlClass === 'ID' ? '<p style="color:#facc15;font-size:12px;margin-top:8px;">This record is a state ID card, not a driver license — the number above is an ID number.</p>' : ''}
                         ${parsed.ssn ? '<p style="color:#f87171;font-size:12px;margin-top:8px;">⚠ SSN detected — will be stored as an identifier</p>' : ''}
+                        ${rap.notes}
                     </div>
                 `;
 
+                const srcWord = isRap ? 'criminal history' : 'DMV';
                 const isUpdate = existingSuspectIndex !== undefined && existingSuspectIndex !== null;
                 const confirmMsg = isUpdate
-                    ? `Import DMV data into this suspect? Only empty fields will be filled — existing data will not be overwritten.${previewHtml}`
-                    : `Create a new suspect from DMV data?${previewHtml}`;
+                    ? `Import ${srcWord} data into this suspect? Only empty fields will be filled — existing data will not be overwritten.${previewHtml}`
+                    : `Create a new suspect from ${srcWord} data?${previewHtml}`;
 
                 const confirmed = await viperConfirm(confirmMsg, { okText: isUpdate ? 'Import' : 'Create Suspect', html: true });
                 if (!confirmed) return;
@@ -20824,12 +20922,13 @@
                     if (parsed.sex && !suspect.sex) suspect.sex = parsed.sex;
 
                     // Attach the printout PDF (don't clobber an existing one).
-                    if (printoutFile && !suspect.dmvPrintout) {
+                    // A rap sheet is attached as the rap sheet instead.
+                    if (printoutFile && !isRap && !suspect.dmvPrintout) {
                         suspect.dmvPrintout = { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() };
                     }
 
                     // Add SSN as identifier if not already present
-                    if (parsed.ssn) {
+                    if (parsed.ssn && !isRap) {
                         if (!suspect.identifiers) suspect.identifiers = [];
                         const hasSsn = suspect.identifiers.some(id => id.type === 'ssn');
                         if (!hasSsn) {
@@ -20837,13 +20936,14 @@
                         }
                     }
                     // Add DL as identifier too
-                    if (parsed.dlNumber) {
+                    if (parsed.dlNumber && !isRap) {
                         if (!suspect.identifiers) suspect.identifiers = [];
                         const hasDl = suspect.identifiers.some(id => id.type === 'dl');
                         if (!hasDl) {
                             suspect.identifiers.push({ type: 'dl', value: parsed.dlNumber, platform: 'DMV' });
                         }
                     }
+                    _applyRapSheet(suspect, parsed, printoutFile, 'suspect');
 
                     saveSuspects();
                     renderTabContent('suspects');
@@ -20874,17 +20974,18 @@
                         criminalHistory: [],
                         rapSheet: null,
                         firearmsDoc: null,
-                        dmvPrintout: printoutFile ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
+                        dmvPrintout: printoutFile && !isRap ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
                     };
 
                     // Add SSN as identifier
-                    if (parsed.ssn) {
+                    if (parsed.ssn && !isRap) {
                         newSuspect.identifiers.push({ type: 'ssn', value: parsed.ssn, platform: 'DMV' });
                     }
                     // Add DL as identifier
-                    if (parsed.dlNumber) {
+                    if (parsed.dlNumber && !isRap) {
                         newSuspect.identifiers.push({ type: 'dl', value: parsed.dlNumber, platform: 'DMV' });
                     }
+                    _applyRapSheet(newSuspect, parsed, printoutFile, 'suspect');
 
                     suspects.push(newSuspect);
                     saveSuspects();
@@ -20941,20 +21042,25 @@
                 if (parsed.address) fields.push(`<b>Address:</b> ${parsed.address}`);
                 if (parsed.addressCityStateZip) fields.push(`<b>City/State:</b> ${parsed.addressCityStateZip}`);
 
+                const isRap = !!parsed.isRapSheet;
+                const rap = _rapSheetPreview(parsed, 'victim');
+                fields.push(...rap.fields);
                 const previewHtml = `
                     <div style="text-align:left;margin:12px 0;">
-                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">Extracted from: ${pdfResult.fileName}</p>
+                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">${isRap ? 'Criminal history record' : 'Extracted from'}: ${pdfResult.fileName}</p>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:14px;">
                             ${fields.map(f => `<div>${f}</div>`).join('')}
                         </div>
                         ${parsed.dlClass === 'ID' ? '<p style="color:#facc15;font-size:12px;margin-top:8px;">This record is a state ID card, not a driver license — the number above is an ID number.</p>' : ''}
+                        ${rap.notes}
                     </div>
                 `;
 
+                const srcWord = isRap ? 'criminal history' : 'DMV';
                 const isUpdate = existingIndex !== undefined && existingIndex !== null;
                 const confirmMsg = isUpdate
-                    ? `Import DMV data into this victim? Only empty fields will be filled.${previewHtml}`
-                    : `Create a new victim from DMV data?${previewHtml}`;
+                    ? `Import ${srcWord} data into this victim? Only empty fields will be filled.${previewHtml}`
+                    : `Create a new victim from ${srcWord} data?${previewHtml}`;
 
                 const confirmed = await viperConfirm(confirmMsg, { okText: isUpdate ? 'Import' : 'Create Victim', html: true });
                 if (!confirmed) return;
@@ -20973,9 +21079,10 @@
                     if (parsed.race && !victim.race) victim.race = parsed.race;
                     if (parsed.address && !victim.address) victim.address = parsed.address;
                     if (parsed.addressCityStateZip && !victim.addressCityStateZip) victim.addressCityStateZip = parsed.addressCityStateZip;
-                    if (printoutFile && !victim.dmvPrintout) {
+                    if (printoutFile && !isRap && !victim.dmvPrintout) {
                         victim.dmvPrintout = { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() };
                     }
+                    _applyRapSheet(victim, parsed, printoutFile, 'victim');
                     saveVictims();
                     renderTabContent('victims');
                 } else {
@@ -20989,8 +21096,9 @@
                         residencePhoto: '', employerName: '', occupation: '',
                         employerAddress: '', employerPhone: '',
                         injuryPhotos: [], propertyPhotos: [], vehicles: [],
-                        dmvPrintout: printoutFile ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
+                        dmvPrintout: printoutFile && !isRap ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
                     });
+                    _applyRapSheet(victims[victims.length - 1], parsed, printoutFile, 'victim');
                     saveVictims();
                     currentVictimView = victims.length - 1;
                     renderTabContent('victims');
@@ -21045,20 +21153,25 @@
                 if (parsed.address) fields.push(`<b>Address:</b> ${parsed.address}`);
                 if (parsed.addressCityStateZip) fields.push(`<b>City/State:</b> ${parsed.addressCityStateZip}`);
 
+                const isRap = !!parsed.isRapSheet;
+                const rap = _rapSheetPreview(parsed, 'witness');
+                fields.push(...rap.fields);
                 const previewHtml = `
                     <div style="text-align:left;margin:12px 0;">
-                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">Extracted from: ${pdfResult.fileName}</p>
+                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">${isRap ? 'Criminal history record' : 'Extracted from'}: ${pdfResult.fileName}</p>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:14px;">
                             ${fields.map(f => `<div>${f}</div>`).join('')}
                         </div>
                         ${parsed.dlClass === 'ID' ? '<p style="color:#facc15;font-size:12px;margin-top:8px;">This record is a state ID card, not a driver license — the number above is an ID number.</p>' : ''}
+                        ${rap.notes}
                     </div>
                 `;
 
+                const srcWord = isRap ? 'criminal history' : 'DMV';
                 const isUpdate = existingIndex !== undefined && existingIndex !== null;
                 const confirmMsg = isUpdate
-                    ? `Import DMV data into this witness? Only empty fields will be filled.${previewHtml}`
-                    : `Create a new witness from DMV data?${previewHtml}`;
+                    ? `Import ${srcWord} data into this witness? Only empty fields will be filled.${previewHtml}`
+                    : `Create a new witness from ${srcWord} data?${previewHtml}`;
 
                 const confirmed = await viperConfirm(confirmMsg, { okText: isUpdate ? 'Import' : 'Create Witness', html: true });
                 if (!confirmed) return;
@@ -21077,9 +21190,10 @@
                     if (parsed.race && !witness.race) witness.race = parsed.race;
                     if (parsed.address && !witness.address) witness.address = parsed.address;
                     if (parsed.addressCityStateZip && !witness.addressCityStateZip) witness.addressCityStateZip = parsed.addressCityStateZip;
-                    if (printoutFile && !witness.dmvPrintout) {
+                    if (printoutFile && !isRap && !witness.dmvPrintout) {
                         witness.dmvPrintout = { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() };
                     }
+                    _applyRapSheet(witness, parsed, printoutFile, 'witness');
                     saveWitnesses();
                     renderTabContent('witnesses');
                 } else {
@@ -21092,8 +21206,9 @@
                         address: parsed.address || '', addressCityStateZip: parsed.addressCityStateZip || '',
                         residencePhoto: '', employerName: '', occupation: '',
                         employerAddress: '', employerPhone: '', statement: '',
-                        dmvPrintout: printoutFile ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
+                        dmvPrintout: printoutFile && !isRap ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
                     });
+                    _applyRapSheet(witnesses[witnesses.length - 1], parsed, printoutFile, 'witness');
                     saveWitnesses();
                     currentWitnessView = witnesses.length - 1;
                     renderTabContent('witnesses');
@@ -21147,20 +21262,25 @@
                 if (parsed.address) fields.push(`<b>Address:</b> ${parsed.address}`);
                 if (parsed.addressCityStateZip) fields.push(`<b>City/State:</b> ${parsed.addressCityStateZip}`);
 
+                const isRap = !!parsed.isRapSheet;
+                const rap = _rapSheetPreview(parsed, 'involved');
+                fields.push(...rap.fields);
                 const previewHtml = `
                     <div style="text-align:left;margin:12px 0;">
-                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">Extracted from: ${pdfResult.fileName}</p>
+                        <p style="color:#facc15;font-weight:600;margin-bottom:8px;">${isRap ? 'Criminal history record' : 'Extracted from'}: ${pdfResult.fileName}</p>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:14px;">
                             ${fields.map(f => `<div>${f}</div>`).join('')}
                         </div>
                         ${parsed.dlClass === 'ID' ? '<p style="color:#facc15;font-size:12px;margin-top:8px;">This record is a state ID card, not a driver license — the number above is an ID number.</p>' : ''}
+                        ${rap.notes}
                     </div>
                 `;
 
+                const srcWord = isRap ? 'criminal history' : 'DMV';
                 const isUpdate = existingIndex !== undefined && existingIndex !== null;
                 const confirmMsg = isUpdate
-                    ? `Import DMV data into this person? Only empty fields will be filled.${previewHtml}`
-                    : `Create a new involved person from DMV data?${previewHtml}`;
+                    ? `Import ${srcWord} data into this person? Only empty fields will be filled.${previewHtml}`
+                    : `Create a new involved person from ${srcWord} data?${previewHtml}`;
 
                 const confirmed = await viperConfirm(confirmMsg, { okText: isUpdate ? 'Import' : 'Create Person', html: true });
                 if (!confirmed) return;
@@ -21179,9 +21299,10 @@
                     if (parsed.race && !person.race) person.race = parsed.race;
                     if (parsed.address && !person.address) person.address = parsed.address;
                     if (parsed.addressCityStateZip && !person.addressCityStateZip) person.addressCityStateZip = parsed.addressCityStateZip;
-                    if (printoutFile && !person.dmvPrintout) {
+                    if (printoutFile && !isRap && !person.dmvPrintout) {
                         person.dmvPrintout = { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() };
                     }
+                    _applyRapSheet(person, parsed, printoutFile, 'involved');
                     saveInvolvedPersons();
                     renderTabContent('involvedPersons');
                 } else {
@@ -21196,8 +21317,9 @@
                         address: parsed.address || '', addressCityStateZip: parsed.addressCityStateZip || '',
                         residencePhoto: '', role: '', relationship: '', notes: '',
                         rmsSource: '', rmsRole: '',
-                        dmvPrintout: printoutFile ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
+                        dmvPrintout: printoutFile && !isRap ? { ...printoutFile, state: dmvState, importedAt: new Date().toISOString() } : null
                     });
+                    _applyRapSheet(involvedPersons[involvedPersons.length - 1], parsed, printoutFile, 'involved');
                     saveInvolvedPersons();
                     currentInvolvedPersonView = involvedPersons.length - 1;
                     renderTabContent('involvedPersons');
@@ -21587,6 +21709,8 @@
                                             <option value="ip" ${id.type === 'ip' ? 'selected' : ''}>IP Address</option>
                                             <option value="dl" ${id.type === 'dl' ? 'selected' : ''}>Driver's License</option>
                                             <option value="ssn" ${id.type === 'ssn' ? 'selected' : ''}>SSN</option>
+                                            <option value="fbi" ${id.type === 'fbi' ? 'selected' : ''}>FBI Number</option>
+                                            <option value="sid" ${id.type === 'sid' ? 'selected' : ''}>State ID (SID)</option>
                                         </select>
                                         <input type="text" class="ident-value flex-1 bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none" value="${id.value || ''}" placeholder="Value">
                                         <input type="text" class="ident-carrier w-44 bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none" list="viperPhoneCarriers" maxlength="60" autocomplete="off" placeholder="Carrier (optional)" value="${escHtmlSafe(window.PhoneCarrier ? PhoneCarrier.carrierOf(id) : '')}" style="${id.type === 'phone' ? '' : 'display:none;'}">
@@ -21730,8 +21854,8 @@
                     <p class="text-gray-500 text-sm">No identifiers added. Push from CyberTip module or click "+ Add Identifier".</p>
                 </div>`;
             }
-            const typeColors = { email: 'viper-cyan', phone: 'viper-orange', username: 'viper-purple', ip: 'yellow-400', ssn: 'red-400', dl: 'amber-400' };
-            const typeIcons = { email: '📧', phone: '📱', username: '👤', ip: '🌐', ssn: '🔒', dl: '🪪' };
+            const typeColors = { email: 'viper-cyan', phone: 'viper-orange', username: 'viper-purple', ip: 'yellow-400', ssn: 'red-400', dl: 'amber-400', fbi: 'blue-400', sid: 'indigo-400' };
+            const typeIcons = { email: '📧', phone: '📱', username: '👤', ip: '🌐', ssn: '🔒', dl: '🪪', fbi: '🛡️', sid: '🆔' };
             const rowsHtml = items.map((ident, iIdx) => {
                 const color = typeColors[ident.type] || 'gray-400';
                 const icon = typeIcons[ident.type] || '🔗';
@@ -21872,6 +21996,8 @@
                             <option value="ip">IP Address</option>
                             <option value="dl">Driver's License</option>
                             <option value="ssn">SSN</option>
+                            <option value="fbi">FBI Number</option>
+                            <option value="sid">State ID (SID)</option>
                         </select>
                         <div id="ppIdentPlatformRow" data-ident-platform-row style="display:none;">
                             <input type="text" name="platform" placeholder="Platform (e.g. Snapchat, Instagram, Discord)" class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-cyan focus:outline-none">
@@ -22508,6 +22634,8 @@
                     <option value="ip">IP Address</option>
                     <option value="dl">Driver's License</option>
                     <option value="ssn">SSN</option>
+                    <option value="fbi">FBI Number</option>
+                    <option value="sid">State ID (SID)</option>
                 </select>
                 <input type="text" class="ident-value flex-1 bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Value">
                 <input type="text" class="ident-carrier w-44 bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none" list="viperPhoneCarriers" maxlength="60" autocomplete="off" placeholder="Carrier (optional)" style="display:none;">
@@ -22620,6 +22748,8 @@
                             <option value="ip">IP Address</option>
                             <option value="dl">Driver's License</option>
                             <option value="ssn">SSN</option>
+                            <option value="fbi">FBI Number</option>
+                            <option value="sid">State ID (SID)</option>
                         </select>
                         <div id="identPlatformRow" data-ident-platform-row style="display:none;">
                             <input type="text" name="platform" placeholder="Platform (e.g. Snapchat, Instagram, Discord)" class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-cyan focus:outline-none">
@@ -42036,10 +42166,10 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             // tab button goes to that module from any tab.
             (function wireDmvDropZone() {
                 const TAB_ROUTERS = {
-                    suspects: { label: 'DMV PDF', run: (paths) => importDmvPrintout(undefined, paths[0]) },
-                    victims: { label: 'DMV PDF', run: (paths) => importDmvVictim(undefined, paths[0]) },
-                    witnesses: { label: 'DMV PDF', run: (paths) => importDmvWitness(undefined, paths[0]) },
-                    involvedPersons: { label: 'DMV PDF', run: (paths) => importDmvInvolvedPerson(undefined, paths[0]) },
+                    suspects: { label: 'DMV or rap sheet PDF', run: (paths) => importDmvPrintout(undefined, paths[0]) },
+                    victims: { label: 'DMV or rap sheet PDF', run: (paths) => importDmvVictim(undefined, paths[0]) },
+                    witnesses: { label: 'DMV or rap sheet PDF', run: (paths) => importDmvWitness(undefined, paths[0]) },
+                    involvedPersons: { label: 'DMV or rap sheet PDF', run: (paths) => importDmvInvolvedPerson(undefined, paths[0]) },
                     rmsImport: { label: 'RMS report PDFs', multiple: true, viaTabButton: true,
                         what: 'PDF reports', run: (paths) => handleRmsImport(paths) },
                     cyberTips: { label: 'CyberTip PDF or ZIP', multiple: true, viaTabButton: true,

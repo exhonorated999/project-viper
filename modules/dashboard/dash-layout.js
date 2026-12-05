@@ -98,13 +98,23 @@
         },
         agenda: {
             title: 'Agenda', group: 'Deadlines', icon: '📅', multi: true,
-            desc: 'What is due soon: tasks, court dates, warrant returns and PRTT expirations.',
+            desc: 'What is due soon: tasks, court dates, warrant returns, PRTT expirations and sexual assault kit deadlines.',
             min: { w: 3, h: 6 }, max: { w: 12, h: 40 }, def: { w: 4, h: 12 },
             cfg: {
                 days: { t: 'enum', v: [7, 14, 30], d: 7 },
                 tasks: { t: 'bool', d: true },
                 court: { t: 'bool', d: true },
                 warrants: { t: 'bool', d: true },
+                kits: { t: 'bool', d: true },
+            },
+        },
+        sakCompliance: {
+            title: 'Kit Compliance', group: 'Deadlines', icon: '🧪', multi: true,
+            desc: 'Sexual assault kits: open counts, overdue and upcoming victim notices and lab deadlines, with a compliance PDF.',
+            min: { w: 3, h: 8 }, max: { w: 12, h: 40 }, def: { w: 4, h: 14 },
+            cfg: {
+                days: { t: 'enum', v: [14, 30, 60], d: 30 },
+                showContact: { t: 'bool', d: true },
             },
         },
         chart: {

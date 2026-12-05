@@ -1094,6 +1094,8 @@
     
     <script src="libs/jspdf.umd.min.js"></script>
     <script src="libs/jspdf.plugin.autotable.min.js"></script>
+    <script src="modules/sak/sak-core.js"></script>
+    <script src="modules/sak/sak-ui.js"></script>
     <script src="libs/html2canvas.min.js"></script>
     <script src="wigleAPI.js"></script>
     <script>
@@ -10838,6 +10840,7 @@
                                             <option value="cellebriteExtraction">Cellebrite Extraction (.ufdx)</option>
                                             <option value="datapilot">Datapilot Extraction</option>
                                             <option value="ncmecCybertip">NCMEC CyberTip</option>
+                                            <option value="sak">Sexual Assault Kit (SANE)</option>
                                             <option value="bittorrent">BitTorrent Download (Torrential Downpour)</option>
                                             <option value="other">Other</option>
                                         </select>
@@ -11177,6 +11180,7 @@
             computer: 'Computer / Drive Extraction',
             warrantReturn: 'Warrant Return',
             bittorrent: 'BitTorrent Download',
+            sak: 'Sexual Assault Kit',
         };
 
         function renderEvidenceItems() {
@@ -11198,6 +11202,7 @@
                 datapilot: '📲',
                 ncmecCybertip: '⚠️',
                 bittorrent: '🧲',
+                sak: '🧪',
                 other: '📎'
             };
 
@@ -11252,6 +11257,7 @@
                             ⚠️ Reference only — files not in VIPER
                         </div>
                     ` : ''}
+                    ${item.type === 'sak' && item.kit && window.SakUI ? window.SakUI.deadlineBadge(item.kit) : ''}
                     ${_evidenceCardChips(item)}
                 </div>
             `;
@@ -11285,7 +11291,66 @@
         let datapilotFolderPath = null;
         let datapilotScanResult = null;
 
+        // ====== Sexual Assault Kit (SANE / CoSAK) ======
+        // A kit is an evidence item with type 'sak' and a kit object. SakCore owns
+        // the record and its tasks; SakUI owns the dialogs. The generic form never
+        // writes kits.
+        function _sakVictims() {
+            if (!currentCase) return [];
+            return _lsParse(`victims_${currentCase.id}`, []).map(v => ({
+                name: v.name || '',
+                phone: v.phone || v.phone2 || '',
+                email: v.email || v.email2 || '',
+            }));
+        }
+
+        function openSakKitDialog(evidenceId) {
+            if (!window.SakUI || !window.SakCore) { viperToast('Kit module not loaded — restart VIPER', 'error'); return; }
+            editingEvidenceId = null;
+            const form = document.getElementById('evidenceForm');
+            if (form) form.classList.add('hidden');
+            const et = document.getElementById('evidenceType');
+            if (et) et.value = '';
+            if (!currentCase) return;
+            window.SakUI.openKitDialog({
+                caseNumber: currentCase.caseNumber,
+                evidenceId: evidenceId != null ? evidenceId : null,
+                victims: _sakVictims(),
+            });
+        }
+
+        // SakCore saves a kit through this hook so the page's in-memory list and
+        // provenance stamp stay correct. Returns false for other cases (SakCore then
+        // writes storage itself).
+        function _sakPersist(caseNumber, list) {
+            if (!currentCase || String(currentCase.caseNumber) !== String(caseNumber)) return false;
+            caseEvidence = Array.isArray(list) ? list : [];
+            const allEvidence = _lsParse('viperCaseEvidence', {});
+            _provStampEdits('viperCaseEvidence', caseEvidence);
+            allEvidence[currentCase.caseNumber] = caseEvidence;
+            localStorage.setItem('viperCaseEvidence', JSON.stringify(allEvidence));
+            return true;
+        }
+        if (window.SakCore) window.SakCore.setPersistHook(_sakPersist);
+
+        // Any kit change (dialog, panel buttons, deadline sync) reloads this case's
+        // tasks — saveCaseTasks() rewrites viperTasks from caseTasks, so a stale copy
+        // would undo kit tasks — and refreshes the evidence list and an open kit panel.
+        window.addEventListener('viper-sak-changed', function (e) {
+            if (!currentCase) return;
+            const d = (e && e.detail) || {};
+            if (d.caseNumber && String(d.caseNumber) !== String(currentCase.caseNumber)) return;
+            caseEvidence = _lsParse('viperCaseEvidence', {})[currentCase.caseNumber] || [];
+            loadCaseTasks();
+            if (typeof refreshCaseTasksList === 'function') refreshCaseTasksList();
+            if (currentTab !== 'evidence') return;
+            renderTabContent('evidence');
+            const openId = typeof currentEvidenceView !== 'undefined' ? currentEvidenceView : null;
+            if (openId != null && caseEvidence.some(x => x && x.id === openId && x.type === 'sak')) viewEvidenceInline(openId);
+        });
+
         function onEvidenceTypeChange(val) {
+            if (val === 'sak') { openSakKitDialog(); return; }
             const stdUI = document.getElementById('standardUploadUI');
             const celUI = document.getElementById('cellebriteUploadUI');
             const celxUI = document.getElementById('cellebriteExtractionUploadUI');
@@ -11639,6 +11704,7 @@
         function editEvidence(evidenceId) {
             const evidence = caseEvidence.find(e => e.id === evidenceId);
             if (!evidence) return;
+            if (evidence.type === 'sak') { openSakKitDialog(evidenceId); return; }
             
             editingEvidenceId = evidenceId;
             document.getElementById('evidenceFormTitle').textContent = 'Edit Evidence';
@@ -12896,6 +12962,8 @@
             console.log('saveEvidence called');
             
             const type = document.getElementById('evidenceType').value;
+            // Kits have their own form (SakUI). Never write one through the generic form.
+            if (type === 'sak') { openSakKitDialog(); return; }
             const tag = document.getElementById('evidenceTag').value;
             const description = document.getElementById('evidenceDescription').value;
             const location = (document.getElementById('evidenceLocation')?.value || '').trim();
@@ -12906,7 +12974,7 @@
             if (editingEvidenceId) {
                 // Edit existing evidence
                 const evidence = caseEvidence.find(e => e.id === editingEvidenceId);
-                if (evidence) {
+                if (evidence && evidence.type !== 'sak') {
                     evidence.type = type;
                     evidence.tag = tag;
                     evidence.description = description;
@@ -13518,6 +13586,12 @@
             _provStampEdits('viperCaseEvidence', caseEvidence);
             allEvidence[currentCase.caseNumber] = caseEvidence;
             localStorage.setItem('viperCaseEvidence', JSON.stringify(allEvidence));
+            if (ev && ev.type === 'sak' && window.SakCore) {
+                // Open kit tasks go with the kit. Reload the in-memory task list so a
+                // later saveCaseTasks() cannot write the removed tasks back.
+                try { window.SakCore.removeKitTasks(ev.id); } catch (_) {}
+                loadCaseTasks();
+            }
             audit('evidence_deleted', {
                 case_number: currentCase ? currentCase.caseNumber : null,
                 case_id: currentCase ? currentCase.id : null,
@@ -13544,6 +13618,18 @@
                 const lo = document.getElementById('evidenceLoadingOverlay');
                 if (vt) vt.textContent = evidence.tag || 'Evidence Files';
                 if (vc) vc.innerHTML = _renderReleasedEvidence(evidence);
+                if (lo) lo.classList.add('hidden');
+                return;
+            }
+
+            // Sexual assault kit: the kit panel replaces the file viewer.
+            if (evidence.type === 'sak') {
+                _persistOpenEvidence(evidenceId);
+                const vt = document.getElementById('viewerTitle');
+                const vc = document.getElementById('viewerContent');
+                const lo = document.getElementById('evidenceLoadingOverlay');
+                if (vt) vt.textContent = evidence.tag || 'Sexual Assault Kit';
+                if (vc) vc.innerHTML = window.SakUI ? window.SakUI.renderKitPanel(evidence, currentCase.caseNumber) : '<p class="text-sm text-gray-400">Kit module not loaded.</p>';
                 if (lo) lo.classList.add('hidden');
                 return;
             }

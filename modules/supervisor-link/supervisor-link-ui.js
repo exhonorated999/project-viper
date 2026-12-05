@@ -193,6 +193,18 @@
     return lsGet('viperSupervisorShareTasks') === 'true';
   }
 
+  // ── Sexual assault kits (OPT-IN) ────────────────────────────────────────
+  // Third switch, same convention. The payload comes only from
+  // SakCore.supervisorKits() / activityEvents(), which are PII-free by
+  // construction (no victim name, phone, email, facility, notes). Off means
+  // no kits key, no kit manifest keys and no kit activity lines.
+  function isKitSharingEnabled() {
+    return lsGet('viperSupervisorShareKits') === 'true';
+  }
+  function sakCore() {
+    return (typeof window !== 'undefined' && window.SakCore) || null;
+  }
+
   const TASK_TITLE_MAX = 200;
   const TASK_NOTES_MAX = 500;
   const TASKS_PER_CASE = 50;
@@ -441,12 +453,25 @@
 
     // Evidence — TYPE only (NO tag / description / file names)
     const evidence = (lsJSON('viperCaseEvidence', {})[caseNumber]) || [];
+    const kitsOn = isKitSharingEnabled() && !!sakCore();
     evidence.forEach((e) => {
+      // With kit sharing on, kits are described by their own curated lines
+      // below, so the generic "logged" line for them is replaced, not doubled.
+      if (kitsOn && e && e.type === 'sak') return;
       let ts = e.createdAt;
       if (!ts && typeof e.id === 'number' && e.id > 1e12) ts = new Date(e.id).toISOString();
       const type = String(e.type || 'Evidence').trim();
       push(ts, 'forensics', 'digital', `${type} evidence logged`, 'supporting');
     });
+
+    // Sexual assault kits — curated lines from SakCore (no victim, facility
+    // or note text). Only when the kit switch is on.
+    if (kitsOn) {
+      evidence.forEach((e) => {
+        if (!e || e.type !== 'sak') return;
+        sakCore().activityEvents(e).forEach((a) => push(a.date, 'forensics', 'sak', a.action, a.significance));
+      });
+    }
 
     // Area canvass — existence only (NO address / contact / notes)
     const canvas = lsJSON(`areacanvas_${id}`, []);
@@ -534,6 +559,7 @@
     const sharingNotes = isNotesSharingEnabled();
     const sharingTasks = isTaskSharingEnabled();
     const tasks = collectSharedTasks(); // null when the toggle is off
+    const sharingKits = isKitSharingEnabled() && !!sakCore();
     const rows = cases.map((c) => {
       const caseNumber = c.caseNumber || ('#' + (c.id || ''));
       const row = {
@@ -549,6 +575,10 @@
       if (notes) row.notes = notes;
       const rowTasks = tasks && tasks.byCase[caseNumber];
       if (rowTasks && rowTasks.length) row.tasks = rowTasks;
+      if (sharingKits && c.caseNumber) {
+        const kits = sakCore().supervisorKits(c.caseNumber);
+        if (kits && kits.length) row.kits = kits;
+      }
       return row;
     });
     const noteCount = rows.reduce((n, r) => n + ((r.notes || []).length), 0);
@@ -559,20 +589,22 @@
     // Dashboard-level reminders ("Court", "Range qualification") belong to no
     // case, so they travel beside the rows rather than inside one.
     if (tasks && tasks.unassigned.length) body.unassignedTasks = tasks.unassigned;
-    return {
-      manifest: {
-        title: `Case-Status Digest — ${rows.length} case${rows.length === 1 ? '' : 's'}`,
-        generatedAt: new Date().toISOString(),
-        count: rows.length,
-        // Lets the supervisor side label the delivery honestly without
-        // having to walk every row.
-        notesShared: sharingNotes,
-        noteCount,
-        tasksShared: sharingTasks,
-        taskCount,
-      },
-      body,
+    const manifest = {
+      title: `Case-Status Digest — ${rows.length} case${rows.length === 1 ? '' : 's'}`,
+      generatedAt: new Date().toISOString(),
+      count: rows.length,
+      // Lets the supervisor side label the delivery honestly without
+      // having to walk every row.
+      notesShared: sharingNotes,
+      noteCount,
+      tasksShared: sharingTasks,
+      taskCount,
     };
+    if (sharingKits) {
+      manifest.kitsShared = true;
+      manifest.kitCount = rows.reduce((n, r) => n + ((r.kits || []).length), 0);
+    }
+    return { manifest, body };
   }
 
   // ── Dialog ──────────────────────────────────────────────────────────────
@@ -872,6 +904,10 @@
       const digestBits = [`${digest.body.rows.length} case rows`];
       if (sharedNotes) digestBits.push(`${sharedNotes} case note${sharedNotes === 1 ? '' : 's'}`);
       if (sharedTasks) digestBits.push(`${sharedTasks} task${sharedTasks === 1 ? '' : 's'}`);
+      if (digest.manifest.kitsShared) {
+        const sharedKits = digest.manifest.kitCount || 0;
+        digestBits.push(`${sharedKits} kit${sharedKits === 1 ? '' : 's'}`);
+      }
       if (!sharedNotes && !sharedTasks) digestBits.push('metadata only, no content');
       const rowDigest = mkCheck(true, 'Case-Status Digest', digestBits.join(' · '));
       payloadWrap.appendChild(rowStats);

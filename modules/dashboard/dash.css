@@ -148,6 +148,39 @@
 }
 .vd-ag-done:hover { border-color: #34d399; color: #34d399; background: rgba(52,211,153,0.1); }
 
+/* ── Kit compliance ─────────────────────────────────────────────────── */
+.vd-sak-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr)); gap: 0.4rem; margin-bottom: 0.6rem; }
+.vd-sak-tile { min-width: 0; padding: 0.45rem 0.55rem; border-radius: 0.5rem; background: rgba(148,163,184,0.08); }
+.vd-sak-tile.is-warn { background: rgba(239,68,68,0.10); }
+.vd-sak-tile.is-warn .vd-sak-num { color: #f87171; }
+.vd-sak-num { font-size: 1.25rem; font-weight: 700; line-height: 1; }
+.vd-sak-cap {
+    margin-top: 0.25rem; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.05em; color: #9ca3af;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vd-sak-row {
+    padding: 0.45rem 0.55rem; margin-bottom: 0.3rem; border-radius: 0.5rem;
+    border: 1px solid transparent; background: rgba(148,163,184,0.06);
+}
+.vd-sak-row[role="button"] { cursor: pointer; }
+.vd-sak-row[role="button"]:hover { border-color: rgba(var(--vp-cyan) / 0.35); background: rgba(var(--vp-cyan) / 0.07); }
+.vd-sak-row.is-overdue { background: rgba(239,68,68,0.08); }
+.vd-sak-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; min-width: 0; font-size: 0.83rem; }
+.vd-sak-case { min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-sak-due { flex: 0 0 auto; font-size: 0.72rem; color: #9ca3af; white-space: nowrap; }
+.vd-sak-row.is-overdue .vd-sak-due { color: #f87171; }
+.vd-sak-meta, .vd-sak-contact { font-size: 0.7rem; color: #9ca3af; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-sak-contact { color: #cbd5e1; }
+.vd-sak-flag { font-size: 0.68rem; color: #fbbf24; }
+.vd-sak-none { font-size: 0.78rem; color: #9ca3af; text-align: center; padding: 0.5rem 0; }
+.vd-sak-pdf {
+    font-size: 0.78rem; padding: 0.35rem 0.75rem; border-radius: 0.45rem;
+    border: 1px solid rgba(var(--vp-cyan) / 0.4); color: rgb(var(--vp-cyan)); background: rgba(var(--vp-cyan) / 0.08);
+}
+.vd-sak-pdf:hover { background: rgba(var(--vp-cyan) / 0.16); }
+body.light-mode #dashGrid .vd-sak-tile, body.light-mode #dashGrid .vd-sak-row { background: var(--lm-inset); }
+body.light-mode #dashGrid .vd-sak-tile.is-warn, body.light-mode #dashGrid .vd-sak-row.is-overdue { background: rgba(220,38,38,0.07); }
+
 /* ── Recent & pinned ────────────────────────────────────────────────── */
 .vd-rc-row {
     display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.5rem;

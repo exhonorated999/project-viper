@@ -249,14 +249,17 @@
     /**
      * Upcoming items within `days` days, plus anything already overdue.
      * input: { tasks, warrants: {caseNumber: [w]}, cases, days, now,
-     *          include: {tasks, court, warrants}, WarrantStatus }
+     *          kits: [SakCore.agendaItems row],
+     *          include: {tasks, court, warrants, kits}, WarrantStatus }
      * Returns [{ kind, date, days, overdue, title, caseId, caseNumber, priority, id }]
+     * With kits on, a kit's own To Do items (task.sak) are skipped: the kit
+     * row carries the same deadline, so each one appears once.
      */
     function agendaItems(input) {
         const o = input || {};
         const now = o.now ? new Date(o.now) : new Date();
         const days = o.days || 7;
-        const inc = Object.assign({ tasks: true, court: true, warrants: true }, o.include || {});
+        const inc = Object.assign({ tasks: true, court: true, warrants: true, kits: true }, o.include || {});
         const cases = Array.isArray(o.cases) ? o.cases : [];
         const byNumber = new Map();
         const byId = new Map();
@@ -265,6 +268,7 @@
 
         (Array.isArray(o.tasks) ? o.tasks : []).forEach(t => {
             if (!t || t.completed) return;
+            if (inc.kits && t.sak) return;
             const isCourt = t.kind === 'court';
             if (isCourt ? !inc.court : !inc.tasks) return;
             const d = parseDate(String(t.date || '').slice(0, 10));
@@ -321,7 +325,24 @@
             });
         }
 
-        const rank = { court: 0, warrant: 1, prtt: 2, task: 3 };
+        // Sexual assault kit deadlines (SakCore.agendaItems, passed in by the caller).
+        if (inc.kits && Array.isArray(o.kits)) {
+            o.kits.forEach(k => {
+                if (!k || (k.days != null && k.days > days)) return;
+                const d = parseDate(String(k.date || '').slice(0, 10));
+                if (!d) return;
+                const cn = String(k.caseNumber == null ? '' : k.caseNumber);
+                const c = byNumber.get(cn) || null;
+                out.push({
+                    kind: 'kit', id: k.id, date: d, days: k.days, overdue: !!k.overdue,
+                    title: String(k.title || 'Sexual assault kit'),
+                    priority: '', caseId: c ? c.id : (k.caseId == null ? null : k.caseId),
+                    caseNumber: c ? c.caseNumber : cn, evidenceId: k.evidenceId,
+                });
+            });
+        }
+
+        const rank = { court: 0, warrant: 1, prtt: 2, kit: 2, task: 3 };
         out.sort((a, b) => (a.date - b.date) || (rank[a.kind] - rank[b.kind]) || String(a.time).localeCompare(String(b.time)));
         return out;
     }

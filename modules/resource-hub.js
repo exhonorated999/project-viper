@@ -1206,6 +1206,23 @@
     } catch (e) { console.error('[ResourceHub-DL] listener attach failed', e); }
   }
 
+  /* ── Public hook ──────────────────────────────────────────── */
+  // Other pages (SAK kit notices, etc.) open the tray on a given resource.
+  // Returns false when that resource is not enabled, so callers can fall back.
+  window.ResourceHub = Object.assign(window.ResourceHub || {}, {
+    openTab: function (resId) {
+      if (!enabled().some(r => r.id === resId)) return false;
+      try {
+        if (rhOpen) { buildTabBar(); switchTab(resId); }
+        else { rhActiveTab = resId; open(); }
+        return true;
+      } catch (e) {
+        console.error('[ResourceHub] openTab failed', e);
+        return false;
+      }
+    },
+  });
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

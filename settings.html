@@ -24,6 +24,8 @@
     <script src="modules/agency-packs/pack-editor-ui.js"></script>
     <script src="modules/agency-packs/agency-packs-settings.js"></script>
     <script src="modules/case-forms/case-forms-settings.js"></script>
+    <!-- Sexual assault kit deadline rules and labs (Settings > Sexual Assault Kits). -->
+    <script src="modules/sak/sak-core.js"></script>
     <!-- Dashboard layouts: reset / export / import (Display & Accessibility). -->
     <script src="modules/dashboard/dash-layout.js"></script>
     <!-- The one authoritative list of where a case's data lives. Must load
@@ -3614,6 +3616,87 @@
                             <div id="supervisorTasksToggleKnob" class="absolute w-5 h-5 bg-white rounded-full top-1 transition-transform translate-x-1"></div>
                         </button>
                     </div>
+
+                    <!-- Kit sharing (localStorage: viperSupervisorShareKits). Counts and deadlines only. -->
+                    <div class="flex items-center justify-between bg-viper-dark rounded-lg p-4 border border-cyan-500/30 mt-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-12 h-12 rounded-lg bg-cyan-500/10 flex items-center justify-center">
+                                <span class="text-2xl">🧪</span>
+                            </div>
+                            <div>
+                                <p class="font-medium" id="supervisorKitsToggleLabel">Share sexual assault kit compliance (no victim details) — Off</p>
+                                <p class="text-gray-400 text-xs max-w-md leading-relaxed">
+                                    Off by default. Turn this on to include a <span class="text-cyan-300">compliance summary</span> of your
+                                    sexual assault kits with each Case-Status push: open, overdue and upcoming kit deadlines and laboratory status.
+                                    Victim names, contact details and notes are never sent.
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            id="supervisorKitsToggleBtn"
+                            onclick="toggleSupervisorKitSharing()"
+                            class="relative w-14 h-7 rounded-full transition-colors bg-gray-600"
+                        >
+                            <div id="supervisorKitsToggleKnob" class="absolute w-5 h-5 bg-white rounded-full top-1 transition-transform translate-x-1"></div>
+                        </button>
+                    </div>
+                    </div>
+                </div>
+
+                <!-- ═══ Sexual Assault Kits (modules/sak/sak-core.js) ═══ -->
+                <div class="glass-card rounded-xl p-6" id="sakSettingsSection">
+                    <h3 class="text-xl font-bold flex items-center gap-2 mb-2">
+                        <span aria-hidden="true">🧪</span>
+                        Sexual Assault Kits
+                    </h3>
+                    <p class="text-gray-400 text-sm mb-5 max-w-3xl leading-relaxed">
+                        Deadlines for kits tracked on the Evidence tab. VIPER tracks each deadline and keeps the To Do list in step,
+                        but it never contacts a victim. You send notices yourself (Outlook from the Resource Hub, phone or letter)
+                        and log them on the kit. The numbers are Colorado defaults; change them only to match your agency's rules.
+                    </p>
+
+                    <div class="grid gap-6 md:grid-cols-2">
+                        <div>
+                            <h4 class="font-medium mb-2">Laboratories</h4>
+                            <ul id="sakLabList" class="space-y-2 mb-3" aria-label="Laboratories"></ul>
+                            <div class="flex gap-2">
+                                <input id="sakLabInput" type="text" maxlength="120" placeholder="Add a laboratory"
+                                    class="min-w-0 flex-grow bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none">
+                                <button id="sakLabAdd" type="button"
+                                    class="px-4 py-2 bg-viper-cyan/15 hover:bg-viper-cyan/25 border border-viper-cyan/40 text-viper-cyan rounded-lg font-medium transition-colors whitespace-nowrap">Add</button>
+                            </div>
+                            <button id="sakLabReset" type="button"
+                                class="mt-3 px-3 py-1.5 text-sm border border-gray-600 hover:border-viper-cyan text-gray-300 hover:text-viper-cyan rounded-lg transition-colors">Reset labs</button>
+                        </div>
+
+                        <div>
+                            <h4 class="font-medium mb-2">Deadlines</h4>
+                            <div class="grid gap-3 sm:grid-cols-2">
+                                <label class="text-sm text-gray-300">Submit kit to laboratory (days after agency receipt)
+                                    <input id="sakRuleSubmit" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                                <label class="text-sm text-gray-300">Victim status update (every N days while results are pending)
+                                    <input id="sakRuleNotify" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                                <label class="text-sm text-gray-300">Results notice to victim (days after results)
+                                    <input id="sakRuleResults" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                                <label class="text-sm text-gray-300">Destruction notice (days before eligibility)
+                                    <input id="sakRuleDestruction" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                                <label class="text-sm text-gray-300">Laboratory analysis (days after lab receipt)
+                                    <input id="sakRuleLab" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                                <label class="text-sm text-gray-300">Show as due soon (days ahead)
+                                    <input id="sakRuleLead" type="number" min="0" max="3650" step="1" class="mt-1 w-full bg-viper-dark border border-gray-600 rounded-lg px-3 py-2 text-white text-sm focus:border-viper-cyan focus:outline-none"></label>
+                            </div>
+                            <label class="flex items-start gap-2 mt-4 text-sm text-gray-300">
+                                <input id="sakRuleDestructionAlways" type="checkbox" class="mt-1">
+                                <span>Always send destruction notice (do not wait for victim request)</span>
+                            </label>
+                            <div class="flex flex-wrap gap-2 mt-4">
+                                <button id="sakRulesSave" type="button"
+                                    class="px-4 py-2 bg-viper-cyan/15 hover:bg-viper-cyan/25 border border-viper-cyan/40 text-viper-cyan rounded-lg font-medium transition-colors">Save deadlines</button>
+                                <button id="sakRulesDefaults" type="button"
+                                    class="px-4 py-2 border border-gray-600 hover:border-viper-cyan text-gray-300 hover:text-viper-cyan rounded-lg transition-colors">Reset to Colorado defaults</button>
+                            </div>
+                            <p id="sakRulesStatus" role="status" class="text-sm mt-3 text-gray-400"></p>
+                        </div>
                     </div>
                 </div>
 
@@ -7337,6 +7420,170 @@
     updateSupervisorToggleUI(isSupervisorLinkEnabled());
     updateSupervisorNotesToggleUI(isSupervisorNotesSharingEnabled());
     updateSupervisorTasksToggleUI(isSupervisorTaskSharingEnabled());
+
+    // ── Kit sharing (localStorage: viperSupervisorShareKits) ───────────
+    // Counts, dates and deadline states only. Victim details never leave.
+    function isSupervisorKitSharingEnabled() {
+        return localStorage.getItem('viperSupervisorShareKits') === 'true';
+    }
+
+    function updateSupervisorKitsToggleUI(enabled) {
+        const label = document.getElementById('supervisorKitsToggleLabel');
+        const btn = document.getElementById('supervisorKitsToggleBtn');
+        const knob = document.getElementById('supervisorKitsToggleKnob');
+        if (label) label.textContent = 'Share sexual assault kit compliance (no victim details) — ' + (enabled ? 'On' : 'Off');
+        if (btn) btn.className = 'relative w-14 h-7 rounded-full transition-colors ' + (enabled ? 'bg-cyan-500' : 'bg-gray-600');
+        if (knob) knob.className = 'absolute w-5 h-5 bg-white rounded-full top-1 transition-transform ' + (enabled ? 'translate-x-8' : 'translate-x-1');
+    }
+
+    async function toggleSupervisorKitSharing() {
+        const next = !isSupervisorKitSharingEnabled();
+        if (next) {
+            const ok = typeof viperConfirm === 'function'
+                ? await viperConfirm(
+                    'Include kit compliance in Supervisor pushes?\n\n' +
+                    'Your supervisor will see the number of open, overdue and upcoming sexual assault kit ' +
+                    'deadlines, kit identifiers, laboratory status and notification counts. Victim names, ' +
+                    'contact details and notes are never sent. You can turn this off at any time.',
+                    { okText: 'Share Compliance' })
+                : confirm('Include kit compliance in Supervisor pushes?');
+            if (!ok) return;
+        }
+        localStorage.setItem('viperSupervisorShareKits', String(next));
+        updateSupervisorKitsToggleUI(next);
+    }
+    updateSupervisorKitsToggleUI(isSupervisorKitSharingEnabled());
+    </script>
+
+    <!-- Sexual Assault Kits section: labs, deadline rules (SakCore). -->
+    <script>
+    (function sakSettings() {
+        const SK = window.SakCore;
+        const section = document.getElementById('sakSettingsSection');
+        if (!section || !SK) return;
+
+        const RULE_FIELDS = [
+            ['sakRuleSubmit', 'submitDays'],
+            ['sakRuleNotify', 'notifyDays'],
+            ['sakRuleResults', 'resultsDays'],
+            ['sakRuleDestruction', 'destructionNoticeDays'],
+            ['sakRuleLab', 'labDays'],
+            ['sakRuleLead', 'leadDays'],
+        ];
+        const labList = document.getElementById('sakLabList');
+        const labInput = document.getElementById('sakLabInput');
+        const statusEl = document.getElementById('sakRulesStatus');
+
+        function setStatus(msg, ok) {
+            if (!statusEl) return;
+            statusEl.textContent = msg;
+            statusEl.className = 'text-sm mt-3 ' + (ok ? 'text-emerald-400' : 'text-red-400');
+        }
+
+        function paintRules(r) {
+            RULE_FIELDS.forEach(([id, key]) => { const el = document.getElementById(id); if (el) el.value = r[key]; });
+            const always = document.getElementById('sakRuleDestructionAlways');
+            if (always) always.checked = !!r.destructionAlways;
+        }
+
+        /** Whole days 0–3650 for every field, or the first field that is not. */
+        function readRules() {
+            const out = { destructionAlways: !!(document.getElementById('sakRuleDestructionAlways') || {}).checked };
+            for (const [id, key] of RULE_FIELDS) {
+                const el = document.getElementById(id);
+                const raw = el ? String(el.value).trim() : '';
+                const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : NaN;
+                if (!Number.isFinite(n) || n < 0 || n > 3650) return { error: 'Enter whole days from 0 to 3650.', field: el };
+                out[key] = n;
+            }
+            return { rules: out };
+        }
+
+        function afterRulesChange() {
+            try { SK.syncAll(); } catch (e) { console.warn('Kit deadlines not refreshed:', e); }
+        }
+
+        function paintLabs() {
+            if (!labList) return;
+            labList.textContent = '';
+            const labs = SK.getLabs();
+            if (!labs.length) {
+                const li = document.createElement('li');
+                li.className = 'text-sm text-gray-400';
+                li.textContent = 'No laboratories. Add one below.';
+                labList.appendChild(li);
+                return;
+            }
+            labs.forEach((name, i) => {
+                const li = document.createElement('li');
+                li.className = 'flex items-center justify-between gap-2 bg-viper-dark rounded-lg px-3 py-2 border border-gray-700';
+                const span = document.createElement('span');
+                span.className = 'text-sm break-words min-w-0';
+                span.textContent = name;
+                const rm = document.createElement('button');
+                rm.type = 'button';
+                rm.className = 'text-xs px-2 py-1 border border-gray-600 hover:border-red-400 text-gray-300 hover:text-red-300 rounded transition-colors whitespace-nowrap';
+                rm.textContent = 'Remove';
+                rm.setAttribute('aria-label', 'Remove ' + name);
+                rm.addEventListener('click', () => {
+                    const next = SK.getLabs();
+                    next.splice(i, 1);
+                    SK.saveLabs(next);
+                    paintLabs();
+                });
+                li.append(span, rm);
+                labList.appendChild(li);
+            });
+        }
+
+        document.getElementById('sakLabAdd')?.addEventListener('click', () => {
+            const name = labInput ? labInput.value.trim() : '';
+            if (!name) { if (labInput) labInput.focus(); return; }
+            const labs = SK.getLabs();
+            if (labs.some(l => l.toLowerCase() === name.toLowerCase())) {
+                if (typeof viperToast === 'function') viperToast('That laboratory is already listed.', 'warning');
+                return;
+            }
+            labs.push(name);
+            SK.saveLabs(labs);
+            labInput.value = '';
+            paintLabs();
+            labInput.focus();
+        });
+        labInput?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); document.getElementById('sakLabAdd').click(); }
+        });
+        document.getElementById('sakLabReset')?.addEventListener('click', async () => {
+            const ok = typeof viperConfirm === 'function'
+                ? await viperConfirm('Replace the laboratory list with the default Colorado laboratories?', { okText: 'Reset labs' })
+                : confirm('Replace the laboratory list with the default Colorado laboratories?');
+            if (!ok) return;
+            SK.saveLabs(SK.DEFAULT_LABS.slice());
+            paintLabs();
+        });
+
+        document.getElementById('sakRulesSave')?.addEventListener('click', () => {
+            const r = readRules();
+            if (r.error) { setStatus(r.error, false); if (r.field) r.field.focus(); return; }
+            SK.saveRules(r.rules);
+            paintRules(SK.getRules());
+            afterRulesChange();
+            setStatus('Deadlines saved. Open kits were recalculated.', true);
+        });
+        document.getElementById('sakRulesDefaults')?.addEventListener('click', async () => {
+            const ok = typeof viperConfirm === 'function'
+                ? await viperConfirm('Reset all deadline numbers to the Colorado defaults?', { okText: 'Reset' })
+                : confirm('Reset all deadline numbers to the Colorado defaults?');
+            if (!ok) return;
+            SK.saveRules(SK.DEFAULT_RULES);
+            paintRules(SK.getRules());
+            afterRulesChange();
+            setStatus('Reset to Colorado defaults.', true);
+        });
+
+        paintRules(SK.getRules());
+        paintLabs();
+    })();
     </script>
 
     <!-- GenLogs API Service -->

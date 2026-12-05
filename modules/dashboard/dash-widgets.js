@@ -582,7 +582,7 @@
 
     // ── agenda ──────────────────────────────────────────────────────
 
-    const AG_ICON = { court: '⚖️', warrant: '📜', prtt: '📡', task: '📝' };
+    const AG_ICON = { court: '⚖️', warrant: '📜', prtt: '📡', task: '📝', kit: '🧪' };
     const PRIO_DOT = { high: '#f87171', medium: '#fb923c', low: '#4ade80' };
 
     function dayHeading(item, now) {
@@ -592,19 +592,27 @@
         return item.date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
     }
 
+    /** Kit deadlines for the agenda (SakCore is optional: no kits without it). */
+    function agendaKits(cfg) {
+        const SK = root.SakCore;
+        if (!cfg.kits || !SK || typeof SK.agendaItems !== 'function') return [];
+        try { return SK.agendaItems({ days: cfg.days }); } catch (e) { console.warn('Agenda: kit deadlines unavailable', e); return []; }
+    }
+
     function renderAgenda(body, w, ctx) {
         const D = DD();
         const cfg = w.cfg;
         const items = D.agendaItems({
             tasks: ctx.host.tasks(), warrants: ctx.host.warrants(), cases: ctx.host.cases(),
-            days: cfg.days, now: ctx.now(), include: { tasks: cfg.tasks, court: cfg.court, warrants: cfg.warrants },
+            days: cfg.days, now: ctx.now(), kits: agendaKits(cfg),
+            include: { tasks: cfg.tasks, court: cfg.court, warrants: cfg.warrants, kits: cfg.kits },
             WarrantStatus: root.WarrantStatus,
         });
         const overdueN = items.filter(i => i.overdue).length;
         const sub = 'Next ' + cfg.days + ' days · ' + items.length + ' item' + (items.length === 1 ? '' : 's') + (overdueN ? ' · ' + overdueN + ' overdue' : '');
         const head = '<div class="vd-head"><div class="vd-head-text"><div class="vd-title">Agenda</div><div class="vd-sub">' + esc(sub) + '</div></div>' + gearBtn(w.uid) + '</div>';
-        if (!cfg.tasks && !cfg.court && !cfg.warrants) {
-            body.innerHTML = '<div class="glass-card vd-card">' + head + emptyHtml('⚙️', 'Nothing selected to show. Use the gear to pick tasks, court dates or warrants.') + '</div>';
+        if (!cfg.tasks && !cfg.court && !cfg.warrants && !cfg.kits) {
+            body.innerHTML = '<div class="glass-card vd-card">' + head + emptyHtml('⚙️', 'Nothing selected to show. Use the gear to pick tasks, court dates, warrants or kits.') + '</div>';
             return;
         }
         if (!items.length) {
@@ -623,7 +631,7 @@
             const meta = [
                 it.caseNumber ? 'Case ' + it.caseNumber : '',
                 it.time ? it.time + (it.timeUTC ? ' UTC' : '') : '',
-                it.kind === 'court' ? 'Court' : it.kind === 'warrant' ? 'Warrant return' : it.kind === 'prtt' ? (it.kindLabel || 'PRTT order') : '',
+                it.kind === 'court' ? 'Court' : it.kind === 'warrant' ? 'Warrant return' : it.kind === 'prtt' ? (it.kindLabel || 'PRTT order') : it.kind === 'kit' ? 'Sexual assault kit' : '',
                 when,
             ].filter(Boolean).join(' · ');
             const isTask = it.kind === 'task' || it.kind === 'court';
@@ -711,6 +719,85 @@
         body.innerHTML = '<div class="glass-card vd-card">' + head + '<div class="vd-grow vd-scrollbox">' + html + '</div>' + foot + '</div>';
     }
 
+    // ── kit compliance ──────────────────────────────────────────────
+
+    const SAK_MAX_ROWS = 12;
+
+    function sakDueText(a) {
+        if (a.state === 'overdue') { const n = Math.abs(a.daysLeft); return n + ' day' + (n === 1 ? '' : 's') + ' overdue'; }
+        if (a.daysLeft === 0) return 'due today';
+        return 'due in ' + a.daysLeft + ' day' + (a.daysLeft === 1 ? '' : 's');
+    }
+
+    function sakDateText(ymd) {
+        const d = ymd ? new Date(ymd + 'T00:00:00') : null;
+        return d && !isNaN(d.getTime()) ? d.toLocaleDateString() : (ymd || '');
+    }
+
+    /**
+     * Kit Compliance widget body. Pure: m = { stats, alerts, days, showContact, uid }.
+     * stats: SakCore.complianceStats(); alerts: SakCore.listAlerts() (overdue
+     * first). Contact details appear only when showContact is on.
+     */
+    function sakComplianceHtml(m) {
+        const s = m.stats || {};
+        const days = m.days;
+        const head = '<div class="vd-head"><div class="vd-head-text"><div class="vd-title">Kit Compliance</div>' +
+            '<div class="vd-sub">' + esc('Deadlines within ' + days + ' days') + '</div></div>' + gearBtn(m.uid) + '</div>';
+        if (!s.kits) {
+            return '<div class="glass-card vd-card">' + head + emptyHtml('🧪', 'No sexual assault kits tracked') + '</div>';
+        }
+        const tile = (val, label, warn) => '<div class="vd-sak-tile' + (warn && val > 0 ? ' is-warn' : '') + '">' +
+            '<div class="vd-sak-num">' + esc(val || 0) + '</div><div class="vd-sak-cap">' + esc(label) + '</div></div>';
+        let html = '<div class="vd-sak-tiles">' +
+            tile(s.open, 'Open kits') +
+            tile(s.overdue, 'Overdue', true) +
+            tile(s.dueWithin, 'Due in ' + days + 'd') +
+            tile(s.awaitingResults, 'Awaiting results') +
+            tile(s.notifiedThisMonth, 'Notified this month') +
+            '</div>';
+
+        const alerts = Array.isArray(m.alerts) ? m.alerts : [];
+        if (!alerts.length) {
+            html += '<div class="vd-sak-none">Nothing due in the next ' + esc(days) + ' days.</div>';
+        } else {
+            html += '<div class="vd-ag-group">Next deadlines</div>';
+            alerts.slice(0, SAK_MAX_ROWS).forEach(a => {
+                const linkable = a.caseId != null && a.caseId !== '';
+                const attrs = linkable
+                    ? ' role="button" tabindex="0" data-vd-act="sakopen" data-case="' + esc(a.caseId) + '" title="Open case ' + esc(a.caseNumber) + '"'
+                    : '';
+                const v = a.victim || {};
+                const contact = m.showContact
+                    ? '<div class="vd-sak-contact">' + esc(v.name || 'Victim name not recorded') + ' · ' + esc(v.email || 'no email on file') + '</div>'
+                    : '';
+                html += '<div class="vd-sak-row' + (a.state === 'overdue' ? ' is-overdue' : '') + '"' + attrs + '>' +
+                    '<div class="vd-sak-top"><span class="vd-sak-case">Case ' + esc(a.caseNumber) + '</span>' +
+                    '<span class="vd-sak-due">' + esc(sakDueText(a)) + '</span></div>' +
+                    '<div class="vd-sak-meta">' + esc(a.label) + ' · ' + esc(a.kitRef || 'Sexual assault kit') + '</div>' +
+                    '<div class="vd-sak-meta">Due ' + esc(sakDateText(a.due)) + (a.lab ? ' · ' + esc(a.lab) : '') + '</div>' +
+                    (a.taskDone ? '<div class="vd-sak-flag">To Do ticked — not logged</div>' : '') +
+                    contact + '</div>';
+            });
+            if (alerts.length > SAK_MAX_ROWS) {
+                html += '<div class="vd-sak-none">+' + (alerts.length - SAK_MAX_ROWS) + ' more</div>';
+            }
+        }
+        const foot = '<div class="vd-foot"><button type="button" class="vd-sak-pdf" data-vd-act="sakpdf" data-days="' + esc(days) + '">Compliance PDF</button></div>';
+        return '<div class="glass-card vd-card">' + head + '<div class="vd-grow vd-scrollbox">' + html + '</div>' + foot + '</div>';
+    }
+
+    function renderSakCompliance(body, w) {
+        const SK = root.SakCore;
+        const cfg = w.cfg;
+        let stats = { kits: 0 }, alerts = [];
+        if (SK) {
+            stats = SK.complianceStats({ days: cfg.days });
+            alerts = SK.listAlerts({ rules: Object.assign({}, SK.getRules(), { leadDays: cfg.days }) });
+        }
+        body.innerHTML = sakComplianceHtml({ stats, alerts, days: cfg.days, showContact: cfg.showContact, uid: w.uid });
+    }
+
     // ── personal notes ──────────────────────────────────────────────
 
     const notes = {
@@ -741,7 +828,7 @@
 
     // ── dispatcher ──────────────────────────────────────────────────
 
-    const RENDER = { stat: renderStat, chart: renderChart, yoy: renderYoy, agenda: renderAgenda, recentCases: renderRecent, notes: renderNotes };
+    const RENDER = { stat: renderStat, chart: renderChart, yoy: renderYoy, agenda: renderAgenda, recentCases: renderRecent, notes: renderNotes, sakCompliance: renderSakCompliance };
 
     function render(body, w, ctx) {
         destroyCharts(ctx, w.uid);
@@ -761,6 +848,6 @@
     root.ViperDashWidgets = {
         esc, decode, rgba, isLight, metricInfo, fmtVal, fmtNum, chartTitle, needMonths,
         render, destroyCharts, hasRenderer: (t) => !!RENDER[t], togglePin, notes, GEAR_SVG,
-        PINNED_KEY, RECENT_KEY,
+        sakComplianceHtml, PINNED_KEY, RECENT_KEY,
     };
 })(typeof self !== 'undefined' ? self : this);

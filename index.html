@@ -78,6 +78,10 @@
     <script src="modules/case-status-report/csr-build.js"></script>
     <script src="modules/case-status-report/csr-render.js"></script>
     <script src="modules/case-status-report/csr-dashboard.js"></script>
+    <!-- Sexual assault kit tracking: deadline rules (SakCore) and the
+         shared kit dialogs (SakUI). Loaded before the dashboard, which reads both. -->
+    <script src="modules/sak/sak-core.js"></script>
+    <script src="modules/sak/sak-ui.js"></script>
     <!-- Customizable dashboard: GridStack grid + widgets (modules/dashboard). -->
     <link rel="stylesheet" href="libs/gridstack.min.css">
     <link rel="stylesheet" href="modules/dashboard/dash.css">
@@ -7410,6 +7414,85 @@
             }).join('');
         }
         
+        // ── Sexual assault kits on the Alerts card (modules/sak) ─────────
+        // Kit writes from this window, another case window or
+        // SakCore.syncAll() move To Do items in viperTasks. Re-read them and redraw.
+        function _sakReloadTasks() {
+            try { tasks = JSON.parse(localStorage.getItem('viperTasks')) || []; } catch (_) { /* keep the copy */ }
+        }
+        function _sakRefresh() {
+            _sakReloadTasks();
+            try { updateWarrantAlerts(); } catch (e) { console.warn('Alerts refresh failed:', e); }
+            try { renderTasks(); } catch (_) { /* tasks panel not on this page */ }
+            try { if (window.ViperDashboard) ViperDashboard.onTasksChanged(); } catch (_) { /* grid not up */ }
+        }
+        window.addEventListener('viper-sak-changed', _sakRefresh);
+        window.addEventListener('storage', function (e) {
+            if (e && (e.key === 'viperTasks' || e.key === 'viperCaseEvidence' || e.key === 'viperSakRules' || e.key === 'viperSakLabs')) _sakRefresh();
+        });
+
+        function _sakAlertCard(a) {
+            const overdue = a.state === 'overdue';
+            const n = Math.abs(a.daysLeft);
+            const when = overdue ? (n + 'd overdue') : (a.daysLeft === 0 ? 'due today' : 'due in ' + a.daysLeft + 'd');
+            const tone = overdue
+                ? { box: 'bg-red-500/10 border-red-500/40', text: 'text-red-400' }
+                : { box: 'bg-amber-500/10 border-amber-500/40', text: 'text-amber-400' };
+            const v = a.victim || {};
+            const email = v.email || '';
+            const btn = 'px-2 py-1 rounded text-xs font-medium border border-gray-600 text-gray-300 hover:border-viper-cyan hover:text-viper-cyan transition-colors disabled:opacity-40 disabled:cursor-not-allowed';
+            const attrs = ' data-case="' + caseTextEsc(a.caseNumber) + '" data-ev="' + caseTextEsc(a.evidenceId) + '" data-kind="' + caseTextEsc(a.kind || '') + '"';
+            let buttons = '<button type="button" class="' + btn + '" data-kit-act="email" data-email="' + caseTextEsc(email) + '"' + (email ? '' : ' disabled') + '>Copy email</button>';
+            buttons += '<button type="button" class="' + btn + '" data-kit-act="outlook" data-email="' + caseTextEsc(email) + '">Open Outlook</button>';
+            // submit21 is a lab deadline, not a victim notice: no notice or log buttons.
+            if (a.kind) {
+                buttons += '<button type="button" class="' + btn + '" data-kit-act="notice"' + attrs + '>Copy notice</button>';
+                buttons += '<button type="button" class="' + btn + '" data-kit-act="log"' + attrs + '>Log notification</button>';
+            }
+            if (a.caseId != null) buttons += '<button type="button" class="' + btn + '" data-kit-act="open" data-case-id="' + caseTextEsc(a.caseId) + '">Open case</button>';
+            const ref = [a.kitRef, a.lab].filter(Boolean).join(' · ');
+            const due = new Date(a.due + 'T00:00:00').toLocaleDateString();
+            return `
+                <div class="mb-3 p-3 ${tone.box} border rounded-lg text-left" data-kit-alert data-state="${caseTextEsc(a.state)}">
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-sm font-medium ${tone.text}">Kit · Case ${caseTextEsc(a.caseNumber)}</span>
+                        <span class="text-xs ${tone.text}">${when}</span>
+                    </div>
+                    <div class="text-xs text-gray-300">${caseTextEsc(a.label)}${ref ? ' — ' + caseTextEsc(ref) : ''}</div>
+                    <div class="text-xs text-gray-400 mt-1">Due ${caseTextEsc(due)}${a.taskDone ? ' · <span class="text-amber-300">To Do ticked — not logged</span>' : ''}</div>
+                    <div class="text-xs text-gray-300 mt-1">${caseTextEsc(v.name || 'Victim name not recorded')} · ${caseTextEsc(email || 'no email on file')}${v.phone ? ' · ' + caseTextEsc(v.phone) : ''}</div>
+                    <div class="flex flex-wrap gap-1 mt-2">${buttons}</div>
+                </div>`;
+        }
+
+        // One delegated handler for every kit card, however often the card redraws.
+        document.addEventListener('click', function (e) {
+            const b = e.target && e.target.closest ? e.target.closest('[data-kit-act]') : null;
+            if (!b) return;
+            const act = b.getAttribute('data-kit-act');
+            const caseNumber = b.getAttribute('data-case') || '';
+            const evidenceId = b.getAttribute('data-ev') || '';
+            const kind = b.getAttribute('data-kind') || '';
+            const email = b.getAttribute('data-email') || '';
+            const SU = window.SakUI || null;
+            if (act === 'email') {
+                Promise.resolve().then(() => navigator.clipboard.writeText(email))
+                    .then(() => viperToast('Email copied', 'success'))
+                    .catch(() => viperToast('Could not copy the email', 'error'));
+            } else if (act === 'outlook') {
+                if (SU && SU.openOutlook) SU.openOutlook({ email });
+                else viperToast('Outlook is not available yet', 'warning');
+            } else if (act === 'notice') {
+                if (SU && SU.copyNotice) SU.copyNotice(kind, { caseNumber, evidenceId });
+                else viperToast('Notice templates are not available yet', 'warning');
+            } else if (act === 'log') {
+                if (SU && SU.openLogDialog) SU.openLogDialog({ caseNumber, evidenceId, kind, onSaved: _sakRefresh });
+                else viperToast('The notification log is not available yet', 'warning');
+            } else if (act === 'open') {
+                openCaseDetail(b.getAttribute('data-case-id'));
+            }
+        });
+
         function updateWarrantAlerts() {
             const allWarrants = JSON.parse(localStorage.getItem('viperCaseWarrants')) || {};
             const allCases = JSON.parse(localStorage.getItem('viperCases')) || [];
@@ -7463,7 +7546,16 @@
             // thing on this card.
             const expiredOrders = getExpiredOrdersList();
 
-            const totalAlerts = overdueWarrants.length + staleCases.length + expiredOrders.length;
+            // Sexual assault kit deadlines (modules/sak). Overdue first; a
+            // kit whose To Do was ticked but not logged still shows.
+            let kitAlerts = [];
+            // typeof guards: tests lift this function into a bare sandbox.
+            try {
+                const SK = typeof window !== 'undefined' ? window.SakCore : null;
+                if (SK && typeof _sakAlertCard === 'function') kitAlerts = SK.listAlerts().filter(a => a.state === 'overdue' || a.state === 'dueSoon');
+            } catch (e) { console.warn('Kit alerts unavailable:', e); }
+
+            const totalAlerts = overdueWarrants.length + staleCases.length + expiredOrders.length + kitAlerts.length;
             countElement.textContent = `${totalAlerts} Active`;
 
             if (totalAlerts === 0) {
@@ -7493,6 +7585,7 @@
                     </div>
                 `;
                 }).join('');
+                if (kitAlerts.length) html += kitAlerts.map(_sakAlertCard).join('');
                 html += overdueWarrants.map(item => `
                     <div class="mb-3 p-3 bg-viper-orange/10 border border-viper-orange/30 rounded-lg text-left cursor-pointer hover:bg-viper-orange/20 transition-colors" onclick="openCaseDetail(${item.caseId})">
                         <div class="flex items-center justify-between mb-1">
@@ -8196,6 +8289,10 @@
             // Migrate existing data to central storage (one-time sync)
             migrateExistingDataToCentralStorage();
             
+            // Kit deadlines: roll cycles forward and keep kit To Do items in step.
+            // syncAll fires viper-sak-changed when something moved, which re-reads viperTasks.
+            try { if (window.SakCore) SakCore.syncAll(); } catch (e) { console.warn('Kit sync failed:', e); }
+
             // Compute all unit metrics from localStorage.
             viperComputeAllMetrics();
             

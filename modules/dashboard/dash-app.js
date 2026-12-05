@@ -5,7 +5,7 @@
  *                               the old fixed dashboard when this fails)
  *   ViperDashboard.edit()            toggle Customize mode
  *   ViperDashboard.refreshStats()    stat cards changed (metric / scope)
- *   ViperDashboard.onTasksChanged()  tasks changed (agenda widgets)
+ *   ViperDashboard.onTasksChanged()  tasks or kits changed (agenda and Kit Compliance widgets)
  *   ViperDashboard.onMetricsChanged() case data changed (all data widgets)
  *   ViperDashboard.teardown()
  *
@@ -30,7 +30,7 @@
     const NARROW_PX = 760;      // below this the grid becomes one column
     const CACHE_KEY = 'viperDashMonthCache';   // sessionStorage
     const CHUNK_MS = 35;        // month sweep: work per slice before yielding
-    const CFG_TYPES = ['stat', 'chart', 'yoy', 'agenda', 'recentCases', 'notes'];
+    const CFG_TYPES = ['stat', 'chart', 'yoy', 'agenda', 'recentCases', 'notes', 'sakCompliance'];
     const AUTO_SETTINGS = ['stat', 'chart', 'yoy'];
     const GROUP_ORDER = ['Stats', 'Cases', 'Deadlines', 'Charts', 'Tools'];
 
@@ -986,8 +986,13 @@
                     field('Include', '<div class="vd-checks">' +
                         '<label><input type="checkbox" name="tasks"' + (c.tasks ? ' checked' : '') + '> Tasks</label>' +
                         '<label><input type="checkbox" name="court"' + (c.court ? ' checked' : '') + '> Court dates</label>' +
-                        '<label><input type="checkbox" name="warrants"' + (c.warrants ? ' checked' : '') + '> Warrant returns &amp; PRTT expirations</label></div>',
+                        '<label><input type="checkbox" name="warrants"' + (c.warrants ? ' checked' : '') + '> Warrant returns &amp; PRTT expirations</label>' +
+                        '<label><input type="checkbox" name="kits"' + (c.kits ? ' checked' : '') + '> Sexual assault kit deadlines</label></div>',
                     'Overdue items always show at the top.');
+            case 'sakCompliance':
+                return field('Look ahead', choice('days', [{ v: 14, label: '14 days' }, { v: 30, label: '30 days' }, { v: 60, label: '60 days' }], c.days)) +
+                    field('Victim contact', '<div class="vd-checks"><label><input type="checkbox" name="showContact"' + (c.showContact ? ' checked' : '') + '> Show victim name and email</label></div>',
+                        'Turn this off to share the screen without victim details.');
             case 'recentCases':
                 return field('Show', choice('mode', [
                     { v: 'both', label: 'Pinned + recent' }, { v: 'recent', label: 'Recently opened' }, { v: 'pinned', label: 'Pinned only' },
@@ -1027,7 +1032,8 @@
                 break;
             }
             case 'yoy': set('metric', val('metric')); set('type', radio('type')); break;
-            case 'agenda': set('days', radio('days')); set('tasks', chk('tasks')); set('court', chk('court')); set('warrants', chk('warrants')); break;
+            case 'agenda': set('days', radio('days')); set('tasks', chk('tasks')); set('court', chk('court')); set('warrants', chk('warrants')); set('kits', chk('kits')); break;
+            case 'sakCompliance': set('days', radio('days')); set('showContact', chk('showContact')); break;
             case 'recentCases': set('mode', radio('mode')); { const n = parseInt(val('count'), 10); if (isFinite(n)) c.count = n; } break;
             case 'notes': set('title', val('title')); set('tint', radio('tint')); break;
             default:
@@ -1115,6 +1121,14 @@
             }
             case 'taskdone': e.stopPropagation(); if (!S.draft && id) host.completeTask(id); break;
             case 'open': if (!S.draft && id) host.openCase(id); break;
+            case 'sakopen': if (!S.draft && a.getAttribute('data-case')) host.openCase(a.getAttribute('data-case')); break;
+            case 'sakpdf': {
+                if (S.draft) return;
+                const days = parseInt(a.getAttribute('data-days'), 10) || 30;
+                if (root.SakUI && typeof root.SakUI.complianceReportPdf === 'function') root.SakUI.complianceReportPdf({ days });
+                else toast('The compliance report is not available yet.', 'warning');
+                break;
+            }
             case 'pin':
                 e.stopPropagation();
                 if (id) { DW().togglePin(id); rerender(w => w.type === 'recentCases'); }
@@ -1179,10 +1193,11 @@
         rerender(w => w.type === 'stat');
     }
 
+    /** Tasks or kits changed: refresh the agenda and Kit Compliance widgets. */
     function onTasksChanged() {
         if (!alive()) return;
         clearTimeout(S.taskTimer);
-        S.taskTimer = setTimeout(() => { if (alive()) rerender(w => w.type === 'agenda'); }, 150);
+        S.taskTimer = setTimeout(() => { if (alive()) rerender(w => w.type === 'agenda' || w.type === 'sakCompliance'); }, 150);
     }
 
     function onMetricsChanged() {

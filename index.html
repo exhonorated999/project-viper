@@ -7429,6 +7429,13 @@
         window.addEventListener('viper-sak-changed', _sakRefresh);
         window.addEventListener('storage', function (e) {
             if (e && (e.key === 'viperTasks' || e.key === 'viperCaseEvidence' || e.key === 'viperSakRules' || e.key === 'viperSakLabs')) _sakRefresh();
+            if (e && /^viperSupervisor(LastPush|PushReminder)/.test(e.key || '')) {
+                try { updateWarrantAlerts(); } catch (_) { /* alerts card not up */ }
+            }
+        });
+        // A push clears the Supervisor-update reminder on the Alerts card.
+        window.addEventListener('viper-supervisor-pushed', function () {
+            try { updateWarrantAlerts(); } catch (_) { /* alerts card not up */ }
         });
 
         function _sakAlertCard(a) {
@@ -7555,7 +7562,14 @@
                 if (SK && typeof _sakAlertCard === 'function') kitAlerts = SK.listAlerts().filter(a => a.state === 'overdue' || a.state === 'dueSoon');
             } catch (e) { console.warn('Kit alerts unavailable:', e); }
 
-            const totalAlerts = overdueWarrants.length + staleCases.length + expiredOrders.length + kitAlerts.length;
+            // Supervisor Link push reminder (only once this device has pushed).
+            let pushReminder = null;
+            try {
+                const SL = typeof window !== 'undefined' ? window.SupervisorLink : null;
+                if (SL && typeof SL.pushReminder === 'function') pushReminder = SL.pushReminder();
+            } catch (e) { console.warn('Push reminder unavailable:', e); }
+
+            const totalAlerts = overdueWarrants.length + staleCases.length + expiredOrders.length + kitAlerts.length + (pushReminder ? 1 : 0);
             countElement.textContent = `${totalAlerts} Active`;
 
             if (totalAlerts === 0) {
@@ -7606,6 +7620,23 @@
                         <div class="text-xs text-gray-400 mt-1">Alerts after ${item.threshold}d of inactivity</div>
                     </div>
                 `).join('');
+                if (pushReminder) {
+                    const what = pushReminder.stale.length > 1 ? 'stats and case status'
+                        : pushReminder.stale[0] === 'stats' ? 'stats' : 'case status';
+                    const last = new Date(pushReminder.lastAt).toLocaleDateString();
+                    html += `
+                    <div data-push-reminder class="mb-3 p-3 border rounded-lg text-left" style="background:rgba(0,120,212,.10);border-color:rgba(0,120,212,.45);">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-sm font-medium" style="color:#4ea8f0;">Supervisor update due</span>
+                            <span class="text-xs" style="color:#4ea8f0;">${pushReminder.days}d since push</span>
+                        </div>
+                        <div class="text-xs text-gray-300">You haven't pushed your ${what} to ${pushReminder.to ? caseTextEsc(pushReminder.to) : 'your supervisor'} in ${pushReminder.days} days.</div>
+                        <div class="flex items-center justify-between gap-2 mt-1">
+                            <span class="text-xs text-gray-400">Last push ${caseTextEsc(last)} · reminds after ${pushReminder.threshold}d</span>
+                            <button type="button" onclick="window.SupervisorLink && SupervisorLink.openPushDialog({mode:'dashboard'})" class="px-2 py-1 rounded text-xs font-medium border transition-colors" style="border-color:#0078D4;color:#4ea8f0;background:rgba(0,120,212,.16);">Push now</button>
+                        </div>
+                    </div>`;
+                }
                 html = `<div data-alert-scroll class="overflow-y-auto pr-1" style="max-height: 19rem; overscroll-behavior: contain;">${html}</div>`;
                 if (totalAlerts > 3) {
                     html += `<div class="text-center text-xs text-gray-400 mt-2" data-alert-scroll-hint>${totalAlerts} alerts — scroll the list to see them all</div>`;

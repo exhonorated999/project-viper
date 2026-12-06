@@ -539,8 +539,12 @@
         return allKits(opts).filter(k => k.caseNumber === String(caseNumber)).map(k => {
             const sum = kitSummary(k.kit, rules, today);
             const d = k.kit.dates;
+            const c = k.caseRecord || {};
+            const assigned = ymd(c.dateAssigned);
             return {
                 kitRef: kitRef(k.kit),
+                dateAdded: ymd(k.item.dateAdded || k.item.createdAt) || undefined,
+                caseCreated: ymd(c.createdAt) || assigned || undefined,
                 cosakNumber: k.kit.cosakNumber || undefined,
                 propertyBarcode: k.kit.propertyBarcode || undefined,
                 lab: k.kit.lab || undefined,
@@ -550,6 +554,7 @@
                 dates: {
                     collected: d.collected || undefined,
                     agencyReceived: d.agencyReceived || undefined,
+                    evidenceSubmitted: d.evidenceSubmitted || undefined,
                     labSubmitted: d.labSubmitted || undefined,
                     labReceived: d.labReceived || undefined,
                     resultsReceived: d.resultsReceived || undefined,
@@ -561,6 +566,13 @@
                 overdue: sum.overdue,
                 lastNotified: sum.lastNotified ? { date: sum.lastNotified.date, method: label(METHODS, sum.lastNotified.method) } : undefined,
                 notificationCount: sum.notificationCount,
+                // Labels only — never the note or who was reached.
+                notifications: k.kit.notifications.map(n => ({
+                    date: ymd(n.at) || undefined,
+                    kind: label(KINDS, n.kind),
+                    method: label(METHODS, n.method) || undefined,
+                    outcome: label(OUTCOMES, n.outcome) || undefined,
+                })).sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
             };
         });
     }

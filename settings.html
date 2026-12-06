@@ -3640,6 +3640,31 @@
                             <div id="supervisorKitsToggleKnob" class="absolute w-5 h-5 bg-white rounded-full top-1 transition-transform translate-x-1"></div>
                         </button>
                     </div>
+
+                    <!-- Push reminder (localStorage: viperSupervisorPushReminder / viperSupervisorPushReminderDays). -->
+                    <div class="flex items-center justify-between bg-viper-dark rounded-lg p-4 border border-blue-500/30 mt-3" id="supervisorPushReminderRow">
+                        <div class="flex items-center gap-3">
+                            <div class="w-12 h-12 rounded-lg bg-blue-500/10 flex items-center justify-center">
+                                <span class="text-2xl">⏰</span>
+                            </div>
+                            <div>
+                                <p class="font-medium">Push reminder</p>
+                                <p class="text-gray-400 text-xs max-w-md leading-relaxed">
+                                    Pushes are manual. Once you have pushed to a supervisor, the Dashboard Alerts card reminds you
+                                    when your last push is older than the number of days set here.
+                                </p>
+                                <p class="text-gray-500 text-xs mt-1" id="supervisorPushReminderLast"></p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 text-sm">
+                            <label class="flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" id="supervisorPushReminderOn" class="w-4 h-4">
+                                <span>Remind after</span>
+                            </label>
+                            <input type="number" id="supervisorPushReminderDays" min="1" max="90" class="w-16 bg-viper-dark border border-gray-600 rounded px-2 py-1 text-white text-sm focus:border-viper-cyan focus:outline-none" aria-label="Reminder days">
+                            <span>days</span>
+                        </div>
+                    </div>
                     </div>
                 </div>
 
@@ -7443,8 +7468,8 @@
                 ? await viperConfirm(
                     'Include kit compliance in Supervisor pushes?\n\n' +
                     'Your supervisor will see the number of open, overdue and upcoming sexual assault kit ' +
-                    'deadlines, kit identifiers, laboratory status and notification counts. Victim names, ' +
-                    'contact details and notes are never sent. You can turn this off at any time.',
+                    'deadlines, kit identifiers, laboratory status and when and how each victim notification ' +
+                    'was made. Victim names, contact details and notes are never sent. You can turn this off at any time.',
                     { okText: 'Share Compliance' })
                 : confirm('Include kit compliance in Supervisor pushes?');
             if (!ok) return;
@@ -7453,6 +7478,36 @@
         updateSupervisorKitsToggleUI(next);
     }
     updateSupervisorKitsToggleUI(isSupervisorKitSharingEnabled());
+
+    // ── Push reminder (viperSupervisorPushReminder / ...Days) ──────────
+    // Default on, 7 days. Only shows once this device has pushed at least once.
+    (function supervisorPushReminderSettings() {
+        const cb = document.getElementById('supervisorPushReminderOn');
+        const days = document.getElementById('supervisorPushReminderDays');
+        const last = document.getElementById('supervisorPushReminderLast');
+        if (!cb || !days) return;
+        cb.checked = localStorage.getItem('viperSupervisorPushReminder') !== 'false';
+        const n = parseInt(localStorage.getItem('viperSupervisorPushReminderDays'), 10);
+        days.value = n >= 1 && n <= 90 ? n : 7;
+        days.disabled = !cb.checked;
+        cb.addEventListener('change', function () {
+            localStorage.setItem('viperSupervisorPushReminder', cb.checked ? 'true' : 'false');
+            days.disabled = !cb.checked;
+        });
+        days.addEventListener('change', function () {
+            let v = parseInt(days.value, 10);
+            if (!(v >= 1)) v = 7;
+            if (v > 90) v = 90;
+            days.value = v;
+            localStorage.setItem('viperSupervisorPushReminderDays', String(v));
+        });
+        if (last) {
+            let lp = {};
+            try { lp = JSON.parse(localStorage.getItem('viperSupervisorLastPush') || '{}') || {}; } catch (_) { lp = {}; }
+            const fmt = (s) => { const d = s ? new Date(s) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString() : 'never'; };
+            last.textContent = 'Last stats push: ' + fmt(lp.stats) + ' · Last case-status push: ' + fmt(lp.caseStatus);
+        }
+    })();
     </script>
 
     <!-- Sexual Assault Kits section: labs, deadline rules (SakCore). -->

@@ -135,6 +135,19 @@ const FORBIDDEN = ['Pat Example', 'pat@example.invalid', '555-0100', 'Synthetic 
         r1.activity.events.some(e => /Phone evidence logged/.test(e.action)));
     check('ON: kit activity dates are ISO', r1.activity.events.filter(e => e.category === 'sak').every(e => /^\d{4}-\d{2}-\d{2}T/.test(e.date)));
 
+    section('ON: tracking fields');
+    const k1 = r1.kits ? r1.kits[0] : {};
+    check('ON: dateAdded from the evidence item', k1.dateAdded === ago(30), String(k1.dateAdded));
+    check('ON: caseCreated from the case record', /^\d{4}-\d{2}-\d{2}$/.test(String(k1.caseCreated)), String(k1.caseCreated));
+    check('ON: notifications list of 1', Array.isArray(k1.notifications) && k1.notifications.length === 1);
+    const n1 = (k1.notifications || [])[0] || {};
+    check('ON: notification date', n1.date === ago(5), String(n1.date));
+    check('ON: notification kind label', n1.kind === 'Status update (90-day)', String(n1.kind));
+    check('ON: notification method label', n1.method === 'Phone call', String(n1.method));
+    check('ON: notification outcome absent when not recorded', n1.outcome === undefined, String(n1.outcome));
+    check('ON: notification carries only date/kind/method/outcome',
+        Object.keys(n1).every(k => ['date', 'kind', 'method', 'outcome'].includes(k)), Object.keys(n1).join(','));
+
     section('ON: privacy');
     FORBIDDEN.forEach(s => check('payload excludes ' + s, on.json.indexOf(s) === -1));
 

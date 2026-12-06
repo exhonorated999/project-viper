@@ -205,6 +205,62 @@
     return (typeof window !== 'undefined' && window.SakCore) || null;
   }
 
+  // ── Push reminder ───────────────────────────────────────────────────────
+  // Pushes are manual, so a supervisor's view is only as fresh as the last
+  // one. We remember when each dataset last went out and, once the oldest
+  // is past the threshold, the Dashboard shows a reminder. A device that has
+  // never pushed is not using Supervisor Link and is never nagged.
+  // viperSupervisorLastPush = { stats?: ISO, caseStatus?: ISO, to?: name }
+  const LAST_PUSH_KEY = 'viperSupervisorLastPush';
+  const REMIND_KEY = 'viperSupervisorPushReminder';       // 'false' = off
+  const REMIND_DAYS_KEY = 'viperSupervisorPushReminderDays';
+  const REMIND_DEFAULT_DAYS = 7;
+  const REMIND_DTYPES = ['stats', 'caseStatus'];
+
+  function getLastPush() {
+    const v = lsJSON(LAST_PUSH_KEY, {});
+    return v && typeof v === 'object' ? v : {};
+  }
+  function recordPush(dtypes, toName, when) {
+    const cur = getLastPush();
+    const at = (when ? new Date(when) : new Date()).toISOString();
+    let changed = false;
+    (dtypes || []).forEach((d) => { if (REMIND_DTYPES.includes(d)) { cur[d] = at; changed = true; } });
+    if (!changed) return cur;
+    if (toName) cur.to = String(toName).slice(0, 120);
+    try { localStorage.setItem(LAST_PUSH_KEY, JSON.stringify(cur)); } catch (_) {}
+    try { window.dispatchEvent(new CustomEvent('viper-supervisor-pushed', { detail: cur })); } catch (_) {}
+    return cur;
+  }
+  function reminderDays() {
+    const n = parseInt(lsGet(REMIND_DAYS_KEY), 10);
+    return n >= 1 && n <= 90 ? n : REMIND_DEFAULT_DAYS;
+  }
+  /** null, or { days, threshold, lastAt, stale: ['stats'|'caseStatus'], to } */
+  function pushReminder(now) {
+    if (lsGet(REMIND_KEY) === 'false') return null;
+    const last = getLastPush();
+    const t = now ? new Date(now).getTime() : Date.now();
+    const threshold = reminderDays();
+    let oldest = null;
+    const stale = [];
+    REMIND_DTYPES.forEach((d) => {
+      const ms = last[d] ? new Date(last[d]).getTime() : NaN;
+      if (isNaN(ms)) return;
+      const days = Math.floor((t - ms) / 86400000);
+      if (days >= threshold) stale.push(d);
+      if (oldest === null || ms < oldest) oldest = ms;
+    });
+    if (oldest === null || !stale.length) return null;
+    return {
+      days: Math.floor((t - oldest) / 86400000),
+      threshold,
+      lastAt: new Date(oldest).toISOString(),
+      stale,
+      to: last.to || '',
+    };
+  }
+
   const TASK_TITLE_MAX = 200;
   const TASK_NOTES_MAX = 500;
   const TASKS_PER_CASE = 50;
@@ -1013,6 +1069,7 @@
       if (!to) return;
       pushBtn.disabled = true; pushBtn.style.opacity = '.55'; pushBtn.textContent = 'Sending…';
       result.style.color = C.dim; result.textContent = 'Preparing payload…';
+      const sent = [];
       try {
         const pushes = await getSelectedPushes();
         if (!pushes.length) { result.style.color = C.amber; result.textContent = 'Select at least one item.'; pushBtn.disabled = false; pushBtn.style.opacity = '1'; pushBtn.textContent = 'Push'; return; }
@@ -1021,9 +1078,11 @@
           const ack = await api().push({ identity: getIdentity(), url: getNodeUrl(), to, dtype: p.dtype, manifest: p.manifest, body: p.body });
           if (!ack || !ack.ok) throw new Error((ack && ack.error) || 'PUSH_FAILED');
           if (ack.delivered) delivered++; else queued++;
+          sent.push(p.dtype);
         }
         result.style.color = C.green;
         const target = roster.find((r) => r.deviceId === to);
+        recordPush(sent, target ? target.name : '');
         result.textContent = `✓ Sent to ${target ? target.name : 'supervisor'}` +
           (queued ? ` (${queued} queued — offline)` : '');
         pushBtn.textContent = 'Done';
@@ -1031,6 +1090,8 @@
         pushBtn.disabled = false; pushBtn.style.opacity = '1';
         pushBtn.onclick = close;
       } catch (e) {
+        // Whatever did go out before the failure still counts.
+        if (sent.length) recordPush(sent, '');
         result.style.color = C.red;
         result.textContent = 'Push failed: ' + (e && e.message || e);
         pushBtn.disabled = false; pushBtn.style.opacity = '1'; pushBtn.textContent = 'Retry';
@@ -1795,5 +1856,6 @@
     getInboxCounts, renderInboxInto, renderCaseInboxInto,
     removeNotification, isNotificationRemoved: isRemoved,
     renderReviewInboxInto, getCaseReviews: reviewGet, markReviewSeen,
+    getLastPush, recordPush, pushReminder,
   };
 })();

@@ -358,6 +358,10 @@ ok('facts: free space unknown → null', f2.freeBytes === null);
         delete mod.inspectPath;
         const noIpc = await mod.inspectPath('D:\\x.zip');
         ok('inspectPath: no IPC → noIpc (no toast)', noIpc && noIpc.success === false && noIpc.noIpc === true);
+        win.electronAPI = { cellebriteInspectPath: async () => { throw new Error("Error invoking remote method 'cellebrite-inspect-path': Error: No handler registered for 'cellebrite-inspect-path'"); } };
+        const stale = await mod.inspectPath('D:\\x.zip');
+        ok('inspectPath: main not restarted → restart advice', stale && stale.noIpc === true && /Restart VIPER/.test(stale.error));
+        delete win.electronAPI;
 
         mod.data.imports = savedImports;
         win.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };

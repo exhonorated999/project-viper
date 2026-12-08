@@ -164,7 +164,13 @@ class CellebriteModule {
             const r = await window.electronAPI.cellebriteInspectPath({ filePath: String(filePath || '') });
             return r || { success: false, error: 'No answer from VIPER.' };
         } catch (e) {
-            return { success: false, error: (e && e.message) || String(e) };
+            const msg = (e && e.message) || String(e);
+            // The window was reloaded after an update but VIPER itself was not
+            // restarted, so the main process doesn't know this request yet.
+            if (/No handler registered/i.test(msg)) {
+                return { success: false, noIpc: true, error: 'Restart VIPER to import evidence files from this tab.' };
+            }
+            return { success: false, error: msg };
         }
     }
 

@@ -857,6 +857,7 @@
     <link rel="stylesheet" href="modules/discord-warrant/discord-warrant-styles.css">
     <link rel="stylesheet" href="modules/datapilot/datapilot-styles.css">
     <link rel="stylesheet" href="modules/cellebrite/cellebrite-styles.css">
+    <link rel="stylesheet" href="modules/mobile-parser/mobile-parser.css">
     <link rel="stylesheet" href="modules/warrant-author/warrant-author-styles.css">
     <!-- Shared infrastructure: must load BEFORE any warrant module -->
     <script src="modules/_shared/warrant-flags.js"></script>
@@ -888,6 +889,10 @@
     <script src="modules/cellebrite/cellebrite-coach.js"></script>
     <script src="modules/cellebrite/cellebrite-ui.js"></script>
     <script src="modules/cellebrite/cellebrite-module.js"></script>
+    <!-- Mobile Parser: one screen over the Cellebrite/GrayKey and DataPilot engines -->
+    <script src="modules/mobile-parser/mp-adapters.js"></script>
+    <script src="modules/mobile-parser/mp-ui.js"></script>
+    <script src="modules/mobile-parser/mp-module.js"></script>
     <!-- Warrant Author renderer modules (P6) -->
     <script src="modules/warrant-author/agency-profile.js"></script>
     <script src="modules/warrant-author/provider-directory.js"></script>
@@ -2786,6 +2791,13 @@
             statusBadge.innerHTML = `<span class="font-medium text-${config.color}">${config.icon} ${config.text}</span>`;
         }
         
+        // Mobile Parser replaces the Phone Extractions + DataPilot tabs unless
+        // Settings → "Show the old Phone Extractions and DataPilot tabs" is on.
+        function isMobileParserId(id) { return id === 'cellebrite' || id === 'datapilot'; }
+        function mobileParserMode() {
+            try { return localStorage.getItem('viperMobileParserLegacyTabs') !== '1'; } catch (_) { return true; }
+        }
+
         function renderTabs() {
             const tabsContainer = document.getElementById('caseTabs');
             
@@ -2829,6 +2841,7 @@
                 discordWarrant: { label: 'Discord Warrant', icon: 'M19.27 5.33C17.94 4.71 16.5 4.26 15 4a.09.09 0 00-.07.03c-.18.33-.39.76-.53 1.09a16.09 16.09 0 00-4.8 0c-.14-.34-.35-.76-.54-1.09-.01-.02-.04-.03-.07-.03-1.5.26-2.93.71-4.27 1.33-.01 0-.02.01-.03.02-2.72 4.07-3.47 8.03-3.1 11.95 0 .02.01.04.03.05 1.8 1.32 3.53 2.12 5.24 2.65.03.01.06 0 .07-.02.4-.55.76-1.13 1.07-1.74.02-.04 0-.08-.04-.09-.57-.22-1.11-.48-1.64-.78-.04-.02-.04-.08-.01-.11.11-.08.22-.17.33-.25.02-.02.05-.02.07-.01 3.44 1.57 7.15 1.57 10.55 0 .02-.01.05-.01.07.01.11.09.22.17.33.26.04.03.04.09-.01.11-.52.31-1.07.56-1.64.78-.04.01-.05.06-.04.09.32.61.68 1.19 1.07 1.74.03.01.06.02.09.01 1.72-.53 3.45-1.33 5.25-2.65.02-.01.03-.03.03-.05.44-4.53-.73-8.46-3.1-11.95-.01-.01-.02-.02-.04-.02zM8.52 14.91c-1.03 0-1.89-.95-1.89-2.12 0-1.17.84-2.12 1.89-2.12 1.06 0 1.9.96 1.89 2.12 0 1.17-.84 2.12-1.89 2.12zm6.97 0c-1.03 0-1.89-.95-1.89-2.12 0-1.17.84-2.12 1.89-2.12 1.06 0 1.9.96 1.89 2.12 0 1.17-.83 2.12-1.89 2.12z' },
                 datapilot: { label: 'Datapilot', icon: 'M9 17a4 4 0 01-2-7.5l1-3a4 4 0 017 0l1 3A4 4 0 0115 17H9zM12 12v9' },
                 cellebrite: { label: 'Phone Extractions (Cellebrite / GrayKey)', icon: 'M11 2H9a2 2 0 00-2 2v16a2 2 0 002 2h6a2 2 0 002-2V4a2 2 0 00-2-2h-2M11 18h2' },
+                mobileParser: { label: 'Mobile Parser', icon: 'M11 2H9a2 2 0 00-2 2v16a2 2 0 002 2h6a2 2 0 002-2V4a2 2 0 00-2-2h-2M11 18h2M10 7h4M10 10h4M10 13h2' },
                 flock: { label: 'FLOCK (LPR)', icon: 'M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z M15 13a3 3 0 11-6 0 3 3 0 016 0z' },
                 seriesAnalysis: { label: 'Series Analysis', icon: 'M6 19a2 2 0 100-4 2 2 0 000 4zM12 11a2 2 0 100-4 2 2 0 000 4zM18 15a2 2 0 100-4 2 2 0 000 4zM7.5 15.5l3-5M13.6 10.2l2.8 1.8' },
                 forensics: { label: 'Device Exams', icon: 'M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25' }
@@ -2852,7 +2865,7 @@
             if (tabOrderChanged) saveCase({ silent: true });
             
             // Build tabs based on current order
-            const tabs = currentCase.tabOrder
+            let tabs = currentCase.tabOrder
                 .filter(tabId => {
                     // Always show overview
                     if (tabId === 'overview') return true;
@@ -2873,6 +2886,18 @@
                     }
                 })
                 .filter(tab => tab); // Remove any null/undefined entries
+
+            // Mobile Parser: the Phone Extractions and DataPilot tabs show as
+            // ONE tab (at the first one's place) unless the investigator turned
+            // the old tabs back on. currentCase.modules is never changed here.
+            if (mobileParserMode()) {
+                const under = tabs.filter(t => isMobileParserId(t.id)).map(t => t.id);
+                if (under.length) {
+                    const at = tabs.findIndex(t => isMobileParserId(t.id));
+                    tabs = tabs.filter(t => !isMobileParserId(t.id));
+                    tabs.splice(at, 0, { id: 'mobileParser', ...moduleConfig.mobileParser, under });
+                }
+            }
             
             tabsContainer.innerHTML = tabs.map((tab, index) => `
                 <div class="flex items-center group">
@@ -2892,7 +2917,7 @@
                         </svg>
                         <span>${tab.label}</span>
                     </button>
-                    ${tab.id !== 'overview' ? `
+                    ${tab.id !== 'overview' && !tab.under ? `
                     <button onclick="event.stopPropagation(); confirmRemoveModule('${tab.id}', '${tab.label.replace(/'/g, "\\'")}')" 
                             class="p-0.5 text-gray-600 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100 -ml-1 mr-1"
                             title="Remove ${tab.label} module">
@@ -2914,7 +2939,29 @@
         }
         
         // Tab reordering functions
+        // The Mobile Parser tab stands for cellebrite + datapilot; it moves as
+        // one block past the next visible tab.
+        function _moveMobileParserTab(dir) {
+            const order = currentCase.tabOrder.slice();
+            const ids = order.filter(id => isMobileParserId(id));
+            if (!ids.length) return;
+            const first = order.indexOf(ids[0]);
+            const rest = order.filter(id => !ids.includes(id));
+            const pos = order.slice(0, first).filter(id => !ids.includes(id)).length;
+            const vis = id => id === 'overview' || currentCase.modules.includes(id);
+            let to = -1;
+            if (dir < 0) { for (let j = pos - 1; j >= 0; j--) if (vis(rest[j])) { to = j; break; } }
+            else { for (let j = pos; j < rest.length; j++) if (vis(rest[j])) { to = j + 1; break; } }
+            if (to < 0) return;
+            rest.splice(to, 0, ...ids);
+            currentCase.tabOrder = rest;
+            hasUnsavedChanges = true;
+            saveCase();
+            renderTabs();
+        }
+
         function moveTabLeft(tabId) {
+            if (tabId === 'mobileParser') return _moveMobileParserTab(-1);
             const currentIndex = currentCase.tabOrder.indexOf(tabId);
             
             if (currentIndex > 0) {
@@ -2930,6 +2977,7 @@
         }
         
         function moveTabRight(tabId) {
+            if (tabId === 'mobileParser') return _moveMobileParserTab(1);
             const currentIndex = currentCase.tabOrder.indexOf(tabId);
             
             if (currentIndex < currentCase.tabOrder.length - 1) {
@@ -2981,6 +3029,11 @@
             allModules.discordWarrant = { label: 'Discord Warrant', icon: '💜' };
             allModules.datapilot = { label: 'Datapilot', icon: '📱' };
             allModules.cellebrite = { label: 'Phone Extractions (Cellebrite / GrayKey)', icon: '📱' };
+            if (mobileParserMode()) {
+                // Both show inside the one Mobile Parser tab.
+                allModules.cellebrite = { label: 'Mobile Parser: Cellebrite / GrayKey', icon: '📱' };
+                allModules.datapilot = { label: 'Mobile Parser: DataPilot', icon: '📱' };
+            }
             allModules.flock = { label: 'FLOCK (LPR)', icon: '📷' };
             allModules.seriesAnalysis = { label: 'Series Analysis', icon: '📈' };
             allModules.forensics = { label: 'Device Exams', icon: '🔬' };
@@ -6564,6 +6617,14 @@
                 try { _noteAutosave('leave-tab'); } catch (_) {}
                 try { _noteStopAutosave(); } catch (_) {}
             }
+            // Mobile Parser stands in for the Phone Extractions + DataPilot tabs
+            // (old tabs come back with the Settings switch).
+            if (mobileParserMode()) {
+                if (isMobileParserId(tabId)) tabId = 'mobileParser';
+            } else if (tabId === 'mobileParser') {
+                tabId = (currentCase && Array.isArray(currentCase.modules) && !currentCase.modules.includes('cellebrite')
+                    && currentCase.modules.includes('datapilot')) ? 'datapilot' : 'cellebrite';
+            }
             currentTab = tabId;
 
             // Leaving FLOCK must release the Leaflet instance and cancel the
@@ -6743,6 +6804,9 @@
             } else if (tabId === 'cellebrite') {
                 contentDiv.innerHTML = renderCellebriteTab();
                 initializeCellebrite();
+            } else if (tabId === 'mobileParser') {
+                contentDiv.innerHTML = renderMobileParserTab();
+                initializeMobileParser();
             } else if (tabId === 'flock') {
                 contentDiv.innerHTML = renderFlockTab();
                 initializeFlock();
@@ -52653,6 +52717,37 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                     </div>
                 `;
             }
+        }
+
+        function renderMobileParserTab() {
+            return `<div id="mobile-parser-tab-container"></div>`;
+        }
+
+        // Mobile Parser drives the Cellebrite/GrayKey and DataPilot engines,
+        // which it starts in hidden hosts inside its own frame.
+        function initializeMobileParser() {
+            const host = document.getElementById('mobile-parser-tab-container');
+            if (!window.MobileParserModule || !window.MobileParserUI || !window.MobileParserAdapters) {
+                console.error('Mobile Parser not loaded');
+                if (host) host.innerHTML = `
+                    <div class="glass-card p-6 rounded-xl">
+                        <div class="text-center text-red-400">
+                            <p class="text-lg font-semibold mb-2">Mobile Parser Not Loaded</p>
+                            <p class="text-sm text-gray-400">Please check that all module files are properly installed. The old tabs can be turned back on in Settings.</p>
+                        </div>
+                    </div>`;
+                return;
+            }
+            window.mobileParserModule = new MobileParserModule(
+                String(currentCase.id),
+                String(currentCase.caseNumber || currentCase.id),
+                currentCase.title || currentCase.name || currentCase.caseNumber
+            );
+            window.mobileParserModule.init('mobile-parser-tab-container', {
+                startEngines: () => { initializeCellebrite(); initializeDatapilot(); },
+                ensureModule: (id) => ensureCaseModule(id),
+                onLegacyChange: () => { renderTabs(); renderTabContent('mobileParser'); }
+            }).catch(err => console.error('Mobile Parser init error:', err));
         }
 
         function launchAperture() {

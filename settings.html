@@ -641,6 +641,21 @@
                             <p class="text-xs text-gray-500 mt-2">Preview: <span id="dtPreview" class="text-viper-cyan font-mono">—</span></p>
                         </div>
 
+                        <!-- Mobile Parser (Cellebrite / GrayKey / DataPilot in one tab) -->
+                        <div class="pt-4 border-t border-gray-700/50">
+                            <div class="flex items-center justify-between gap-3">
+                                <div>
+                                    <p class="text-sm font-medium text-gray-300 flex items-center gap-2"><span>📱</span> Show the old Phone Extractions and DataPilot tabs</p>
+                                    <p class="text-xs text-gray-500">Off: one <strong>Mobile Parser</strong> tab covers Cellebrite, GrayKey and DataPilot extractions. On: the two older tabs come back instead. Nothing imported is changed either way. Reopen the case to see the change.</p>
+                                </div>
+                                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                                    <input type="checkbox" id="mobileParserLegacyToggle" class="sr-only peer" onchange="setMobileParserLegacyTabs(this.checked)">
+                                    <div class="w-11 h-6 bg-gray-600 rounded-full peer peer-checked:bg-viper-cyan transition-colors"></div>
+                                    <div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transition-transform peer-checked:translate-x-5"></div>
+                                </label>
+                            </div>
+                        </div>
+
                         <!-- Voice Dictation & Transcription (Whisper) -->
                         <div class="pt-4 border-t border-gray-700/50">
                             <label class="block text-sm font-medium text-gray-300 mb-2 flex items-center gap-2">
@@ -4034,6 +4049,7 @@
             loadSecurityState();
             loadTelemetryState();
             initWhisperEngineCard();
+            initMobileParserSetting();
             initOsintEngineCard();
             initP2pScanCard();
 
@@ -4185,6 +4201,18 @@
                 var el = document.getElementById('whisperEngineStatusText');
                 if (el) el.textContent = 'Could not read engine status.';
             }
+        }
+
+        // Mobile Parser: one tab for Cellebrite / GrayKey / DataPilot. This
+        // switch brings the old Phone Extractions and DataPilot tabs back.
+        function initMobileParserSetting() {
+            var t = document.getElementById('mobileParserLegacyToggle');
+            if (t) t.checked = localStorage.getItem('viperMobileParserLegacyTabs') === '1';
+        }
+
+        function setMobileParserLegacyTabs(on) {
+            if (on) localStorage.setItem('viperMobileParserLegacyTabs', '1');
+            else localStorage.removeItem('viperMobileParserLegacyTabs');
         }
 
         function initWhisperEngineCard() {

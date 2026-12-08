@@ -1,0 +1,452 @@
+/**
+ * Mobile Parser — module
+ * ─────────────────────────────────────────────────────────────────────────
+ * One tab for every phone extraction on a case: Cellebrite UFED, GrayKey
+ * (Magnet) and DataPilot. It does not parse anything itself. The two
+ * existing engines (CellebriteModule, DatapilotModule) still import, store
+ * and flag; they run in hidden hosts inside this tab, so their import
+ * windows, Evidence-tab handoffs and flag bundles work exactly as before.
+ * The "classic view" button shows an engine's own screens.
+ *
+ * Investigator notes are a separate layer: localStorage
+ * `mobileParserNotes_<caseId>`, keyed by the extraction's source file and
+ * the record's stable id, so they survive a re-import and are never written
+ * into the evidence. Notes whose record is gone are kept and listed.
+ */
+(function (root) {
+    'use strict';
+    const A = () => root.MobileParserAdapters;
+
+    class MobileParserModule {
+        constructor(caseId, caseNumber, caseName) {
+            this.caseId = String(caseId);
+            this.caseNumber = String(caseNumber);
+            this.caseName = caseName || caseNumber;
+            this.containerId = null;
+            this.ui = null;
+            this.opts = {};
+            this._cache = new Map();      // `${extId}|${kind}` → { sig, result }
+            this._sigs = new Map();       // extId → counts signature
+            this._enginesReady = { cellebrite: false, datapilot: false };
+            this._listeners = new Set();
+        }
+
+        async init(containerId, opts) {
+            this.containerId = containerId;
+            this.opts = opts || {};
+            if (typeof root.MobileParserUI === 'function') this.ui = new root.MobileParserUI(this);
+            if (this.ui) this.ui.mount();
+            this._startEngines();
+        }
+
+        // ─── engines ────────────────────────────────────────────────────
+
+        cb() {
+            const m = root.cellebriteModule;
+            return m && String(m.caseId) === this.caseId ? m : null;
+        }
+        dp() {
+            const m = root.datapilotModule;
+            return m && String(m.caseId) === this.caseId ? m : null;
+        }
+        engine(name) { return name === 'cellebrite' ? this.cb() : name === 'datapilot' ? this.dp() : null; }
+        engineReady(name) { return !!this._enginesReady[name]; }
+
+        _startEngines() {
+            try { if (typeof this.opts.startEngines === 'function') this.opts.startEngines(); }
+            catch (e) { console.error('[MobileParser] engine start failed:', e); }
+            const started = Date.now();
+            const tick = () => {
+                if (!this._alive()) return;
+                let changed = false;
+                for (const name of ['cellebrite', 'datapilot']) {
+                    const m = this.engine(name);
+                    if (!this._enginesReady[name] && m && m.ui) {
+                        this._hook(m);
+                        this._enginesReady[name] = true;
+                        changed = true;
+                    }
+                }
+                if (changed) this._changed('engines');
+                const done = this._enginesReady.cellebrite && this._enginesReady.datapilot;
+                if (!done && Date.now() - started < 20000) setTimeout(tick, 150);
+                else if (!done) this._changed('engines-timeout');
+            };
+            tick();
+        }
+
+        _alive() {
+            const el = typeof document !== 'undefined' && document.getElementById(this.containerId);
+            return !!(el && el.isConnected);
+        }
+
+        /** Refresh this tab whenever an engine re-renders (import, delete, rescan). */
+        _hook(m) {
+            if (m.__mpHooked === this) return;
+            const orig = m.__mpOrigRender || m.render.bind(m);
+            m.__mpOrigRender = orig;
+            m.__mpHooked = this;
+            const self = this;
+            m.render = function () {
+                const r = orig.apply(this, arguments);
+                try { if (self._alive()) self._changed('engine'); } catch (_) {}
+                return r;
+            };
+        }
+
+        onChange(fn) { this._listeners.add(fn); return () => this._listeners.delete(fn); }
+        _changed(why) {
+            clearTimeout(this._chTimer);
+            this._chTimer = setTimeout(() => {
+                this._dropStale();
+                for (const fn of this._listeners) { try { fn(why); } catch (e) { console.error(e); } }
+            }, 40);
+        }
+
+        /** Imports the engines know about, as one list. */
+        extractions() {
+            const out = [];
+            const ad = A();
+            const cbm = this.cb(), dpm = this.dp();
+            for (const imp of ((cbm && cbm.data && cbm.data.imports) || [])) {
+                const s = ad.summarizeCellebrite(imp);
+                if (s) out.push(s);
+            }
+            for (const imp of ((dpm && dpm.data && dpm.data.imports) || [])) {
+                const s = ad.summarizeDatapilot(imp);
+                if (s) out.push(s);
+            }
+            out.sort((a, b) => String(a.importedAt || '').localeCompare(String(b.importedAt || '')));
+            return out;
+        }
+        extraction(id) { return this.extractions().find(e => e.id === id) || null; }
+
+        _impFor(ext) {
+            const m = ext && this.engine(ext.engine);
+            return (m && m.data && (m.data.imports || []).find(i => i && i.id === ext.engineImportId)) || null;
+        }
+
+        /** Point the engine at this import without re-rendering it. */
+        _activate(ext) {
+            const m = ext && this.engine(ext.engine);
+            if (m) m.activeImportId = ext.engineImportId;
+            return m;
+        }
+
+        _dropStale() {
+            const live = new Map(this.extractions().map(e => [e.id, JSON.stringify(e.counts) + '|' + (e.importedAt || '')]));
+            for (const [id, sig] of this._sigs) {
+                if (live.get(id) !== sig) {
+                    this._sigs.delete(id);
+                    for (const k of Array.from(this._cache.keys())) if (k.startsWith(id + '|')) this._cache.delete(k);
+                }
+            }
+        }
+
+        // ─── records ────────────────────────────────────────────────────
+
+        /**
+         * { state: 'imported'|'zero'|'not-parsed'|'error', records, notes, error? }
+         * Cached per extraction + kind until the import changes.
+         */
+        async loadRecords(ext, kind) {
+            const ad = A();
+            const K = ad.KINDS[kind];
+            if (!ext || !K) return { state: 'error', records: [], notes: [], error: 'Unknown list' };
+            const cov = ad.coverage(ext, kind);
+            if (cov.state === 'not-parsed') return { state: 'not-parsed', records: [], notes: [] };
+            const key = ext.id + '|' + kind;
+            const hit = this._cache.get(key);
+            if (hit) return hit;
+            const p = this._load(ext, kind, cov).then(r => {
+                if (r.state === 'error') this._cache.delete(key);
+                return r;
+            });
+            this._cache.set(key, p);
+            this._sigs.set(ext.id, JSON.stringify(ext.counts) + '|' + (ext.importedAt || ''));
+            return p;
+        }
+
+        async _load(ext, kind, cov) {
+            const ad = A();
+            const K = ad.KINDS[kind];
+            const imp = this._impFor(ext);
+            if (!imp) return { state: 'error', records: [], notes: [], error: 'This extraction is no longer loaded.' };
+            try {
+                if (ext.engine === 'cellebrite') {
+                    const cbm = this.cb();
+                    const data = await cbm.loadSurface(imp.id, K.cb);
+                    if (data == null) {
+                        const le = cbm._lastLoadError || {};
+                        return { state: 'error', records: [], notes: [], locked: !!le.locked,
+                                 error: le.locked ? 'Field Security is locked. Unlock it to read this extraction.' : (le.error || 'The parsed data for this extraction could not be read.') };
+                    }
+                    const citationFor = (s, it) => { try { return cbm._citationFor(imp, s, it); } catch (_) { return null; } };
+                    const records = ad.cellebriteRecords(kind, data, { summary: ext, citationFor });
+                    return { state: records.length ? 'imported' : 'zero', records, notes: ad.cellebriteNotes(kind, data) };
+                }
+                const dpm = this._activate(ext);
+                const citationFor = (s, r) => { try { return dpm._citationFor(s, r); } catch (_) { return null; } };
+                const records = ad.datapilotRecords(kind, imp, { summary: ext, citationFor });
+                return { state: records.length ? 'imported' : 'zero', records, notes: [] };
+            } catch (e) {
+                console.error('[MobileParser] load failed:', e);
+                return { state: 'error', records: [], notes: [], error: (e && e.message) || String(e) };
+            }
+        }
+
+        /** Device facts for the Overview: [{label, value, state}]. */
+        async deviceFields(ext) {
+            const ad = A();
+            if (!ext) return [];
+            if (ext.engine === 'cellebrite') {
+                const cbm = this.cb();
+                let src = null;
+                try { src = cbm ? await cbm.loadSurface(ext.engineImportId, 'device') : null; } catch (_) { src = null; }
+                return src ? ad.deviceFields(ext, src) : null;
+            }
+            const imp = this._impFor(ext);
+            return imp ? ad.deviceFields(ext, imp.deviceInfo || {}) : null;
+        }
+
+        // ─── flags (stored by each engine on its own import) ────────────
+
+        isFlagged(ext, rec) {
+            const imp = this._impFor(ext);
+            const arr = imp && imp.flagged && rec && rec.flag && imp.flagged[rec.flag.section];
+            return Array.isArray(arr) && arr.indexOf(String(rec.flag.key)) >= 0;
+        }
+
+        toggleFlag(ext, rec) {
+            if (!rec || !rec.flag || !rec.flag.key) return null;
+            const m = this._activate(ext);
+            if (!m || typeof m.toggleFlag !== 'function') return null;
+            const on = m.toggleFlag(rec.flag.section, String(rec.flag.key));
+            this._emitLocal();
+            return on;
+        }
+
+        flagCount(ext) {
+            const imp = this._impFor(ext);
+            if (!imp || !imp.flagged) return 0;
+            let n = 0;
+            for (const k of Object.keys(imp.flagged)) n += Array.isArray(imp.flagged[k]) ? imp.flagged[k].length : 0;
+            return n;
+        }
+        totalFlags() { return this.extractions().reduce((n, e) => n + this.flagCount(e), 0); }
+
+        /** Kind for an engine flag section, or null (shown in the classic view only). */
+        kindForSection(ext, section) {
+            const ad = A();
+            const field = ext.engine === 'cellebrite' ? 'cbFlag' : 'dpFlag';
+            return ad.KIND_ORDER.find(k => ad.KINDS[k][field] === section) || null;
+        }
+
+        /**
+         * Everything flagged on one extraction, resolved to records where the
+         * record is still there. Flags whose record is gone are kept and
+         * returned as orphans; sections this tab does not list are counted.
+         */
+        async flaggedFor(ext) {
+            const imp = this._impFor(ext);
+            const out = { found: [], orphans: [], otherSections: [] };
+            if (!imp || !imp.flagged) return out;
+            for (const section of Object.keys(imp.flagged)) {
+                const keys = (imp.flagged[section] || []).map(String);
+                if (!keys.length) continue;
+                const kind = this.kindForSection(ext, section);
+                if (!kind) { out.otherSections.push({ section, count: keys.length }); continue; }
+                const res = await this.loadRecords(ext, kind);
+                const byKey = new Map();
+                for (const r of res.records) if (r.flag && r.flag.section === section) byKey.set(String(r.flag.key), r);
+                for (const k of keys) {
+                    const r = byKey.get(k);
+                    if (r) out.found.push(r);
+                    else out.orphans.push({ kind, section, key: k, why: res.state === 'error' ? (res.error || 'could not read the list') : 'record not found in this import' });
+                }
+            }
+            return out;
+        }
+
+        async pushFlagged(ext) {
+            const m = this._activate(ext);
+            if (!m || typeof m.pushFlagsToEvidence !== 'function') return { success: false, error: 'Not available' };
+            if (!this.flagCount(ext)) return { success: false, error: 'Nothing is flagged on this extraction.' };
+            const r = await m.pushFlagsToEvidence();
+            this._emitLocal();
+            return r || { success: true };
+        }
+
+        // ─── investigator notes (separate layer, survives re-import) ────
+
+        _notesKey() { return `mobileParserNotes_${this.caseId}`; }
+        _readNotes() {
+            try {
+                const v = JSON.parse(localStorage.getItem(this._notesKey()) || 'null');
+                if (v && typeof v === 'object' && v.notes && typeof v.notes === 'object') return v;
+            } catch (_) {}
+            return { version: 1, notes: {} };
+        }
+        _writeNotes(v) {
+            try { localStorage.setItem(this._notesKey(), JSON.stringify(v)); return true; }
+            catch (e) {
+                console.error('[MobileParser] notes save failed:', e);
+                if (typeof root.viperToast === 'function') root.viperToast('Could not save the note: ' + e.message, 'error');
+                return false;
+            }
+        }
+        getNote(ext, rec) {
+            if (!ext || !rec) return null;
+            const all = this._readNotes().notes[ext.noteKey];
+            return (all && all[rec.recordId]) || null;
+        }
+        setNote(ext, rec, text) {
+            if (!ext || !rec) return false;
+            const v = this._readNotes();
+            const t = String(text == null ? '' : text).trim();
+            const bucket = v.notes[ext.noteKey] || (v.notes[ext.noteKey] = {});
+            if (!t) delete bucket[rec.recordId];
+            else {
+                const ad = A();
+                const cols = ad.COLUMNS[rec.kind] || [];
+                bucket[rec.recordId] = {
+                    text: t, updatedAt: new Date().toISOString(), kind: rec.kind,
+                    summary: cols.map(c => String((rec.cells && rec.cells[c[0]]) || '')).filter(Boolean).join(' · ').slice(0, 300),
+                    extractionLabel: ext.label, vendor: ext.vendor,
+                    provenance: { chip: rec.provenance.chip, locator: rec.provenance.locator, sourcePath: rec.provenance.sourcePath },
+                };
+            }
+            if (!Object.keys(bucket).length) delete v.notes[ext.noteKey];
+            const ok = this._writeNotes(v);
+            this._emitLocal();
+            return ok;
+        }
+        /** [{noteKey, recordId, ext|null, ...note}] — ext null = extraction not loaded (orphaned). */
+        allNotes() {
+            const v = this._readNotes();
+            const exts = this.extractions();
+            const out = [];
+            for (const nk of Object.keys(v.notes)) {
+                const ext = exts.find(e => e.noteKey === nk) || null;
+                for (const rid of Object.keys(v.notes[nk] || {})) out.push(Object.assign({ noteKey: nk, recordId: rid, ext }, v.notes[nk][rid]));
+            }
+            out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+            return out;
+        }
+        noteCount() { return this.allNotes().length; }
+
+        _emitLocal() { for (const fn of this._listeners) { try { fn('local'); } catch (e) { console.error(e); } } }
+
+        // ─── media (shown only when the investigator asks) ──────────────
+
+        async mediaPreview(ext, rec) {
+            const md = rec && rec.media;
+            if (!md) return { note: 'No preview for this record.' };
+            if (!md.isImage) return { note: 'Only pictures are previewed here. Use the classic view to play or save this file.' };
+            if (md.engine === 'cellebrite') {
+                const it = rec.src || {};
+                if (/heic|heif/i.test(String(it.mime || '') + ' ' + String(it.filename || ''))) {
+                    return { note: 'HEIC picture. VIPER cannot show this format; open it in the classic view to save the original.' };
+                }
+                if ((Number(it.size) || 0) > 8 * 1024 * 1024) return { note: 'Too large for an inline preview. Open it in the classic view.' };
+                const api = root.electronAPI;
+                if (!api || !api.cellebriteMediaRead) return { note: 'Previews need the desktop app.' };
+                const r = await api.cellebriteMediaRead({ caseNumber: this.caseNumber, importId: ext.engineImportId, mediaId: md.mediaId });
+                if (!r || !r.success || !r.buffer) return { note: 'Could not read the picture: ' + ((r && r.error) || 'unknown error') };
+                const bin = atob(r.buffer);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                return { url: URL.createObjectURL(new Blob([bytes], { type: r.mime || it.mime || 'image/jpeg' })), revoke: true };
+            }
+            const dpm = this._activate(ext);
+            if (!dpm || !md.relPath) return { note: 'DataPilot did not record a picture file for this record.' };
+            const url = await dpm.readMedia(md.relPath);
+            return url ? { url } : { note: 'Could not read the picture from the DataPilot folder.' };
+        }
+
+        // ─── the engine's own Source Validation button ──────────────────
+
+        sourceButtonHtml(ext, rec) {
+            const m = this._activate(ext);
+            if (!m || !m.ui || typeof m.ui._srcBtn !== 'function' || !rec || !rec.src) return '';
+            try { return m.ui._srcBtn(rec.flag.section, rec.src) || ''; } catch (_) { return ''; }
+        }
+
+        // ─── adding extractions ─────────────────────────────────────────
+
+        _ensure(moduleId) {
+            try { if (typeof this.opts.ensureModule === 'function') this.opts.ensureModule(moduleId); } catch (_) {}
+        }
+
+        async addPhoneFile() {
+            const cbm = this.cb();
+            if (!cbm || !cbm.ui) return { success: false, error: 'The phone-extraction importer is still starting.' };
+            this._ensure('cellebrite');
+            return cbm.ui.onImportClick();
+        }
+
+        async addDataPilotFolder() {
+            const dpm = this.dp();
+            if (!dpm) return { success: false, error: 'The DataPilot importer is still starting.' };
+            this._ensure('datapilot');
+            return dpm.pickFolder();
+        }
+
+        /** Phone files on the Evidence tab and DataPilot folders found for the case, not yet loaded. */
+        async evidenceCandidates() {
+            const out = [];
+            const cbm = this.cb();
+            if (cbm && cbm.ui && typeof cbm.evidenceCandidates === 'function') {
+                let cands = [];
+                try { cands = (cbm.evidenceCandidates() || []).slice(0, 20); } catch (_) { cands = []; }
+                const pairs = [];
+                for (const c of cands) {
+                    let r = null;
+                    try { r = await cbm.ui._inspectCandidate(c); } catch (e) { r = { success: false, error: e.message }; }
+                    pairs.push({ c, r });
+                }
+                let rows = [];
+                try { rows = cbm.ui._evidenceFoundRows(pairs); } catch (_) { rows = []; }
+                for (const row of rows) {
+                    const r = row.r || {};
+                    const det = r.detection || {};
+                    const gk = r.sourceTool === 'graykey';
+                    out.push({
+                        engine: 'cellebrite', path: row.c.path, evidenceId: row.c.evidenceId, tag: row.c.tag || '',
+                        name: String(row.c.path).split(/[\\/]/).pop(), ok: !!row.ok,
+                        vendor: gk ? 'graykey' : 'cellebrite',
+                        detail: row.ok ? (gk ? `GrayKey · ${det.platform === 'ios' ? 'iOS' : 'Android'}` : 'Cellebrite') : (r.missing ? 'The file is not where it was added from.' : (r.noIpc ? 'Restart VIPER to import from the Evidence tab.' : ('Could not read it: ' + (r.error || 'unknown error')))),
+                    });
+                }
+            }
+            const dpm = this.dp();
+            if (dpm) {
+                const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+                const have = new Set(((dpm.data && dpm.data.imports) || []).map(i => norm(i.folderPath)));
+                for (const f of (dpm.scannedFolders || [])) {
+                    if (!f || f.source === 'imported' || have.has(norm(f.path))) continue;
+                    out.push({ engine: 'datapilot', vendor: 'datapilot', path: f.path, name: f.name || String(f.path).split(/[\\/]/).pop(),
+                               ok: !f.missing, detail: f.missing ? 'The folder is not reachable (drive unplugged or moved).' : `DataPilot · ${String(f.format || 'csv').toUpperCase()}` });
+                }
+            }
+            return out;
+        }
+
+        async importCandidate(c) {
+            if (!c) return null;
+            if (c.engine === 'cellebrite') {
+                const cbm = this.cb();
+                if (!cbm || !cbm.ui) return null;
+                this._ensure('cellebrite');
+                return cbm.ui.importFromEvidence(c.path, c.evidenceId);
+            }
+            const dpm = this.dp();
+            if (!dpm) return null;
+            this._ensure('datapilot');
+            return dpm.importFolder(c.path, c.name);
+        }
+    }
+
+    root.MobileParserModule = MobileParserModule;
+    if (typeof module === 'object' && module && module.exports) module.exports = MobileParserModule;
+}(typeof window !== 'undefined' ? window : globalThis));

@@ -1,0 +1,771 @@
+/**
+ * Mobile Parser — adapters
+ * ─────────────────────────────────────────────────────────────────────────
+ * Turns what the two phone engines store into one record shape, so one
+ * list, one source preview and one Flagged page serve all three tools:
+ *
+ *   Cellebrite UFED (.ufdx)  ┐ CellebriteModule (rows on disk, per surface)
+ *   GrayKey / Magnet (.zip)  ┘
+ *   DataPilot (CSV / DPX)      DatapilotModule (rows in memory)
+ *
+ * Pure functions, no DOM, no IPC — loaded in the renderer
+ * (window.MobileParserAdapters) and in Node tests (module.exports).
+ *
+ * Rules kept here:
+ *   - Nothing is invented. A value the tool did not store stays empty and
+ *     is shown as "no value"; a kind the importer never read is "not
+ *     parsed" (count null), which is different from "0 returned".
+ *   - Times are shown exactly as the tool stored them, with the basis
+ *     named. Anything VIPER worked out (a contact name matched by number,
+ *     a converted time) says so.
+ *   - The software never judges. Insights are counts with links.
+ *
+ * Record shape:
+ *   { recordId, kind, cells:{col:value}, time:{raw,display,ms,basis,basisLabel}|null,
+ *     fields:[[label,value,note?]], raw:{...as stored}, person, personKey,
+ *     provenance:{vendor,vendorLabel,chip,sourcePath,extractedPath,locator,member,table,rowid,hints},
+ *     flag:{section,key}, search, threadKey?, media?:{...},
+ *     src: the engine's own row object (not copied; used for its Source button) }
+ */
+(function (root, factory) {
+    const api = factory();
+    if (typeof module === 'object' && module && module.exports) module.exports = api;
+    if (root) root.MobileParserAdapters = api;
+}(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+    'use strict';
+
+    const VENDORS = {
+        cellebrite: { label: 'Cellebrite', chip: 'CB' },
+        graykey:    { label: 'GrayKey (Magnet)', chip: 'GK' },
+        datapilot:  { label: 'DataPilot', chip: 'DP' },
+    };
+
+    // Left-nav groups, in the order of the layout.
+    const GROUPS = [
+        { id: 'people',         label: 'People',            hint: 'who is in this phone?',     kinds: ['contact'] },
+        { id: 'communications', label: 'Communications',    hint: 'who did they talk to?',     kinds: ['message', 'call'] },
+        { id: 'places',         label: 'Places',            hint: 'where were they?',          kinds: ['location', 'wifi'] },
+        { id: 'media',          label: 'Media',             hint: 'what pictures and video?',  kinds: ['media'] },
+        { id: 'device',         label: 'Device & accounts', hint: 'what is this device?',      kinds: ['account', 'app'] },
+    ];
+
+    // cb / dp = where each engine keeps the kind; *Flag = the engine's flag section.
+    const KINDS = {
+        contact:  { label: 'Contacts',       one: 'contact',      many: 'contacts',      group: 'people',         cb: 'contacts',  cbFlag: 'contacts',  dp: 'contacts',     dpFlag: 'contacts' },
+        message:  { label: 'Messages',       one: 'message',      many: 'messages',      group: 'communications', cb: 'sms',       cbFlag: 'sms',       dp: 'messages',     dpFlag: 'messages' },
+        call:     { label: 'Calls',          one: 'call',         many: 'calls',         group: 'communications', cb: 'calls',     cbFlag: 'calls',     dp: 'calls',        dpFlag: 'calls' },
+        location: { label: 'Locations',      one: 'location',     many: 'locations',     group: 'places',         cb: 'locations', cbFlag: 'locations', dp: null,           dpFlag: null },
+        wifi:     { label: 'Wi-Fi networks', one: 'Wi-Fi network', many: 'Wi-Fi networks', group: 'places',     cb: 'wifi',      cbFlag: 'wifi',      dp: 'wifiNetworks', dpFlag: 'wifiNetworks' },
+        media:    { label: 'Photos & media', one: 'media file',   many: 'media files',   group: 'media',          cb: 'media',     cbFlag: 'media',     dp: 'media',        dpFlag: 'media' },
+        account:  { label: 'Accounts',       one: 'account',      many: 'accounts',      group: 'device',         cb: 'accounts',  cbFlag: 'accounts',  dp: null,           dpFlag: null },
+        app:      { label: 'Installed apps', one: 'app',          many: 'apps',          group: 'device',         cb: 'apps',      cbFlag: 'apps',      dp: 'apps',         dpFlag: 'apps' },
+    };
+    const KIND_ORDER = ['contact', 'message', 'call', 'location', 'wifi', 'media', 'account', 'app'];
+    const TIMED_KINDS = ['message', 'call', 'location'];
+
+    // List columns per kind (the Source chip is always added last by the UI).
+    const COLUMNS = {
+        message:  [['when', 'When'], ['dir', 'Dir'], ['person', 'Person'], ['service', 'App'], ['preview', 'Preview']],
+        call:     [['when', 'When'], ['dir', 'Dir'], ['person', 'Person'], ['duration', 'Duration']],
+        contact:  [['name', 'Name'], ['identifiers', 'Identifiers'], ['accounts', 'Accounts']],
+        location: [['when', 'When'], ['lat', 'Lat'], ['lon', 'Lon'], ['accuracy', 'Accuracy'], ['label', 'Label']],
+        wifi:     [['ssid', 'SSID'], ['bssid', 'BSSID'], ['security', 'Security'], ['lastSeen', 'Last seen']],
+        media:    [['name', 'Name'], ['type', 'Type'], ['created', 'Created'], ['size', 'Size']],
+        app:      [['name', 'Name'], ['pkg', 'Package or bundle id'], ['version', 'Version']],
+        account:  [['service', 'Service'], ['account', 'Account name']],
+    };
+
+    // Words the software must never use about a record (BUILD-SPEC §7.1).
+    const VERDICT_WORDS = ['suspicious', 'unusual', 'abnormal', 'anomaly', 'anomalies', 'alert', 'red flag', 'flagged by'];
+
+    // ─── small helpers ──────────────────────────────────────────────────
+    const str = (v) => (v == null ? '' : String(v));
+    const trim = (v) => str(v).trim();
+    const baseName = (p) => trim(p).split(/[\\/]/).pop() || '';
+    const normPath = (p) => trim(p).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    const pad = (n) => (n < 10 ? '0' : '') + n;
+
+    function fmtUtc(ms) {
+        const n = Number(ms);
+        if (!isFinite(n) || n <= 0) return '';
+        const d = new Date(n);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+    }
+
+    function fmtBytes(n) {
+        const v = Number(n);
+        if (!isFinite(v) || v < 0) return '';
+        if (v < 1024) return `${v} B`;
+        const u = ['KB', 'MB', 'GB', 'TB'];
+        let x = v / 1024, i = 0;
+        while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+        return `${x.toFixed(x < 10 ? 1 : 0)} ${u[i]}`;
+    }
+
+    function fmtDuration(sec) {
+        if (sec == null || sec === '') return '';
+        const s = Number(sec);
+        if (!isFinite(s) || s < 0) return '';
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = Math.floor(s % 60);
+        return h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+    }
+
+    /** A UTC instant stored by VIPER's own reader (Cellebrite / GrayKey surfaces). */
+    function utcTime(ms) {
+        const n = Number(ms);
+        if (!isFinite(n) || n <= 0) return null;
+        return { raw: n, display: fmtUtc(n), ms: n, basis: 'utc',
+                 basisLabel: 'UTC — stored by VIPER\'s reader as milliseconds since 1970' };
+    }
+
+    /** DataPilot keeps the phone's own wall-clock text; VIPER derives the instant. */
+    function deviceLocalTime(raw, iso) {
+        const r = trim(raw);
+        const t = iso ? Date.parse(iso) : NaN;
+        if (!r && !isFinite(t)) return null;
+        return { raw: r, display: r, ms: isFinite(t) ? t : null, basis: 'device-local',
+                 basisLabel: 'Device local time, as stored by DataPilot (no zone in the value)',
+                 derivedUtc: isFinite(t) ? fmtUtc(t) : '' };
+    }
+
+    /** A time whose form is unknown: shown as stored, never converted. */
+    function asStoredTime(v) {
+        if (v == null || v === '') return null;
+        if (typeof v === 'number') return utcTime(v);
+        const s = trim(v);
+        if (!s) return null;
+        return { raw: s, display: s, ms: null, basis: 'as-stored', basisLabel: 'As stored by the tool (basis not recorded)' };
+    }
+
+    function normDir(v) {
+        const s = trim(v).toLowerCase();
+        if (!s) return '';
+        if (/^(out|sent|send|outgoing|outbound|dialed|dialled)/.test(s)) return 'out';
+        if (/^(in|recv|received|incoming|inbound)/.test(s)) return 'in';
+        if (/^missed/.test(s)) return 'missed';
+        return s;
+    }
+    const DIR_LABEL = { out: '→ out', in: '← in', missed: '✕ missed' };
+    const dirLabel = (d) => DIR_LABEL[d] || d;
+
+    /** Last 10 digits — the same matching rule DataPilot's own views use. */
+    const phoneKey = (v) => str(v).replace(/[^\d]/g, '').slice(-10);
+    function personKeyOf(v) {
+        const s = trim(v);
+        if (!s) return '';
+        const k = phoneKey(s);
+        return k.length >= 7 ? 'tel:' + k : 'id:' + s.toLowerCase();
+    }
+
+    function preview(text, n) {
+        const s = str(text).replace(/\s+/g, ' ').trim();
+        return s.length > n ? s.slice(0, n - 1) + '…' : s;
+    }
+
+    /** Raw fields as stored, trimmed for display (no huge blobs). */
+    function rawOf(obj, skip) {
+        const out = {};
+        if (!obj || typeof obj !== 'object') return out;
+        for (const k of Object.keys(obj)) {
+            if (k.startsWith('_') || (skip && skip.includes(k))) continue;
+            const v = obj[k];
+            if (v == null || v === '') { out[k] = v; continue; }
+            if (typeof v === 'object') {
+                let s;
+                try { s = JSON.stringify(v); } catch (_) { s = String(v); }
+                out[k] = s.length > 600 ? s.slice(0, 599) + '…' : s;
+            } else {
+                const s = String(v);
+                out[k] = s.length > 600 ? s.slice(0, 599) + '…' : s;
+            }
+        }
+        return out;
+    }
+
+    function searchText(cells, extra) {
+        return (Object.keys(cells).map(k => str(cells[k])).join(' ') + ' ' + str(extra)).toLowerCase();
+    }
+
+    // ─── extraction summaries ───────────────────────────────────────────
+
+    function summarizeCellebrite(imp) {
+        if (!imp || !imp.id) return null;
+        const vendor = imp.sourceTool === 'graykey' ? 'graykey' : 'cellebrite';
+        const c = imp.counts || {};
+        const n = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+        const counts = {
+            contact: n(c.contacts), message: n(c.sms), call: n(c.calls), location: n(c.locations),
+            wifi: n(c.wifi), media: n(c.media), account: n(c.accounts), app: n(c.apps),
+        };
+        const sourcePath = vendor === 'graykey'
+            ? (imp.originalSourcePath || (imp.graykey && imp.graykey.sourcePath) || '')
+            : (imp.originalUfdxPath || imp.ufdxPath || '');
+        const label = trim(imp.deviceLabel) || baseName(sourcePath) || 'Phone extraction';
+        return {
+            id: 'cb:' + imp.id, engine: 'cellebrite', engineImportId: imp.id,
+            vendor, vendorLabel: VENDORS[vendor].label, chip: VENDORS[vendor].chip,
+            platform: imp.platform || (vendor === 'cellebrite' ? 'android' : ''),
+            platformBasis: imp.platform ? 'recorded at import' : 'Cellebrite imports read by VIPER are Android file systems',
+            label, importedAt: imp.createdAt || null, status: imp.status || '',
+            counts, sourcePath, extractedPath: imp.sourcePath || imp.extractedDir || '',
+            sourceMode: imp.sourceMode || '', evidenceTag: imp.evidenceTag || '',
+            noteKey: vendor + '|' + (normPath(sourcePath) || imp.id),
+        };
+    }
+
+    function summarizeDatapilot(imp) {
+        if (!imp || !imp.id) return null;
+        const st = imp.stats || {};
+        const len = (arr, statKey) => Array.isArray(arr) ? arr.length
+            : (typeof st[statKey] === 'number' ? st[statKey] : null);
+        const dpx = imp.format === 'dpx';
+        const counts = {
+            contact: len(imp.contacts, 'contacts'),
+            message: len(imp.messages, 'messages'),
+            call: len(imp.calls, 'calls'),
+            location: null,                          // DataPilot has no location table
+            wifi: dpx ? len(imp.wifiNetworks, 'wifiNetworks') : null, // CSV exports carry no Wi-Fi list
+            media: Array.isArray(imp.media) ? imp.media.length
+                : ((typeof st.photos === 'number' || typeof st.videos === 'number') ? (st.photos || 0) + (st.videos || 0) : null),
+            account: null,                           // no accounts table in either format
+            app: len(imp.apps, 'apps'),
+        };
+        const di = imp.deviceInfo || {};
+        const devName = [trim(di.make), trim(di.model)].filter(Boolean).join(' ');
+        const sourcePath = imp.sourcePath || imp.folderPath || '';
+        const label = trim(imp.label) || trim(imp.deviceName) || devName || trim(imp.fileName) || baseName(sourcePath) || 'DataPilot export';
+        return {
+            id: 'dp:' + imp.id, engine: 'datapilot', engineImportId: imp.id,
+            vendor: 'datapilot', vendorLabel: VENDORS.datapilot.label, chip: VENDORS.datapilot.chip,
+            platform: '', platformBasis: 'DataPilot does not record the platform in a field VIPER reads',
+            label, importedAt: imp.importedAt || null, status: '', format: dpx ? 'DPX' : 'CSV',
+            counts, sourcePath, extractedPath: imp.folderPath || '',
+            sourceMode: 'referenced', evidenceTag: '',
+            noteKey: 'datapilot|' + (normPath(imp.folderPath || sourcePath) || imp.id),
+        };
+    }
+
+    /** 'imported' | 'zero' | 'not-parsed' for one kind of one extraction. */
+    function coverage(summary, kind) {
+        const n = summary && summary.counts ? summary.counts[kind] : null;
+        if (n == null) return { state: 'not-parsed', count: null };
+        if (n === 0) return { state: 'zero', count: 0 };
+        return { state: 'imported', count: n };
+    }
+
+    function emptyStateText(kind, state) {
+        const k = KINDS[kind] || { label: kind };
+        if (state === 'not-parsed') return `The importer did not parse ${k.label} for this extraction.`;
+        return `No ${k.label} records were imported. The parser returned none. This does not mean the device had none.`;
+    }
+
+    // ─── Cellebrite / GrayKey records ───────────────────────────────────
+
+    function _cbLocator(cite, fallbackHints) {
+        const r = cite && cite.record;
+        const hints = (cite && cite.memberHints && cite.memberHints.length) ? cite.memberHints : (fallbackHints || []);
+        if (r && r.rowid != null) {
+            const member = r.member || hints[0] || '';
+            return { locator: `${member ? member + ' › ' : ''}${r.table || 'table'} › row ${r.rowid}`, member, table: r.table || '', rowid: r.rowid, hints };
+        }
+        if (hints.length) return { locator: `${hints.join(' or ')} (row not recorded by the reader)`, member: hints[0], table: '', rowid: null, hints };
+        return { locator: 'Exact location not recorded by the reader', member: '', table: '', rowid: null, hints: [] };
+    }
+
+    function cellebriteRecords(kind, data, ctx) {
+        ctx = ctx || {};
+        const sum = ctx.summary || {};
+        const cite = typeof ctx.citationFor === 'function' ? ctx.citationFor : () => null;
+        const prov = (loc) => Object.assign({
+            vendor: sum.vendor || 'cellebrite', vendorLabel: sum.vendorLabel || 'Cellebrite', chip: sum.chip || 'CB',
+            sourcePath: sum.sourcePath || '', extractedPath: sum.extractedPath || '',
+        }, loc);
+        const out = [];
+        if (!data) return out;
+
+        if (kind === 'contact') {
+            for (const c of (data.contacts || [])) {
+                if (!c) continue;
+                const name = trim(c.displayName) === '(no name)' ? '' : trim(c.displayName);
+                const phones = (c.phones || []).map(p => trim(p && p.number != null ? p.number : p)).filter(Boolean);
+                const emails = (c.emails || []).map(e => trim(e && e.address != null ? e.address : e)).filter(Boolean);
+                const cells = { name, identifiers: phones.concat(emails).join(', '), accounts: [c.accountType, c.accountName].map(trim).filter(Boolean).join(' · ') };
+                out.push({
+                    recordId: 'contact:' + c.id, kind, cells, time: null, src: c,
+                    fields: [['Name', name], ['Phone numbers', phones.join(', ')], ['Email addresses', emails.join(', ')],
+                             ['Account type', trim(c.accountType)], ['Account name', trim(c.accountName)], ['Starred', c.starred ? 'Yes' : '']],
+                    raw: rawOf(c), person: name || phones[0] || emails[0] || '', personKey: personKeyOf(phones[0] || emails[0] || name),
+                    provenance: prov(_cbLocator(cite('contacts', c))),
+                    flag: { section: 'contacts', key: String(c.id) },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'message') {
+            for (const m of (data.messages || [])) {
+                if (!m) continue;
+                const time = utcTime(m.timestamp);
+                const dir = normDir(m.direction);
+                const body = str(m.body || m.subject);
+                const att = (m.attachments || []).length;
+                const person = trim(m.contactName) || trim(m.address);
+                const cells = { when: time ? time.display : '', dir: dirLabel(dir), person, service: trim(m.kind).toUpperCase(),
+                                preview: preview(body, 140) + (att ? ` [${att} attachment${att === 1 ? '' : 's'}]` : '') };
+                out.push({
+                    recordId: 'message:' + m.id, kind, cells, time, src: m, threadKey: m.threadId != null ? 'thread:' + m.threadId : personKeyOf(m.address),
+                    fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)], ['Contact name', trim(m.contactName)],
+                             ['Type', trim(m.kind)], ['Subject', trim(m.subject)], ['Text', body], ['Attachments', att ? String(att) : '']],
+                    raw: rawOf(m), person, personKey: personKeyOf(m.address || m.contactName),
+                    provenance: prov(_cbLocator(cite('sms', m), m.source ? [m.source] : [])),
+                    flag: { section: 'sms', key: String(m.id) },
+                    search: searchText(cells, body),
+                });
+            }
+        } else if (kind === 'call') {
+            for (const c of (data.calls || [])) {
+                if (!c) continue;
+                const time = utcTime(c.timestamp);
+                const dir = normDir(c.direction || c.type);
+                const person = trim(c.contactName) || trim(c.number);
+                const cells = { when: time ? time.display : '', dir: dirLabel(dir), person, duration: fmtDuration(c.duration) };
+                out.push({
+                    recordId: 'call:' + c.id, kind, cells, time, src: c,
+                    fields: [['Direction', dirLabel(dir)], ['Call type', trim(c.type)], ['Number', trim(c.number)], ['Contact name', trim(c.contactName)],
+                             ['Duration (seconds, as stored)', c.duration == null ? '' : String(c.duration)], ['SIM slot', trim(c.simSlot)]],
+                    raw: rawOf(c), person, personKey: personKeyOf(c.number || c.contactName),
+                    provenance: prov(_cbLocator(cite('calls', c), data.source ? [data.source] : [])),
+                    flag: { section: 'calls', key: String(c.id) },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'account') {
+            for (const a of (data.accounts || [])) {
+                if (!a) continue;
+                const cells = { service: trim(a.type), account: trim(a.name) };
+                out.push({
+                    recordId: 'account:' + a.id, kind, cells, time: null, src: a,
+                    fields: [['Service', trim(a.type)], ['Account name', trim(a.name)], ['Previous name', trim(a.previousName)]],
+                    raw: rawOf(a), person: trim(a.name), personKey: personKeyOf(a.name),
+                    provenance: prov(_cbLocator(cite('accounts', a))),
+                    flag: { section: 'accounts', key: String(a.id) },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'wifi') {
+            for (const w of (data.networks || [])) {
+                if (!w) continue;
+                const key = `${w.ssid || ''}::${w.bssid || ''}`;
+                const seen = w.lastConnected != null ? w.lastConnected : w.lastSeen;
+                const t = typeof seen === 'number' ? utcTime(seen) : asStoredTime(seen);
+                const cells = { ssid: trim(w.ssid), bssid: trim(w.bssid), security: trim(w.security), lastSeen: t ? t.display : '' };
+                out.push({
+                    recordId: 'wifi:' + key, kind, cells, time: null, src: w,
+                    fields: [['SSID', trim(w.ssid)], ['BSSID', trim(w.bssid)], ['Security', trim(w.security)],
+                             ['Hidden network', w.hidden === true ? 'Yes' : w.hidden === false ? 'No' : ''],
+                             ['Password stored', w.preSharedKeyPresent === true ? 'A password is stored (not shown)' : ''],
+                             ['Added by', trim(w.creatorName)]],
+                    raw: rawOf(w, ['preSharedKey', 'password']), person: '', personKey: '',
+                    provenance: prov(_cbLocator(cite('wifi', w))),
+                    flag: { section: 'wifi', key },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'location') {
+            const num = (v) => (typeof v === 'number' && isFinite(v) ? v : (v != null && v !== '' && isFinite(+v) ? +v : null));
+            const push = (o, isVisit) => {
+                const lat = num(o.lat), lng = num(o.lng != null ? o.lng : o.lon);
+                if (lat == null || lng == null) return;
+                const t0 = isVisit ? o.start : o.t;
+                const time = utcTime(t0);
+                const key = isVisit
+                    ? `v:${o.start != null ? o.start : ''}:${lat.toFixed(5)},${lng.toFixed(5)}`
+                    : `p:${o.t != null ? o.t : ''}:${lat.toFixed(5)},${lng.toFixed(5)}`;
+                const label = isVisit ? ('Visit' + (trim(o.place) ? ' · ' + trim(o.place) : '')) : 'Point';
+                const acc = num(o.accuracy);
+                const cells = { when: time ? time.display : '', lat: lat.toFixed(6), lon: lng.toFixed(6), accuracy: acc != null ? `${Math.round(acc)} m` : '', label };
+                const until = isVisit ? utcTime(o.end) : null;
+                const src = isVisit ? 'Local.sqlite (visits)' : (trim(o.source) || '');
+                out.push({
+                    recordId: 'location:' + key, kind, cells, time, src: o,
+                    fields: [['Kind', isVisit ? 'Visit' : 'Point'], ['Latitude', lat.toFixed(6)], ['Longitude', lng.toFixed(6)],
+                             ['Accuracy', cells.accuracy], ['Place', isVisit ? trim(o.place) : ''], ['Until', until ? until.display : '']],
+                    raw: rawOf(o), person: '', personKey: '',
+                    provenance: prov(src ? { locator: `${src} (row not recorded by the reader)`, member: src, table: '', rowid: null, hints: [src] } : _cbLocator(null)),
+                    flag: { section: 'locations', key },
+                    search: searchText(cells),
+                });
+            };
+            for (const v of (data.visits || [])) if (v) push(v, true);
+            for (const p of (data.points || [])) if (p) push(p, false);
+        } else if (kind === 'media') {
+            for (const m of (data.items || [])) {
+                if (!m) continue;
+                const created = typeof m.capturedAt === 'number' ? utcTime(m.capturedAt) : asStoredTime(m.capturedAt);
+                const modified = typeof m.mtime === 'number' ? utcTime(m.mtime) : asStoredTime(m.mtime);
+                const cells = { name: trim(m.filename), type: [trim(m.type), trim(m.category)].filter(Boolean).join(' · '),
+                                created: created ? created.display : '', size: fmtBytes(m.size) };
+                const la = m.gps ? +(m.gps.lat != null ? m.gps.lat : m.gps.latitude) : NaN;
+                const lo = m.gps ? +(m.gps.lon != null ? m.gps.lon : (m.gps.lng != null ? m.gps.lng : m.gps.longitude)) : NaN;
+                const zip = baseName(m.sourceZip);
+                const entry = trim(m.entryPath || m.rawEntryName);
+                out.push({
+                    recordId: 'media:' + m.id, kind, cells, time: null, src: m,
+                    fields: [['File name', trim(m.filename)], ['Type', trim(m.type)], ['Category', trim(m.category)], ['MIME type', trim(m.mime)],
+                             ['Size (bytes, as stored)', m.size == null ? '' : String(m.size)], ['Captured', created ? created.display : ''],
+                             ['Modified', modified ? modified.display : ''],
+                             ['GPS in the file', isFinite(la) && isFinite(lo) ? `${la.toFixed(5)}, ${lo.toFixed(5)}` : '']],
+                    raw: rawOf(m), person: '', personKey: '',
+                    provenance: prov(entry ? { locator: `${zip ? zip + ' › ' : ''}${entry}`, member: entry, table: '', rowid: null, hints: [] } : _cbLocator(null)),
+                    flag: { section: 'media', key: String(m.id) },
+                    media: { engine: 'cellebrite', mediaId: m.id, isImage: /^image\//i.test(str(m.mime)) || /^(image|photo)$/i.test(str(m.type)) },
+                    search: searchText(cells, entry),
+                });
+            }
+        } else if (kind === 'app') {
+            const seen = new Set();
+            const list = [].concat(data.apps || [], data.extras || []);
+            for (const a of list) {
+                const pkg = a && trim(a.packageName);
+                if (!pkg || seen.has(pkg)) continue;
+                seen.add(pkg);
+                const inst = typeof a.installedAt === 'number' ? utcTime(a.installedAt) : asStoredTime(a.installedAt);
+                const state = a.__extraOnDisk ? 'On disk only (not in the installed-apps list)' : (a.hasDataOnDisk ? 'Installed · app data on the phone' : 'Installed');
+                const cells = { name: trim(a.displayName) || pkg, pkg, version: trim(a.version) };
+                const src = trim(data.source);
+                out.push({
+                    recordId: 'app:' + pkg, kind, cells, time: null, src: a,
+                    fields: [['Name', trim(a.displayName)], ['Package or bundle id', pkg], ['Version', trim(a.version)],
+                             ['Installed', inst ? inst.display : ''], ['State', state]],
+                    raw: rawOf(a), person: '', personKey: '',
+                    provenance: prov(src ? { locator: `${src} (row not recorded by the reader)`, member: src, table: '', rowid: null, hints: [src] } : _cbLocator(null)),
+                    flag: { section: 'apps', key: pkg },
+                    search: searchText(cells),
+                });
+            }
+        }
+        return out;
+    }
+
+    /** Importer notes for one Cellebrite surface (its `errors`), as given. */
+    function cellebriteNotes(kind, data) {
+        if (!data || !Array.isArray(data.errors)) return [];
+        return data.errors.map(e => trim(typeof e === 'string' ? e : (e && (e.message || e.error)) || JSON.stringify(e))).filter(Boolean)
+            .map(text => ({ kind, text }));
+    }
+
+    // ─── DataPilot records ──────────────────────────────────────────────
+
+    function _dpContactIndex(imp) {
+        const map = new Map();
+        for (const c of ((imp && imp.contacts) || [])) {
+            for (const p of (c.phones || [])) {
+                const k = phoneKey(p && p.number != null ? p.number : p);
+                if (k && !map.has(k)) map.set(k, trim(c.name));
+            }
+        }
+        return map;
+    }
+
+    function datapilotRecords(kind, imp, ctx) {
+        ctx = ctx || {};
+        const sum = ctx.summary || summarizeDatapilot(imp) || {};
+        const cite = typeof ctx.citationFor === 'function' ? ctx.citationFor : () => null;
+        const out = [];
+        if (!imp) return out;
+        const dpx = imp.format === 'dpx';
+        const prov = (section, rec) => {
+            const c = cite(section, rec) || {};
+            const hints = (c.memberHints && c.memberHints.length) ? c.memberHints : [];
+            const no = rec && rec.no != null ? ` · DataPilot record no. ${rec.no}` : '';
+            return {
+                vendor: 'datapilot', vendorLabel: 'DataPilot', chip: 'DP',
+                sourcePath: sum.sourcePath || '', extractedPath: sum.extractedPath || '',
+                locator: (hints.length ? hints.join(' or ') : (dpx ? 'dptData.db' : 'DataPilot export')) + no,
+                member: hints[0] || '', table: '', rowid: null, hints,
+                citeValues: (c.values || []).map((v, i) => [(c.labels || [])[i] || '', v]),
+            };
+        };
+        const byPhone = (kind === 'message' || kind === 'call') ? _dpContactIndex(imp) : null;
+        const matched = (addr) => (byPhone && phoneKey(addr)) ? (byPhone.get(phoneKey(addr)) || '') : '';
+
+        if (kind === 'contact') {
+            for (const c of (imp.contacts || [])) {
+                if (!c) continue;
+                const phones = (c.phones || []).map(p => trim(p && p.number != null ? p.number : p)).filter(Boolean);
+                const emails = (c.emails || []).map(e => trim(e && e.address != null ? e.address : e)).filter(Boolean);
+                const cells = { name: trim(c.name), identifiers: phones.concat(emails).join(', '), accounts: [c.accountType, c.accountName].map(trim).filter(Boolean).join(' · ') };
+                out.push({
+                    recordId: 'contact:' + (trim(c.uuid) || c.no), kind, cells, time: null, src: c,
+                    fields: [['Name', trim(c.name)], ['Phone numbers', phones.join(', ')], ['Email addresses', emails.join(', ')],
+                             ['Account type', trim(c.accountType)], ['Account name', trim(c.accountName)], ['Deleted (as marked by DataPilot)', c.deleted ? 'Yes' : '']],
+                    raw: rawOf(c), person: trim(c.name) || phones[0] || '', personKey: personKeyOf(phones[0] || emails[0] || c.name),
+                    provenance: prov('contacts', c),
+                    flag: { section: 'contacts', key: String(c.no) },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'message') {
+            for (const m of (imp.messages || [])) {
+                if (!m) continue;
+                const time = deviceLocalTime(m.timestamp, m.timestampIso);
+                const dir = normDir(m.direction);
+                const name = matched(m.address);
+                const body = str(m.text || m.subject);
+                const att = (m.attachments || []).length;
+                const person = name || trim(m.address);
+                const cells = { when: time ? time.display : '', dir: dirLabel(dir === 'unknown' ? '' : dir), person,
+                                service: trim(m.app || m.service), preview: preview(body, 140) + (att ? ` [${att} attachment${att === 1 ? '' : 's'}]` : '') };
+                out.push({
+                    recordId: 'message:' + (trim(m.uid) || m.no), kind, cells, time, src: m,
+                    threadKey: m.chatUuid ? 'chat:' + m.chatUuid : personKeyOf(m.address),
+                    fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)],
+                             ['Contact name', name, name ? 'matched by VIPER on the last 10 digits of the number' : ''],
+                             ['Subject', trim(m.subject)], ['Text', body], ['Read', m.isRead === true ? 'Yes' : m.isRead === false ? 'No' : ''],
+                             ['Deleted (as marked by DataPilot)', m.isDeleted ? 'Yes' : ''], ['Attachments', att ? String(att) : '']],
+                    raw: rawOf(m), person, personKey: personKeyOf(m.address),
+                    provenance: prov('messages', m),
+                    flag: { section: 'messages', key: trim(m.uid) },
+                    search: searchText(cells, body + ' ' + str(m.address)),
+                });
+            }
+        } else if (kind === 'call') {
+            for (const c of (imp.calls || [])) {
+                if (!c) continue;
+                const time = deviceLocalTime(c.timestamp, c.timestampIso);
+                const dir = normDir(c.direction);
+                const name = trim(c.name) || matched(c.number);
+                const person = name || trim(c.number);
+                const cells = { when: time ? time.display : '', dir: dirLabel(dir === 'unknown' ? '' : dir), person, duration: fmtDuration(c.duration) };
+                out.push({
+                    recordId: 'call:' + (trim(c.uid) || c.no), kind, cells, time, src: c,
+                    fields: [['Direction', dirLabel(dir)], ['Number', trim(c.number)],
+                             ['Contact name', name, !trim(c.name) && name ? 'matched by VIPER on the last 10 digits of the number' : ''],
+                             ['Duration (seconds, as stored)', c.duration == null ? '' : String(c.duration)], ['Provider', trim(c.provider)],
+                             ['Deleted (as marked by DataPilot)', c.isDeleted ? 'Yes' : '']],
+                    raw: rawOf(c), person, personKey: personKeyOf(c.number || c.name),
+                    provenance: prov('calls', c),
+                    flag: { section: 'calls', key: String(c.no) },
+                    search: searchText(cells, c.number),
+                });
+            }
+        } else if (kind === 'wifi') {
+            for (const w of (imp.wifiNetworks || [])) {
+                if (!w) continue;
+                const f = w.fields || {};
+                const last = f['Last joined (device time)'] || f['Updated at (device time)'] || '';
+                const cells = { ssid: trim(w.ssid), bssid: trim(w.bssid), security: trim(f['Security']), lastSeen: trim(last) };
+                const fields = [['SSID', trim(w.ssid)], ['BSSID', trim(w.bssid)], ['List', trim(w.list)]];
+                for (const k of Object.keys(f)) if (k !== 'List') fields.push([k, trim(f[k])]);
+                out.push({
+                    recordId: 'wifi:' + (trim(w.uid) || w.no), kind, cells, time: null, src: w,
+                    fields, raw: rawOf(w), person: '', personKey: '',
+                    provenance: prov('wifiNetworks', w),
+                    flag: { section: 'wifiNetworks', key: trim(w.uid) || String(w.no) },
+                    search: searchText(cells),
+                });
+            }
+        } else if (kind === 'media') {
+            for (const m of (imp.media || [])) {
+                if (!m) continue;
+                const created = asStoredTime(m.dateTaken || m.lastModified);
+                const cells = { name: trim(m.fileName), type: trim(m.mediaType || m.kind), created: created ? created.display : '', size: fmtBytes(m.sizeBytes) };
+                const rel = trim(m.previewPath || m.fileSystemPath);
+                const isImage = m.mediaType === 'photo' || m.mediaType === 'thumbnail';
+                out.push({
+                    recordId: 'media:' + (trim(m.sha256) || m.no), kind, cells, time: null, src: m,
+                    fields: [['File name', trim(m.fileName)], ['Type', trim(m.mediaType)], ['Path on the phone', trim(m.sourcePath || m.fileSystemPath)],
+                             ['Size (bytes, as stored)', m.sizeBytes == null ? '' : String(m.sizeBytes)], ['Date taken (as stored)', trim(m.dateTaken)],
+                             ['Last modified (as stored)', trim(m.lastModified)], ['SHA-256', trim(m.sha256)], ['MD5', trim(m.md5)],
+                             ['Deleted (as marked by DataPilot)', m.isDeleted ? 'Yes' : '']],
+                    raw: rawOf(m), person: '', personKey: '',
+                    provenance: prov('media', m),
+                    flag: { section: 'media', key: trim(m.sha256) || String(m.no) },
+                    media: { engine: 'datapilot', relPath: isImage ? rel : '', isImage: isImage && !!rel },
+                    search: searchText(cells, m.sha256),
+                });
+            }
+        } else if (kind === 'app') {
+            for (const a of (imp.apps || [])) {
+                if (!a) continue;
+                const cells = { name: trim(a.displayName) || trim(a.appId), pkg: trim(a.appId), version: trim(a.version) };
+                out.push({
+                    recordId: 'app:' + (trim(a.appId) || a.no), kind, cells, time: null, src: a,
+                    fields: [['Name', trim(a.displayName)], ['Package or bundle id', trim(a.appId)], ['Version', trim(a.version)],
+                             ['Private (as marked by DataPilot)', a.isPrivate ? 'Yes' : '']],
+                    raw: rawOf(a, ['iconPath']), person: '', personKey: '',
+                    provenance: prov('apps', a),
+                    flag: { section: 'apps', key: String(a.no) },
+                    search: searchText(cells),
+                });
+            }
+        }
+        return out;
+    }
+
+    // ─── device summary ─────────────────────────────────────────────────
+
+    const FIELD_LABELS = {
+        make: 'Make', model: 'Model', serial: 'Serial', imei: 'IMEI', iccid: 'ICCID', androidVersion: 'Android version',
+        iosVersion: 'iOS version', osVersion: 'OS version', buildFingerprint: 'Build fingerprint', fbeStatus: 'File-based encryption',
+        securityPatch: 'Security patch', chipset: 'Chipset', platform: 'Platform', carrier: 'Carrier', firmware: 'Firmware',
+        clockUtc: 'Device clock (UTC)', clockLocal: 'Device clock (local)', timeZone: 'Time zone', phoneNumber: 'Phone number',
+        deviceName: 'Device name', productType: 'Product type', udid: 'UDID', ecid: 'ECID', mdn: 'MDN',
+        tool: 'Extraction tool', version: 'Tool version', date: 'Extraction date', examiner: 'Examiner',
+        caseNumber: 'Case number (in the extraction)', evidenceNumber: 'Evidence number (in the extraction)', type: 'Extraction type',
+    };
+    const humanize = (k) => FIELD_LABELS[k] || String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+
+    function _flatFields(obj, prefix) {
+        const out = [];
+        if (!obj || typeof obj !== 'object') return out;
+        for (const k of Object.keys(obj)) {
+            if (k.startsWith('_')) continue;
+            const v = obj[k];
+            let s;
+            if (v == null || v === '' || v === 'unknown') s = '';
+            else if (Array.isArray(v)) s = v.map(x => (x && typeof x === 'object') ? JSON.stringify(x) : str(x)).filter(Boolean).join(', ');
+            else if (typeof v === 'object') continue;
+            else s = str(v).trim();
+            out.push({ label: (prefix ? prefix + ' ' : '') + humanize(k), value: s, state: s ? 'value' : (v === 'unknown' ? 'not available' : 'no value') });
+        }
+        return out;
+    }
+
+    /** Device fields; each says 'value', 'no value' or 'not available'. */
+    function deviceFields(summary, src) {
+        if (!summary) return [];
+        if (summary.engine === 'cellebrite') {
+            const d = (src && src.device) || {};
+            return _flatFields(d).concat(_flatFields((src && src.extraction) || {}));
+        }
+        return _flatFields(src || {});
+    }
+
+    // ─── activity + insights ────────────────────────────────────────────
+
+    /** Calendar day of a record, in the basis it was stored in. */
+    function dayOf(rec) {
+        const t = rec && rec.time;
+        if (!t) return '';
+        if (t.basis === 'utc' && t.ms) return fmtUtc(t.ms).slice(0, 10);
+        const s = str(t.raw);
+        let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+        if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+        return '';
+    }
+
+    /** { days:[{day, counts:{kind:n}, total}], untimed, basis } sorted by day. */
+    function activityByDay(recordsByKind) {
+        const map = new Map();
+        let untimed = 0;
+        const bases = new Set();
+        for (const kind of Object.keys(recordsByKind || {})) {
+            for (const r of (recordsByKind[kind] || [])) {
+                const d = dayOf(r);
+                if (!d) { untimed++; continue; }
+                bases.add(r.time.basis);
+                let b = map.get(d);
+                if (!b) { b = { day: d, counts: {}, total: 0 }; map.set(d, b); }
+                b.counts[kind] = (b.counts[kind] || 0) + 1;
+                b.total++;
+            }
+        }
+        const days = Array.from(map.values()).sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+        return { days, untimed, bases: Array.from(bases) };
+    }
+
+    function basisWords(bases) {
+        const b = bases || [];
+        if (!b.length) return 'no usable times';
+        if (b.length > 1) return 'mixed bases (UTC and device local)';
+        return b[0] === 'utc' ? 'UTC days' : b[0] === 'device-local' ? 'device-local days, as stored' : 'days as stored';
+    }
+
+    /**
+     * Neutral annotations for one list. Each: { id, title, text, how, action }
+     * where action is { type:'person', personKey, label } or { type:'all' }.
+     * Templates follow BUILD-SPEC §7.2 (starter catalog); no thresholds.
+     */
+    function insightsFor(kind, records, summary, notes) {
+        const out = [];
+        const K = KINDS[kind];
+        if (!K) return out;
+        const n = (records || []).length;
+        const cov = coverage(summary, kind);
+        if (cov.state === 'not-parsed') {
+            out.push({ id: 'coverage', title: 'Coverage', text: emptyStateText(kind, 'not-parsed') + ' That is not the same as no such data on the device.',
+                       how: 'From the kinds the importer for this extraction reads.', action: null });
+            return out;
+        }
+        if (!n) {
+            out.push({ id: 'coverage', title: 'Coverage', text: `0 ${K.many} were parsed from this extraction. That is not the same as no ${K.many} on the device.`,
+                       how: 'Count of records the importer returned.', action: null });
+        }
+        if (n && TIMED_KINDS.includes(kind)) {
+            const act = activityByDay({ [kind]: records });
+            if (act.days.length) {
+                const first = act.days[0].day, last = act.days[act.days.length - 1].day;
+                const counted = n - act.untimed;
+                out.push({
+                    id: 'span', title: 'Activity span',
+                    text: `${counted} ${counted === 1 ? K.one : K.many} across ${act.days.length} day${act.days.length === 1 ? '' : 's'} (${first} to ${last}).`
+                        + (act.untimed ? ` ${act.untimed} ${act.untimed === 1 ? 'has' : 'have'} no usable time and ${act.untimed === 1 ? 'is' : 'are'} not counted.` : ''),
+                    how: `Count of records and the first and last calendar day, in ${basisWords(act.bases)}.`,
+                    action: { type: 'all', label: `Open all ${n}` },
+                });
+            }
+        }
+        if (n && (kind === 'message' || kind === 'call')) {
+            const counts = new Map();
+            for (const r of records) {
+                if (!r.personKey) continue;
+                const c = counts.get(r.personKey) || { n: 0, label: r.person };
+                c.n++;
+                if (!c.label && r.person) c.label = r.person;
+                counts.set(r.personKey, c);
+            }
+            let best = null, bestKey = '';
+            for (const [k, v] of counts) if (!best || v.n > best.n) { best = v; bestKey = k; }
+            if (best && best.n > 1) {
+                out.push({
+                    id: 'top', title: 'Most frequent contact',
+                    text: `${best.label || 'One identifier'} appears in ${best.n} of ${n} ${K.many}.`,
+                    how: 'Count by identifier (last 10 digits of a number, or the address as stored) among the records in this list.',
+                    action: { type: 'person', personKey: bestKey, label: `Open these ${best.n}` },
+                });
+            }
+        }
+        const kn = (notes || []).filter(x => x.kind === kind);
+        if (kn.length) {
+            out.push({ id: 'notes', title: 'Import note', text: `${kn.length} importer note${kn.length === 1 ? '' : 's'} for ${K.label}: ` + kn.map(x => x.text).slice(0, 3).join(' · '),
+                       how: 'Text recorded by the importer, as given.', action: null });
+        }
+        return out;
+    }
+
+    /** Overview annotations: coverage across all kinds. */
+    function overviewInsights(summary) {
+        const out = [];
+        if (!summary) return out;
+        const notParsed = KIND_ORDER.filter(k => coverage(summary, k).state === 'not-parsed').map(k => KINDS[k].label);
+        const zero = KIND_ORDER.filter(k => coverage(summary, k).state === 'zero').map(k => KINDS[k].label);
+        if (zero.length) out.push({ id: 'zero', title: 'Coverage', text: `0 records were parsed for ${zero.join(', ')}. That is not the same as none on the device.`, how: 'Counts recorded at import.', action: null });
+        if (notParsed.length) out.push({ id: 'np', title: 'Coverage', text: `The importer for this extraction does not read ${notParsed.join(', ')}.`, how: 'Kinds the importer reads for this vendor and format.', action: null });
+        return out;
+    }
+
+    /** Columns that are empty in every row (hidden, with a Show control). */
+    function emptyColumns(kind, records) {
+        const cols = COLUMNS[kind] || [];
+        if (!records || !records.length) return [];
+        return cols.map(c => c[0]).filter(key => !records.some(r => trim(r.cells && r.cells[key])));
+    }
+
+    return {
+        VENDORS, GROUPS, KINDS, KIND_ORDER, TIMED_KINDS, COLUMNS, VERDICT_WORDS,
+        fmtUtc, fmtBytes, fmtDuration, utcTime, deviceLocalTime, asStoredTime, normDir, dirLabel, personKeyOf, phoneKey,
+        summarizeCellebrite, summarizeDatapilot, coverage, emptyStateText,
+        cellebriteRecords, cellebriteNotes, datapilotRecords, deviceFields,
+        dayOf, activityByDay, basisWords, insightsFor, overviewInsights, emptyColumns,
+    };
+}));

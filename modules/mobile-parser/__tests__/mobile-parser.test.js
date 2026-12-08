@@ -1,0 +1,263 @@
+/**
+ * Mobile Parser — adapters, module (fake engines) and wording guards.
+ * Synthetic data only.
+ *
+ *   node modules\mobile-parser\__tests__\mobile-parser.test.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const MP = path.join(ROOT, 'modules', 'mobile-parser');
+
+let passed = 0, failed = 0;
+function ok(label, cond, extra) {
+    if (cond) { passed++; console.log('  ok   ' + label); }
+    else { failed++; console.log('  FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
+}
+
+// localStorage shim for the module's notes layer.
+const store = new Map();
+globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+};
+
+const A = require(path.join(MP, 'mp-adapters.js'));
+const MobileParserModule = require(path.join(MP, 'mp-module.js'));
+
+// Engine flag-key helpers, lifted from the engine source (it needs a browser).
+const cbSrc = fs.readFileSync(path.join(ROOT, 'modules', 'cellebrite', 'cellebrite-module.js'), 'utf8');
+function liftStatic(name) {
+    const m = new RegExp('static ' + name + '\\((\\w+)\\) \\{\\s*return (`[^`]*`);\\s*\\}').exec(cbSrc);
+    if (!m) return null;
+    return new Function(m[1], 'return ' + m[2] + ';');
+}
+const locVisitKey = liftStatic('locVisitKey');
+const locPointKey = liftStatic('locPointKey');
+
+// ─── synthetic engine data ──────────────────────────────────────────────
+const T0 = Date.UTC(2026, 0, 2, 3, 4, 5);
+const cbImp = {
+    id: 'imp_gk1', sourceTool: 'graykey', platform: 'ios', createdAt: '2026-11-01T10:00:00Z',
+    originalSourcePath: 'D:\\Exports\\Test Phone.zip', sourcePath: 'C:\\cases\\X\\extracted',
+    deviceLabel: 'Test iPhone',
+    counts: { contacts: 2, sms: 3, calls: 0, locations: 2, wifi: 1, media: 1, accounts: 1, apps: 2 },
+    flagged: { sms: ['m2'], locations: [], apps: ['com.example.gone'] },
+};
+const cbSurfaces = {
+    contacts: { contacts: [
+        { id: 'c1', displayName: 'Alex Sample', phones: [{ number: '+1 (555) 010-0001' }], emails: [] },
+        { id: 'c2', displayName: '(no name)', phones: [], emails: [{ address: 'x@example.test' }] },
+    ] },
+    sms: { messages: [
+        { id: 'm1', timestamp: T0, direction: 'incoming', address: '5550100001', body: 'hello', kind: 'sms' },
+        { id: 'm2', timestamp: T0 + 60000, direction: 'outgoing', address: '+15550100001', body: 'reply', kind: 'sms' },
+        { id: 'm3', timestamp: T0 + 86400000, direction: 'incoming', address: '5550100002', body: 'other', kind: 'imessage' },
+    ], errors: ['chat.db: one table could not be read'] },
+    calls: { calls: [] },
+    locations: {
+        visits: [{ start: T0, end: T0 + 3600000, lat: 39.1234567, lng: -104.7654321, place: 'Somewhere' }],
+        points: [{ t: T0 + 5000, lat: 39.2, lng: -104.8, accuracy: 12.4, source: 'Cache.sqlite' }],
+    },
+    wifi: { networks: [{ ssid: 'TestNet', bssid: 'aa:bb:cc:dd:ee:ff', security: 'WPA2', lastConnected: T0, preSharedKey: 'secret!' }] },
+    media: { items: [{ id: 'md1', filename: 'IMG_0001.JPG', mime: 'image/jpeg', type: 'image', size: 2048, capturedAt: T0, entryPath: 'private/var/mobile/Media/DCIM/IMG_0001.JPG', sourceZip: 'D:\\Exports\\Test Phone.zip' }] },
+    accounts: { accounts: [{ id: 'a1', type: 'com.example', name: 'user@example.test' }] },
+    apps: { apps: [{ packageName: 'com.example.app', displayName: 'Example', version: '1.0' }], extras: [{ packageName: 'com.example.app' }, { packageName: 'com.example.extra', __extraOnDisk: true }] },
+    device: { device: { make: 'Apple', model: 'iPhone', serial: '', imei: 'unknown' }, extraction: { tool: 'GrayKey' } },
+};
+
+const dpImp = {
+    id: 'dp1', format: 'csv', importedAt: '2026-11-02T10:00:00Z', folderPath: 'E:\\DP\\Export1', label: 'DP Phone',
+    contacts: [{ no: 1, uuid: 'u-1', name: 'Sam Example', phones: [{ number: '555-010-0003' }] }],
+    messages: [
+        { no: 7, uid: 'msg-7', timestamp: '2026-01-02 08:09:10', timestampIso: '2026-01-02T15:09:10Z', direction: 'Received', address: '5550100003', text: 'dp hi' },
+        { no: 8, uid: 'msg-8', timestamp: '01/03/2026 9:00 AM', direction: 'Sent', address: '5550100003', text: 'dp bye' },
+    ],
+    calls: [{ no: 11, uid: '', timestamp: '2026-01-04 10:00:00', direction: 'Outgoing', number: '5550100003', duration: 65 }],
+    media: [{ no: 3, sha256: 'ab'.repeat(32), fileName: 'p.jpg', mediaType: 'photo', previewPath: 'media/p.jpg', sizeBytes: 100 }],
+    apps: [{ no: 4, appId: 'com.dp.app', displayName: 'DP App' }],
+    flagged: { calls: ['11'], calendar: ['x'] },
+    deviceInfo: { make: 'Samsung', model: '' },
+};
+
+// ─── adapters: summaries + coverage ─────────────────────────────────────
+console.log('summaries');
+const sCb = A.summarizeCellebrite(cbImp);
+const sDp = A.summarizeDatapilot(dpImp);
+ok('GrayKey summary: vendor/chip/platform', sCb.vendor === 'graykey' && sCb.chip === 'GK' && sCb.platform === 'ios' && sCb.id === 'cb:imp_gk1');
+ok('GrayKey source is the original zip, not the extracted folder', sCb.sourcePath === cbImp.originalSourcePath && sCb.extractedPath === cbImp.sourcePath);
+ok('GrayKey noteKey is keyed by the source file (survives a new import id)', sCb.noteKey === A.summarizeCellebrite(Object.assign({}, cbImp, { id: 'imp_other' })).noteKey);
+ok('legacy Cellebrite import defaults to Android with a stated basis', (() => { const s = A.summarizeCellebrite({ id: 'x', ufdxPath: 'a.ufdx', counts: {} }); return s.vendor === 'cellebrite' && s.chip === 'CB' && s.platform === 'android' && /Android/.test(s.platformBasis); })());
+ok('DataPilot summary: DP chip, CSV, label', sDp.chip === 'DP' && sDp.format === 'CSV' && sDp.label === 'DP Phone' && sDp.id === 'dp:dp1');
+ok('coverage: 0 is "zero", not "not-parsed"', A.coverage(sCb, 'call').state === 'zero' && A.coverage(sCb, 'call').count === 0);
+ok('coverage: missing count is "not-parsed"', A.coverage(A.summarizeCellebrite({ id: 'y', counts: {} }), 'call').state === 'not-parsed');
+ok('coverage: DataPilot has no locations/accounts (not parsed)', A.coverage(sDp, 'location').state === 'not-parsed' && A.coverage(sDp, 'account').state === 'not-parsed');
+ok('coverage: DataPilot CSV has no Wi-Fi list (not parsed)', A.coverage(sDp, 'wifi').state === 'not-parsed');
+ok('coverage: DPX counts Wi-Fi', A.coverage(A.summarizeDatapilot(Object.assign({}, dpImp, { format: 'dpx', wifiNetworks: [] })), 'wifi').state === 'zero');
+ok('empty text says the device may still have had some', /does not mean the device had none/.test(A.emptyStateText('call', 'zero')));
+ok('not-parsed text names the importer', /did not parse Calls/.test(A.emptyStateText('call', 'not-parsed')));
+
+// ─── adapters: Cellebrite / GrayKey records ─────────────────────────────
+console.log('cellebrite records');
+const cite = (section, it) => (section === 'sms' && it.id === 'm1' ? { record: { member: 'sms.db', table: 'message', rowid: 42 } } : null);
+const recs = {};
+for (const kind of A.KIND_ORDER) recs[kind] = A.cellebriteRecords(kind, cbSurfaces[A.KINDS[kind].cb], { summary: sCb, citationFor: cite });
+ok('every kind returns records (calls: 0)', recs.contact.length === 2 && recs.message.length === 3 && recs.call.length === 0 && recs.location.length === 2
+    && recs.wifi.length === 1 && recs.media.length === 1 && recs.account.length === 1 && recs.app.length === 2, A.KIND_ORDER.map(k => recs[k].length));
+const allCb = [].concat(...A.KIND_ORDER.map(k => recs[k]));
+ok('every record has a provenance chip and a locator', allCb.every(r => r.provenance && r.provenance.chip === 'GK' && r.provenance.locator));
+ok('every record carries the engine row (src) for its Source button', allCb.every(r => r.src && typeof r.src === 'object'));
+ok('record ids are unique per kind', A.KIND_ORDER.every(k => new Set(recs[k].map(r => r.recordId)).size === recs[k].length));
+ok('record ids are stable across loads', JSON.stringify(A.cellebriteRecords('location', cbSurfaces.locations, { summary: sCb }).map(r => r.recordId)) === JSON.stringify(recs.location.map(r => r.recordId)));
+ok('"(no name)" placeholder is not shown as a name', recs.contact[1].cells.name === '');
+ok('locator names member, table and row when the reader recorded it', recs.message[0].provenance.locator === 'sms.db › message › row 42');
+ok('locator says so when the row was not recorded', /not recorded/.test(recs.message[1].provenance.locator));
+ok('UTC time display + basis', recs.message[0].time.display === '2026-01-02 03:04:05 UTC' && recs.message[0].time.basis === 'utc');
+ok('direction normalised', recs.message[0].cells.dir === '← in' && recs.message[1].cells.dir === '→ out');
+ok('person key matches across number formats', recs.message[0].personKey === recs.message[1].personKey && recs.message[0].personKey === 'tel:5550100001');
+ok('Wi-Fi password is never copied into shown fields', !('preSharedKey' in recs.wifi[0].raw) && !JSON.stringify([recs.wifi[0].raw, recs.wifi[0].fields, recs.wifi[0].cells, recs.wifi[0].search]).includes('secret!'));
+ok('apps: duplicates between the list and on-disk extras are merged', recs.app.map(r => r.flag.key).join(',') === 'com.example.app,com.example.extra');
+ok('media record has a preview handle, no picture loaded', recs.media[0].media && recs.media[0].media.isImage === true && !recs.media[0].media.url);
+ok('media locator is zip › entry', recs.media[0].provenance.locator === 'Test Phone.zip › private/var/mobile/Media/DCIM/IMG_0001.JPG');
+
+console.log('cellebrite flag keys match the engine');
+ok('engine key helpers lifted from cellebrite-module.js', typeof locVisitKey === 'function' && typeof locPointKey === 'function');
+const visit = recs.location.find(r => r.cells.label.startsWith('Visit'));
+const point = recs.location.find(r => r.cells.label === 'Point');
+ok('visit flag key === CellebriteModule.locVisitKey', locVisitKey && visit.flag.key === locVisitKey(cbSurfaces.locations.visits[0]), visit && visit.flag.key);
+ok('point flag key === CellebriteModule.locPointKey', locPointKey && point.flag.key === locPointKey(cbSurfaces.locations.points[0]), point && point.flag.key);
+ok('flag sections are the engine sections', recs.message[0].flag.section === 'sms' && recs.location[0].flag.section === 'locations' && recs.app[0].flag.section === 'apps');
+ok('message/contact/media/account keys are String(id)', recs.message[1].flag.key === 'm2' && recs.contact[0].flag.key === 'c1' && recs.media[0].flag.key === 'md1' && recs.account[0].flag.key === 'a1');
+ok('wifi key is ssid::bssid', recs.wifi[0].flag.key === 'TestNet::aa:bb:cc:dd:ee:ff');
+ok('importer notes are passed through as given', A.cellebriteNotes('message', cbSurfaces.sms)[0].text === 'chat.db: one table could not be read');
+
+// ─── adapters: DataPilot records ────────────────────────────────────────
+console.log('datapilot records');
+const dp = {};
+for (const kind of A.KIND_ORDER) dp[kind] = A.datapilotRecords(kind, dpImp, { summary: sDp });
+ok('DataPilot record counts', dp.contact.length === 1 && dp.message.length === 2 && dp.call.length === 1 && dp.media.length === 1 && dp.app.length === 1 && dp.location.length === 0);
+ok('DataPilot time is shown exactly as stored', dp.message[0].time.display === '2026-01-02 08:09:10' && dp.message[0].time.basis === 'device-local');
+ok('derived UTC is offered separately', dp.message[0].time.derivedUtc === '2026-01-02 15:09:10 UTC');
+ok('unparseable device time is still shown, with no derived UTC', dp.message[1].time.display === '01/03/2026 9:00 AM' && !dp.message[1].time.derivedUtc);
+ok('contact name matched by VIPER is labelled as such', dp.message[0].person === 'Sam Example' && dp.message[0].fields.some(f => f[0] === 'Contact name' && /matched by VIPER/.test(f[2])));
+ok('DP flag keys match datapilot-module (messages uid, calls/contacts/apps no, media sha256)',
+    dp.message[0].flag.key === 'msg-7' && dp.call[0].flag.key === '11' && dp.contact[0].flag.key === '1' && dp.app[0].flag.key === '4' && dp.media[0].flag.key === 'ab'.repeat(32));
+ok('DP flag sections', dp.message[0].flag.section === 'messages' && dp.call[0].flag.section === 'calls');
+ok('DP rows carry the DP chip and the engine row', [].concat(dp.contact, dp.message, dp.call, dp.media, dp.app).every(r => r.provenance.chip === 'DP' && r.src));
+ok('DP call without uid falls back to no for the record id', dp.call[0].recordId === 'call:11');
+
+// ─── activity, columns, insights ────────────────────────────────────────
+console.log('activity + insights');
+const act = A.activityByDay({ message: recs.message });
+ok('activity by UTC day', act.days.length === 2 && act.days[0].day === '2026-01-02' && act.days[0].total === 2 && act.bases.join() === 'utc');
+const actDp = A.activityByDay({ message: dp.message });
+ok('DP day comes from the stored text; unparseable counted as untimed', actDp.days.length === 1 && actDp.untimed === 1 && A.basisWords(actDp.bases) === 'device-local days, as stored');
+ok('mixed bases are named', A.basisWords(['utc', 'device-local']).includes('mixed'));
+ok('emptyColumns finds the all-empty column', A.emptyColumns('message', recs.message).length === 0 && A.emptyColumns('call', dp.call).length === 0 && A.emptyColumns('contact', recs.contact).includes('accounts'));
+const ins = A.insightsFor('message', recs.message, sCb, A.cellebriteNotes('message', cbSurfaces.sms));
+ok('insights: span, most frequent contact, import note', ['span', 'top', 'notes'].every(id => ins.some(i => i.id === id)), ins.map(i => i.id));
+ok('most frequent contact links to a person filter', (() => { const t = ins.find(i => i.id === 'top'); return t && t.action.type === 'person' && t.action.personKey === 'tel:5550100001' && /2 of 3/.test(t.text); })());
+ok('every insight says how it was computed', ins.every(i => i.how));
+ok('zero list insight says not the same as none on the device', /not the same as no calls on the device/.test(A.insightsFor('call', [], sCb, [])[0].text));
+ok('not-parsed list insight', A.insightsFor('location', [], sDp, [])[0].text.startsWith('The importer did not parse Locations'));
+const allIns = [].concat(ins, A.insightsFor('call', [], sCb, []), A.insightsFor('location', [], sDp, []), A.overviewInsights(sCb), A.overviewInsights(sDp));
+const verdictRe = /\b(suspicious|unusual|abnormal|anomal\w*|alert\w*|red flag)\b/i;
+ok('no verdict words in any insight', allIns.every(i => !verdictRe.test(i.title + ' ' + i.text + ' ' + i.how)));
+ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
+    const f = A.deviceFields(sCb, cbSurfaces.device);
+    const s = f.find(x => x.label === 'Serial'), i = f.find(x => x.label === 'IMEI'), t = f.find(x => x.label === 'Extraction tool');
+    return s.state === 'no value' && i.state === 'not available' && t.value === 'GrayKey';
+})());
+
+// ─── wording guards over the source ─────────────────────────────────────
+console.log('wording guards');
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js']) {
+    const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
+        .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
+    const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
+    ok(`${f}: no verdict words in strings`, bad.length === 0, bad.slice(0, 2));
+    ok(`${f}: no child-abuse label other than CSAM`, !lines.some(l => /child porn|child sexual abuse material/i.test(l) || /\bCP\b/.test(l)));
+}
+const uiSrc = fs.readFileSync(path.join(MP, 'mp-ui.js'), 'utf8');
+ok('dock footer states the software does not flag', uiSrc.includes('Annotations only. Nothing is flagged by the software. You decide what to flag.'));
+ok('empty selection text', uiSrc.includes('Select a row to see the record and its source'));
+ok('case shell: Settings switch key is shared', uiSrc.includes("'viperMobileParserLegacyTabs'")
+    && fs.readFileSync(path.join(ROOT, 'settings.html'), 'utf8').includes("'viperMobileParserLegacyTabs'")
+    && fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8').includes("'viperMobileParserLegacyTabs'"));
+const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
+const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
+const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-chip-$/.test(c));
+ok('every mp-* class used in markup has a style', missing.length === 0, missing);
+
+// ─── module with fake engines ───────────────────────────────────────────
+(async () => {
+    console.log('module (fake engines)');
+    const toggled = [];
+    globalThis.cellebriteModule = {
+        caseId: 'case1', data: { imports: [cbImp] }, ui: { _srcBtn: (s, r) => `<button data-src="${s}:${r.id}">Source</button>` },
+        loadSurface: async (id, s) => (/^imp_gk/.test(id) ? cbSurfaces[s] : null),
+        _citationFor: (imp, s, it) => cite(s, it),
+        toggleFlag(section, key) {
+            const imp = this.data.imports.find(i => i.id === this.activeImportId);
+            const arr = imp.flagged[section] || (imp.flagged[section] = []);
+            const i = arr.indexOf(key);
+            if (i >= 0) arr.splice(i, 1); else arr.push(key);
+            toggled.push([this.activeImportId, section, key]);
+            return i < 0;
+        },
+        render() {},
+    };
+    globalThis.datapilotModule = { caseId: 'case1', data: { imports: [dpImp] }, ui: {}, render() {}, _citationFor: () => ({ memberHints: ['Messages.csv'], values: ['dp hi'], labels: ['Text'] }) };
+    const mod = new MobileParserModule('case1', 'C-1', 'Test');
+    const exts = mod.extractions();
+    ok('one list of extractions across both engines, by import time', exts.length === 2 && exts[0].id === 'cb:imp_gk1' && exts[1].id === 'dp:dp1');
+    const ext = exts[0];
+    const r = await mod.loadRecords(ext, 'message');
+    ok('loadRecords reads the engine surface', r.state === 'imported' && r.records.length === 3 && r.notes.length === 1);
+    ok('loadRecords is cached', (await mod.loadRecords(ext, 'message')) === r);
+    ok('zero-count list says zero', (await mod.loadRecords(ext, 'call')).state === 'zero');
+    ok('not-parsed list says not parsed', (await mod.loadRecords(exts[1], 'location')).state === 'not-parsed');
+    const dpMsgs = await mod.loadRecords(exts[1], 'message');
+    ok('DP locator from the engine citation', dpMsgs.records[0].provenance.locator === 'Messages.csv · DataPilot record no. 7' && dpMsgs.records[0].provenance.citeValues[0][1] === 'dp hi');
+    ok('isFlagged reads the engine flags', mod.isFlagged(ext, r.records[1]) === true && mod.isFlagged(ext, r.records[0]) === false);
+    let localEvents = 0;
+    mod.onChange((why) => { if (why === 'local') localEvents++; });
+    const on = mod.toggleFlag(ext, r.records[0]);
+    ok('toggleFlag goes through the engine on the right import', on === true && toggled[0].join('|') === 'imp_gk1|sms|m1' && mod.isFlagged(ext, r.records[0]));
+    ok('toggleFlag tells the UI', localEvents === 1);
+    mod.toggleFlag(ext, r.records[0]);
+    ok('flag count', mod.flagCount(ext) === 2 && mod.totalFlags() === 4);
+    const fl = await mod.flaggedFor(ext);
+    ok('flagged: found records', fl.found.length === 1 && fl.found[0].recordId === 'message:m2');
+    ok('flagged: missing record kept as an orphan', fl.orphans.length === 1 && fl.orphans[0].key === 'com.example.gone');
+    const fd = await mod.flaggedFor(exts[1]);
+    ok('flagged: sections this tab does not list are counted, not dropped', fd.otherSections.length === 1 && fd.otherSections[0].section === 'calendar' && fd.found.length === 1);
+    ok('engine Source button for a record', mod.sourceButtonHtml(ext, r.records[0]).includes('data-src="sms:m1"'));
+
+    // notes: separate layer, survives re-import, orphans kept
+    const before = JSON.stringify(cbImp);
+    mod.setNote(ext, r.records[2], '  check this thread  ');
+    ok('note saved, trimmed, outside the evidence', mod.getNote(ext, r.records[2]).text === 'check this thread' && JSON.stringify(cbImp) === before);
+    ok('note stored under the case key', store.has('mobileParserNotes_case1'));
+    ok('note keeps a summary and provenance', (() => { const n = mod.getNote(ext, r.records[2]); return n.kind === 'message' && n.provenance.chip === 'GK' && n.summary.includes('2026-01-03'); })());
+    // re-import: same source file, new import id
+    globalThis.cellebriteModule.data.imports = [Object.assign({}, cbImp, { id: 'imp_gk2' })];
+    mod._dropStale();
+    const ext2 = mod.extractions().find(e => e.engine === 'cellebrite');
+    const r2 = await mod.loadRecords(ext2, 'message');
+    ok('after re-import the note is still on the same record', ext2.id === 'cb:imp_gk2' && mod.getNote(ext2, r2.records[2]) && mod.getNote(ext2, r2.records[2]).text === 'check this thread');
+    // extraction removed: the note is kept as an orphan
+    globalThis.cellebriteModule.data.imports = [];
+    const orphans = mod.allNotes().filter(n => !n.ext);
+    ok('removed extraction: note kept and listed as not loaded', orphans.length === 1 && orphans[0].recordId === 'message:m3' && mod.noteCount() === 1);
+    globalThis.cellebriteModule.data.imports = [cbImp];
+    mod.setNote(mod.extraction('cb:imp_gk1'), r.records[2], '');
+    ok('empty note deletes it', mod.noteCount() === 0);
+    globalThis.cellebriteModule.caseId = 'other';
+    ok('an engine for another case is ignored', mod.extractions().length === 1 && mod.extractions()[0].engine === 'datapilot');
+
+    console.log(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

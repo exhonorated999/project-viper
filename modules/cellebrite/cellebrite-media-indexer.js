@@ -142,7 +142,7 @@ async function buildMediaIndex(perZipHits, opts = {}) {
         let reader = null;
         try {
             if (parseExif && exifr) {
-                reader = await openZip(zipPath, { security });
+                reader = await openZip(zipPath, { security, absoluteNames: true });
             }
         } catch (e) {
             errors.push({ stage: 'open-zip', zipPath, error: e.message || String(e) });

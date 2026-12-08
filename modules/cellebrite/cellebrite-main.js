@@ -37,6 +37,8 @@ const { dialog } = require('electron');
 const Extractor = require('./cellebrite-extractor');
 const Parser    = require('./cellebrite-parser');
 const MediaIndexer = require('./cellebrite-media-indexer');
+const GrayKey   = require('./graykey-source');
+const GkPipe    = require('./graykey-pipeline');
 
 // ─── Cancel-flag map: importId → boolean ────────────────────────────────
 const _cancelFlags = new Map();
@@ -174,7 +176,7 @@ async function _withDumpReader(zipPath, fn) {
     if (ent && ent.key !== key) { _retireDumpReader(zipPath, ent); ent = null; }
     if (!ent) {
         const { openZip } = require('../_shared/zip-reader');
-        ent = { key, users: 0, timer: null, retired: false, promise: openZip(zipPath, {}) };
+        ent = { key, users: 0, timer: null, retired: false, promise: openZip(zipPath, { absoluteNames: true }) };
         ent.promise.catch(() => {});   // handled by the awaiting caller
         _dumpReaders.set(zipPath, ent);
     }
@@ -199,6 +201,21 @@ async function _withDumpReader(zipPath, fn) {
 
 function _closeDumpReaders() {
     for (const [p, ent] of Array.from(_dumpReaders.entries())) _retireDumpReader(p, ent);
+}
+
+/** Close (and wait for) shared readers on dumps inside any of `dirs`, so the
+ *  folders can be deleted (Windows refuses to delete an open file). */
+async function _closeDumpReadersUnder(dirs) {
+    const roots = (dirs || []).filter(Boolean).map(d => path.resolve(d).toLowerCase() + path.sep);
+    const waits = [];
+    for (const [p, ent] of Array.from(_dumpReaders.entries())) {
+        const rp = path.resolve(p).toLowerCase();
+        if (!roots.some(r => rp.startsWith(r))) continue;
+        _retireDumpReader(p, ent);
+        waits.push(ent.promise.then((r) => { try { r.close(); } catch (_) {} }, () => {}));
+    }
+    await Promise.all(waits);
+    if (waits.length) await new Promise(r => setTimeout(r, 50));
 }
 
 /** Look a media item up by id in the import's own index — never by a path
@@ -255,6 +272,37 @@ function _ufdRecordFor(zipPath) {
         }
     } catch (_) {}
     return null;
+}
+
+/**
+ * GrayKey equivalent of _ufdRecordFor: the hash GrayKey shipped with the
+ * export (sidecar / hash report) or, failing that, the SHA-256 VIPER took
+ * while unpacking. Read from this import's own manifest. null otherwise.
+ */
+function _grayKeyRecordFor(caseNumber, importId, zipPath) {
+    try {
+        const mp = path.join(_importDir(caseNumber, importId), 'manifest.json');
+        if (!fs.existsSync(mp)) return null;
+        const r = _secureReadJson(mp);
+        const gk = r.ok && r.data && r.data.graykey;
+        if (!gk || !gk.hash) return null;
+        if (gk.innerPath && zipPath && path.resolve(gk.innerPath).toLowerCase() !== path.resolve(zipPath).toLowerCase()) return null;
+        const h = gk.hash;
+        const exp = h.expected || {};
+        const fromGrayKey = !!exp.sha256;
+        return {
+            ufdName: exp.file || null,
+            ufdPath: null,
+            sha256: String(fromGrayKey ? exp.sha256 : (h.sha256 || '')).toLowerCase() || null,
+            md5: exp.md5 ? String(exp.md5).toLowerCase() : (h.md5 || null),
+            tool: 'GrayKey',
+            extractedAt: null,
+            machine: null,
+            graykey: true,
+            basis: fromGrayKey ? 'graykey' : 'import',
+            importMatch: h.compared ? !!h.match : null,
+        };
+    } catch (_) { return null; }
 }
 
 /** Re-read one media entry from the dump and check it. Never throws. */
@@ -315,7 +363,7 @@ async function _checkMediaItem(item) {
     const { openZip } = require('../_shared/zip-reader');
     let reader = null;
     try {
-        reader = await openZip(item.sourceZip, {});
+        reader = await openZip(item.sourceZip, { absoluteNames: true });
         const meta = reader._zip && typeof reader._zip.entry === 'function'
             ? reader._zip.entry(item.rawEntryName) : null;
         if (!meta) { out.entryMissing = true; return out; }
@@ -662,26 +710,66 @@ async function copyBundleDir(srcUfdxPath, destDir, isCancelledFn, onFileProgress
 
 function registerIpc(ipcMain) {
 
-    // ── pick-bundle: file dialog for .ufdx ───────────────────────────────
+    // ── pick-bundle: file dialog for .ufdx (Cellebrite) or .zip (GrayKey) ─
     ipcMain.handle('cellebrite-pick-bundle', async () => {
         try {
             const result = await dialog.showOpenDialog({
-                title: 'Select Cellebrite Extraction (.ufdx)',
+                title: 'Select Phone Extraction (Cellebrite .ufdx or GrayKey .zip)',
                 properties: ['openFile'],
                 filters: [
+                    { name: 'Phone Extractions (Cellebrite / GrayKey)', extensions: ['ufdx', 'zip'] },
                     { name: 'Cellebrite Evidence Collection', extensions: ['ufdx'] },
+                    { name: 'GrayKey Export', extensions: ['zip'] },
                     { name: 'All Files', extensions: ['*'] }
                 ]
             });
             if (result.canceled || !result.filePaths?.length) {
                 return { success: false, cancelled: true };
             }
-            const ufdxPath = result.filePaths[0];
+            const picked = result.filePaths[0];
+            if (/\.zip$/i.test(picked)) {
+                const det = await GrayKey.detectGrayKey(picked);
+                if (!det.success) return { success: false, error: det.error || 'Could not read the zip file.' };
+                if (!det.isGrayKey) {
+                    return { success: false, notRecognised: true, error: 'This zip is not a recognised GrayKey phone extraction. Pick a Cellebrite .ufdx or a GrayKey export (.zip).' };
+                }
+                let freeBytes = null;
+                try { freeBytes = freeSpaceFor(path.resolve('cases')); } catch (_) {}
+                return {
+                    success: true,
+                    sourceTool: 'graykey',
+                    sourcePath: picked,
+                    parentDir: path.dirname(picked),
+                    bundleSize: det.outerSize || 0,
+                    detection: det,
+                    stagingBytes: {
+                        imported: GrayKey.stagingBytesNeeded(det, 'imported'),
+                        referenced: GrayKey.stagingBytesNeeded(det, 'referenced'),
+                    },
+                    freeBytes,
+                };
+            }
+            const ufdxPath = picked;
             const parentDir = path.dirname(ufdxPath);
             const bundleSize = sumBundleSize(ufdxPath);
-            return { success: true, ufdxPath, parentDir, bundleSize };
+            return { success: true, sourceTool: 'cellebrite', ufdxPath, parentDir, bundleSize };
         } catch (e) {
             console.error('[Cellebrite] pick-bundle error:', e);
+            return { success: false, error: e.message };
+        }
+    });
+
+    // ── pick-staging-dir: another drive to unpack a GrayKey export onto ──
+    ipcMain.handle('cellebrite-pick-staging-dir', async () => {
+        try {
+            const result = await dialog.showOpenDialog({
+                title: 'Choose a folder with enough free space to unpack the extraction',
+                properties: ['openDirectory', 'createDirectory'],
+            });
+            if (result.canceled || !result.filePaths?.length) return { success: false, cancelled: true };
+            const dir = result.filePaths[0];
+            return { success: true, dir, freeBytes: freeSpaceFor(dir) };
+        } catch (e) {
             return { success: false, error: e.message };
         }
     });
@@ -808,9 +896,20 @@ function registerIpc(ipcMain) {
             sourceMode = 'imported', // 'imported' | 'referenced'
             evidenceTag = null,
             deviceLabel = null,
+            sourceTool = 'cellebrite', // 'cellebrite' | 'graykey'
+            sourcePath = null,         // GrayKey: the picked .zip
+            stagingDir = null,         // GrayKey: optional other drive to unpack onto
         } = opts;
+        const isGrayKey = sourceTool === 'graykey';
 
-        if (!ufdxPath || !fs.existsSync(ufdxPath)) {
+        if (isGrayKey) {
+            if (!sourcePath || !fs.existsSync(sourcePath)) {
+                return { success: false, error: 'GrayKey extraction file does not exist' };
+            }
+            if (stagingDir && !fs.existsSync(stagingDir)) {
+                return { success: false, error: 'The chosen unpack folder does not exist' };
+            }
+        } else if (!ufdxPath || !fs.existsSync(ufdxPath)) {
             return { success: false, error: 'ufdx path does not exist' };
         }
         if (!caseNumber) {
@@ -821,7 +920,9 @@ function registerIpc(ipcMain) {
         const caseRoot = path.join('cases', String(caseNumber), 'Cellebrite', importId);
         const extractedDir = path.join(caseRoot, 'extracted');
         const parsedDir    = path.join(caseRoot, 'parsed');
-        const sourceDir    = path.join(caseRoot, 'source');
+        const sourceDir    = (isGrayKey && stagingDir)
+            ? path.join(stagingDir, 'Cellebrite', importId, 'source')
+            : path.join(caseRoot, 'source');
         const manifestPath = path.join(caseRoot, 'manifest.json');
         const logPath      = path.join(caseRoot, 'log.txt');
 
@@ -830,15 +931,96 @@ function registerIpc(ipcMain) {
         fs.mkdirSync(parsedDir,    { recursive: true });
 
         const log = (msg) => writeLogLine(logPath, msg);
-        log(`Cellebrite import started — importId=${importId} ufdxPath=${ufdxPath} sourceMode=${sourceMode}`);
+        log(isGrayKey
+            ? `GrayKey import started — importId=${importId} source=${path.basename(sourcePath)} sourceMode=${sourceMode}${stagingDir ? ' (unpacking to another drive)' : ''}`
+            : `Cellebrite import started — importId=${importId} ufdxPath=${ufdxPath} sourceMode=${sourceMode}`);
 
         const counts = { apps: 0, contacts: 0, calls: 0, sms: 0, accounts: 0, wifi: 0 };
         const errors = [];
+        let graykey = null;   // manifest block for GrayKey imports
 
         try {
+            let bundleSize = 0;
+            let importedUfdxPath = ufdxPath || null;
+            let scan;
+            if (isGrayKey) {
+                // ── GrayKey: detect → space check → unpack/copy/hash → scan ──
+                sendProgress(event, importId, { stage: 'precheck', current: 0, total: 1, label: 'Reading the GrayKey export...' });
+                const det = await GrayKey.detectGrayKey(sourcePath);
+                if (!det.success || !det.isGrayKey) {
+                    const msg = det.error || 'This zip is not a recognised GrayKey phone extraction.';
+                    log(`PRECHECK FAILED: ${msg}`);
+                    return { success: false, error: msg, importId };
+                }
+                bundleSize = det.outerSize || 0;
+                const need = GrayKey.stagingBytesNeeded(det, sourceMode) + (500 * 1024 * 1024);
+                const free = freeSpaceFor(det.kind === 'wrapper' || sourceMode === 'imported' ? sourceDir : extractedDir);
+                if (need > free) {
+                    const msg = `Not enough disk space: need ${need} bytes, have ${free} on target volume`;
+                    log(`PRECHECK FAILED: ${msg}`);
+                    return { success: false, error: msg, importId, diskBlocked: true, required: need, free, bundleSize };
+                }
+                log(`GrayKey ${det.platform || 'unknown platform'} ${det.kind} export; file-system zip ${det.innerName || path.basename(sourcePath)} (${det.innerSize || det.outerSize || 0} bytes); withheld (not opened): ${(det.withheld || []).length}`);
+
+                const stageLabel = det.kind === 'wrapper' ? 'unpacking' : (sourceMode === 'imported' ? 'copying' : 'hashing');
+                const stageText = stageLabel === 'unpacking' ? 'Unpacking the file-system zip...'
+                    : stageLabel === 'copying' ? 'Copying the extraction into the case folder...'
+                    : 'Fingerprinting the extraction (SHA-256)...';
+                sendProgress(event, importId, { stage: stageLabel, current: 0, total: det.innerSize || det.outerSize || 1, label: stageText });
+                const st = await GrayKey.stageGrayKey({
+                    src: sourcePath,
+                    detection: det,
+                    destDir: sourceDir,
+                    sourceMode,
+                    onProgress: ({ current, total }) => sendProgress(event, importId, { stage: stageLabel, current, total, label: stageText }),
+                    isCancelled: () => isCancelled(importId),
+                });
+                graykey = {
+                    sourcePath: path.resolve(sourcePath),
+                    kind: det.kind,
+                    platform: det.platform || null,
+                    deviceId: det.deviceId || null,
+                    extractionType: det.extractionType || null,
+                    innerName: det.innerName || path.basename(sourcePath),
+                    withheld: det.withheld || [],
+                    otherFiles: det.otherFiles || [],
+                    stagedByViper: !!(st && st.staged),
+                    stagedDir: st && st.staged ? path.resolve(sourceDir) : null,
+                    innerPath: st && st.innerPath ? path.resolve(st.innerPath) : null,
+                    hash: st && st.hash ? st.hash : null,
+                };
+                if (st && st.cancelled) {
+                    log(`Cancelled during ${stageLabel}`);
+                    if (graykey.stagedByViper || det.kind === 'wrapper' || sourceMode === 'imported') {
+                        try { rmrfSafe(sourceDir); } catch (_) {}
+                    }
+                    writeManifest({ status: 'cancelled', lastCompletedStage: stageLabel, importId, sourceTool, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, graykey: { ...graykey, stagedByViper: false, innerPath: null } });
+                    return { success: false, cancelled: true, importId, stage: stageLabel };
+                }
+                if (!st || !st.success) {
+                    const msg = (st && st.error) || 'Could not unpack the GrayKey export';
+                    errors.push({ stage: stageLabel, error: msg });
+                    log(`${stageLabel} failed: ${msg}`);
+                    writeManifest({ status: 'failed', lastCompletedStage: stageLabel, importId, sourceTool, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, graykey });
+                    return { success: false, error: msg, importId };
+                }
+                const h = st.hash || {};
+                log(`Staged ${st.bytes || 0} bytes; sha256=${h.sha256 || '?'}; ${h.compared ? (h.match ? 'MATCHES' : 'DOES NOT MATCH') + ' the GrayKey ' + (h.source || 'hash') : 'no GrayKey hash to compare'}`);
+
+                sendProgress(event, importId, { stage: 'scanning', current: 0, total: 1, label: 'Scanning the file system...' });
+                scan = await GkPipe.scanGrayKeyZip(st.innerPath, det);
+                if (!scan.success) {
+                    errors.push({ stage: 'scanning', error: scan.error });
+                    log(`Scan failed: ${scan.error}`);
+                    writeManifest({ status: 'failed', lastCompletedStage: 'scanning', importId, sourceTool, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, graykey });
+                    return { success: false, error: scan.error, importId };
+                }
+                graykey.platform = scan.platform || graykey.platform;
+                log(`Scan OK: ${scan.zips[0].entryCount} entries, platform=${scan.platform || 'unknown'}, ${Object.keys(scan.targetIndex).length} target kind(s)`);
+            } else {
             // ── precheck: bundle size + free disk ─────────────────────────
             sendProgress(event, importId, { stage: 'precheck', current: 0, total: 1, label: 'Checking disk space...' });
-            const bundleSize = sumBundleSize(ufdxPath);
+            bundleSize = sumBundleSize(ufdxPath);
             const targetVolume = sourceMode === 'imported' ? caseRoot : extractedDir;
             const free = freeSpaceFor(targetVolume);
 
@@ -852,7 +1034,6 @@ function registerIpc(ipcMain) {
             }
 
             // ── copy bundle if imported mode ──────────────────────────────
-            let importedUfdxPath = ufdxPath;
             if (sourceMode === 'imported') {
                 sendProgress(event, importId, { stage: 'copying', current: 0, total: bundleSize, label: 'Copying bundle into case folder...' });
                 const copyRes = await copyBundleDir(
@@ -882,7 +1063,7 @@ function registerIpc(ipcMain) {
 
             // ── scan bundle (cheap; gives us zip list + target index) ─────
             sendProgress(event, importId, { stage: 'scanning', current: 0, total: 1, label: 'Scanning bundle...' });
-            const scan = await runScan(importedUfdxPath);
+            scan = await runScan(importedUfdxPath);
             if (!scan.success) {
                 errors.push({ stage: 'scanning', error: scan.error });
                 log(`Scan failed: ${scan.error}`);
@@ -890,13 +1071,17 @@ function registerIpc(ipcMain) {
                 return { success: false, error: scan.error, importId };
             }
             log(`Scan OK: ${scan.zips.length} inner zip(s), ${scan.ufds.length} .ufd file(s), ${Object.keys(scan.targetIndex).length} target kind(s)`);
+            } // end Cellebrite source branch
+            const platform = isGrayKey ? (scan.platform || null) : 'android';
+            const isIos = platform === 'ios';
+            const cancelManifest = (stage, extra) => writeManifest(Object.assign({ status: 'cancelled', lastCompletedStage: stage, importId, ufdxPath: importedUfdxPath, sourceTool, platform, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, graykey }, extra || {}));
 
             // ── extract target files from each inner zip ──────────────────
             const extractedFiles = [];
             for (let zi = 0; zi < scan.zips.length; zi++) {
                 if (isCancelled(importId)) {
                     log('Cancelled during extract stage');
-                    writeManifest({ status: 'cancelled', lastCompletedStage: 'extracting', importId, ufdxPath: importedUfdxPath, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, scan, extractedFiles });
+                    cancelManifest('extracting', { scan, extractedFiles });
                     return { success: false, cancelled: true, importId, stage: 'extracting' };
                 }
                 const z = scan.zips[zi];
@@ -913,7 +1098,7 @@ function registerIpc(ipcMain) {
                 });
                 if (er.cancelled) {
                     log('Cancelled during extract (in-zip)');
-                    writeManifest({ status: 'cancelled', lastCompletedStage: 'extracting', importId, ufdxPath: importedUfdxPath, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, scan, extractedFiles });
+                    cancelManifest('extracting', { scan, extractedFiles });
                     return { success: false, cancelled: true, importId, stage: 'extracting' };
                 }
                 for (const f of er.extracted) extractedFiles.push(f);
@@ -934,17 +1119,76 @@ function registerIpc(ipcMain) {
 
             // ── parse: device ─────────────────────────────────────────────
             sendProgress(event, importId, { stage: 'parsing-device', current: 0, total: 1, label: 'Parsing device overview...' });
-            const deviceData = buildDeviceOverview(scan, extractedFiles);
+            // iOS: every surface comes from one pass over the extracted files.
+            const ios = isIos ? GkPipe.parseIosSurfaces(extractedFiles, { detection: graykey }) : null;
+            let deviceData;
+            if (isIos) {
+                deviceData = ios.device;
+            } else {
+                deviceData = buildDeviceOverview(scan, extractedFiles);
+                if (isGrayKey) {
+                    deviceData.extraction = Object.assign({}, deviceData.extraction, GkPipe.grayKeyExtraction(graykey));
+                    if (!deviceData.device.serial && graykey.deviceId) deviceData.device.serial = graykey.deviceId;
+                }
+                deviceData.device.platform = 'android';
+            }
+            if (isGrayKey) {
+                deviceData.source = {
+                    tool: 'GrayKey',
+                    sourcePath: graykey.sourcePath,
+                    innerName: graykey.innerName,
+                    zipPaths: (scan.zips || []).map(z => ({ name: z.name, path: z.path, size: z.size })),
+                    bundleSize,
+                };
+            }
             await writeParsed(parsedDir, 'device', deviceData);
             log(`Parsed device: ${deviceData.device?.model || '(unknown)'}`);
 
             // ── parse: apps ───────────────────────────────────────────────
             sendProgress(event, importId, { stage: 'parsing-apps', current: 0, total: 1, label: 'Parsing installed apps...' });
-            const appsData = parseAppsForBundle(scan);
-            await writeParsed(parsedDir, 'apps', { apps: appsData.apps, extras: appsData.extras, errors: appsData.errors });
+            let appsData;
+            if (isIos) {
+                appsData = ios.apps;
+            } else {
+                appsData = parseAppsForBundle(scan);
+                // No Cellebrite InstalledAppsList.txt (always the case for
+                // GrayKey): the phone's own package list is the next best.
+                if (!(appsData.apps || []).length) {
+                    const px = extractedFiles.find(f => f.kind === 'packagesXml');
+                    const pkgs = [];
+                    for (const z of (scan.zips || [])) for (const p of (z.dataDataPackages || [])) pkgs.push(p);
+                    const r = px ? GkPipe.appsFromPackagesXml(px.destPath, [...new Set(pkgs)], Parser) : null;
+                    if (r && (r.apps || []).length) appsData = { apps: r.apps, extras: r.extras, errors: r.errors, source: 'packages.xml' };
+                    else if (r) appsData.errors = (appsData.errors || []).concat(r.errors || []);
+                }
+            }
+            const appsOut = { apps: appsData.apps, extras: appsData.extras, errors: appsData.errors };
+            if (appsData.source) appsOut.source = appsData.source;
+            await writeParsed(parsedDir, 'apps', appsOut);
             counts.apps = (appsData.apps?.length || 0) + (appsData.extras?.length || 0);
             log(`Parsed apps: ${appsData.apps?.length || 0} listed + ${appsData.extras?.length || 0} extra-on-disk`);
 
+            if (isIos) {
+                // ── iOS: contacts / calls / messages / accounts / wifi ─────
+                sendProgress(event, importId, { stage: 'parsing-contacts', current: 0, total: 1, label: 'Parsing contacts...' });
+                await writeParsed(parsedDir, 'contacts', ios.contacts);
+                counts.contacts = ios.contacts.contacts.length;
+                sendProgress(event, importId, { stage: 'parsing-calls', current: 0, total: 1, label: 'Parsing call log...' });
+                await writeParsed(parsedDir, 'calls', ios.calls);
+                counts.calls = ios.calls.calls.length;
+                sendProgress(event, importId, { stage: 'parsing-sms', current: 0, total: 1, label: 'Parsing iMessage / SMS...' });
+                await writeParsed(parsedDir, 'sms', ios.sms);
+                counts.sms = ios.sms.messages.length;
+                sendProgress(event, importId, { stage: 'parsing-accounts', current: 0, total: 1, label: 'Parsing accounts...' });
+                await writeParsed(parsedDir, 'accounts', ios.accounts);
+                counts.accounts = ios.accounts.accounts.length;
+                sendProgress(event, importId, { stage: 'parsing-wifi', current: 0, total: 1, label: 'Parsing Wi-Fi networks...' });
+                await writeParsed(parsedDir, 'wifi', ios.wifi);
+                counts.wifi = ios.wifi.networks.length;
+                await writeParsed(parsedDir, 'locations', ios.locations);
+                counts.locations = ios.locations.points.length + ios.locations.visits.length;
+                log(`Parsed iOS: contacts=${counts.contacts} calls=${counts.calls} messages=${counts.sms} accounts=${counts.accounts} wifi=${counts.wifi} locations=${ios.locations.points.length}+${ios.locations.visits.length} visits`);
+            } else {
             // ── parse: contacts ───────────────────────────────────────────
             sendProgress(event, importId, { stage: 'parsing-contacts', current: 0, total: 1, label: 'Parsing contacts...' });
             const contactsFile = extractedFiles.find(f => f.kind === 'contacts2');
@@ -1025,21 +1269,46 @@ function registerIpc(ipcMain) {
                     if (r.skipped) for (const s of r.skipped) smsSkipped.push({ ...s, source: 'bugle_db' });
                 }
             }
-            if (!smsFile && !bugleFile) {
+            if (!smsFile && !bugleFile && !extractedFiles.some(f => f.kind === 'mmssms-ce')) {
                 smsErrors.push('no mmssms.db or bugle_db found');
+            }
+            // Samsung (full file system): a second, different mmssms.db under
+            // data/data. Merge it in; identical messages collapse below.
+            const smsCeFile = extractedFiles.find(f => f.kind === 'mmssms-ce');
+            let mergedCe = false;
+            if (smsCeFile) {
+                const r = Parser.parseMmsSmsDb(smsCeFile.destPath);
+                if (r.success) {
+                    r.sourceLabel = 'mmssms.db (ce)';
+                    const merged = GkPipe.mergeSecondaryMessages({ messages: allMessages.filter(m => m.source === 'mmssms.db'), threads: allThreads.filter(t => t.source === 'mmssms.db') }, r, 'ce');
+                    for (const m of merged.messages) allMessages.push(m);
+                    for (const t of merged.threads) allThreads.push(t);
+                    smsSources.push('mmssms.db (ce)');
+                    mergedCe = true;
+                } else {
+                    for (const e of (r.errors || [])) smsErrors.push(`mmssms.db (ce): ${e}`);
+                }
             }
 
             // Dedupe across sources: collapse identical (normalized address,
             // body, timestamp ±1s) when present in BOTH stores.
-            const dedupedMessages = _cbDedupeMessages(allMessages);
+            let dedupedMessages = _cbDedupeMessages(allMessages);
+            let finalThreads = allThreads;
+            if (mergedCe) {
+                // Prefer the user_de copy's row when both copies hold a message
+                // (the dedupe keeps the first one it meets).
+                const order = (m) => (m.source === 'bugle_db' ? 0 : m.source === 'mmssms.db' ? 1 : 2);
+                dedupedMessages = _cbDedupeMessages(allMessages.slice().sort((a, b) => order(a) - order(b)));
+                finalThreads = GkPipe.recountThreads(allThreads, dedupedMessages, (s) => /^mmssms\.db/.test(s));
+            }
 
             // Re-sort newest first
             dedupedMessages.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-            allThreads.sort((a, b) => (b.latestTimestamp || 0) - (a.latestTimestamp || 0));
+            finalThreads.sort((a, b) => (b.latestTimestamp || 0) - (a.latestTimestamp || 0));
 
             const smsData = {
                 messages: dedupedMessages,
-                threads: allThreads,
+                threads: finalThreads,
                 sources: smsSources,
                 errors: smsErrors,
             };
@@ -1089,6 +1358,7 @@ function registerIpc(ipcMain) {
             await writeParsed(parsedDir, 'wifi', wifiData);
             counts.wifi = wifiData.networks?.length || 0;
             log(`Parsed wifi: ${counts.wifi}`);
+            } // end Android surfaces
 
             // ── index: media (Phase 1.4 — additive, NO extraction) ────────
             sendProgress(event, importId, { stage: 'indexing-media', current: 0, total: 1, label: 'Indexing media...' });
@@ -1118,6 +1388,17 @@ function registerIpc(ipcMain) {
                 errors.push({ stage: 'indexing-media', error: e.message || String(e) });
                 log(`Media index error: ${e.message}`);
             }
+            if (isIos) {
+                // Photos.sqlite: date taken, location, Recently Deleted / Hidden.
+                const enriched = GkPipe.enrichMediaWithPhotos(mediaResult, ios.photos && ios.photos.data);
+                if (enriched) log(`Photos library details added to ${enriched} media item(s)`);
+                // Message attachments that are in the media index open from there.
+                const linked = GkPipe.linkAttachmentsToMedia(ios.sms.messages, mediaResult);
+                if (linked) {
+                    await writeParsed(parsedDir, 'sms', ios.sms);
+                    log(`Linked ${linked} message attachment(s) to media`);
+                }
+            }
             await writeParsed(parsedDir, 'media', mediaResult);
             counts.media = mediaResult.totalCount || 0;
             log(`Indexed media: ${counts.media} (${(mediaResult.totalBytes / (1024 * 1024)).toFixed(1)} MB across categories: ${Object.entries(mediaResult.byCategory || {}).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'})`);
@@ -1128,7 +1409,9 @@ function registerIpc(ipcMain) {
                 lastCompletedStage: 'done',
                 importId,
                 ufdxPath: importedUfdxPath,
-                originalUfdxPath: ufdxPath,
+                originalUfdxPath: ufdxPath || null,
+                sourceTool,
+                platform,
                 sourceMode,
                 caseNumber,
                 evidenceTag,
@@ -1145,6 +1428,7 @@ function registerIpc(ipcMain) {
                 extractedFiles: extractedFiles.map(f => ({ kind: f.kind, srcPath: f.srcPath, destPath: f.destPath, size: f.size })),
                 extractedDir: path.resolve(extractedDir),
                 sourceIntegrity,
+                graykey,
             });
 
             sendProgress(event, importId, { stage: 'done', current: 1, total: 1, label: 'Import complete' });
@@ -1161,13 +1445,16 @@ function registerIpc(ipcMain) {
                 manifest,
                 counts,
                 errors,
+                sourceTool,
+                platform,
+                graykey,
                 phase: '1.2',
             };
         } catch (e) {
             errors.push({ stage: 'fatal', error: e.message, stack: e.stack });
             log(`FATAL: ${e.message}\n${e.stack}`);
             try {
-                writeManifest({ status: 'failed', lastCompletedStage: 'unknown', importId, ufdxPath, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors });
+                writeManifest({ status: 'failed', lastCompletedStage: 'unknown', importId, ufdxPath, sourceTool, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, graykey });
             } catch (_) {}
             return { success: false, error: e.message, importId };
         } finally {
@@ -1217,6 +1504,25 @@ function registerIpc(ipcMain) {
             if (!fs.existsSync(target)) {
                 return { success: true, alreadyMissing: true };
             }
+            // A GrayKey export unpacked onto another drive lives outside the
+            // case folder. Remove it too — only if VIPER made it, and only the
+            // exact <dir>/Cellebrite/<importId>/source folder it recorded.
+            try {
+                const mp = path.join(target, 'manifest.json');
+                const m = fs.existsSync(mp) ? _secureReadJson(mp) : null;
+                const gk = m && m.ok && m.data && m.data.graykey;
+                const staged = gk && gk.stagedByViper && gk.stagedDir ? path.resolve(gk.stagedDir) : null;
+                const inside = staged && !path.relative(path.resolve(target), staged).startsWith('..');
+                const shapeOk = staged && path.basename(staged) === 'source'
+                    && path.basename(path.dirname(staged)) === String(importId)
+                    && path.basename(path.dirname(path.dirname(staged))) === 'Cellebrite';
+                await _closeDumpReadersUnder([target, staged]);
+                if (staged && !inside && shapeOk && fs.existsSync(staged)) {
+                    rmrfSafe(staged);
+                    try { fs.rmdirSync(path.dirname(staged)); } catch (_) {}
+                }
+            } catch (e) { console.warn('[Cellebrite] staged copy cleanup:', e && e.message); }
+            await _closeDumpReadersUnder([target]);
             rmrfSafe(target);
             return { success: true };
         } catch (e) {
@@ -1296,6 +1602,7 @@ function registerIpc(ipcMain) {
             const got = _loadMediaItem(caseNumber, importId, mediaId);
             if (!got.ok) return { success: false, error: got.error, locked: !!got.locked };
             const out = await _checkMediaItem(got.item);
+            if (!out.ufd && !out.zipMissing) out.ufd = _grayKeyRecordFor(caseNumber, importId, got.item.sourceZip);
             if (out.zipSize != null) {
                 const key = _dumpKey(got.item.sourceZip, { size: out.zipSize, mtimeMs: out.zipMtimeMs });
                 out.dumpCheck = _publicJob(_dumpJobs.get(key) || _savedDumpCheck(caseNumber, importId, key));
@@ -1323,7 +1630,7 @@ function registerIpc(ipcMain) {
                 const saved = _savedDumpCheck(caseNumber, importId, key);
                 if (saved) return { success: true, check: _publicJob(saved) };
                 if (start) {
-                    const ufd = _ufdRecordFor(zip);
+                    const ufd = _ufdRecordFor(zip) || _grayKeyRecordFor(caseNumber, importId, zip);
                     job = _startDumpJob(caseNumber, importId, zip, key, st.size, ufd && ufd.sha256);
                 }
             }
@@ -1344,7 +1651,7 @@ function registerIpc(ipcMain) {
             const res = await dialog.showSaveDialog({ title: 'Save an exact copy of this file', defaultPath: safeName });
             if (res.canceled || !res.filePath) return { success: false, canceled: true };
             const { openZip } = require('../_shared/zip-reader');
-            const reader = await openZip(item.sourceZip, {});
+            const reader = await openZip(item.sourceZip, { absoluteNames: true });
             try { await reader.extractEntryToFile(item.rawEntryName, res.filePath); }
             finally { try { reader.close(); } catch (_) {} }
             return { success: true, path: res.filePath, sha256: await _sha256File(res.filePath) };
@@ -1488,21 +1795,47 @@ function buildDeviceOverview(scan, extractedFiles) {
     }
 
     // Layer 3: build.prop (ground truth — highest precedence)
+    // Newer Android splits the props: system/build.prop may hold only the
+    // generic system image values, with the real model in vendor / odm /
+    // product build.prop (ro.product.vendor.model etc.).
     const bpFile = (extractedFiles || []).find(f => f.kind === 'buildProp');
     let buildProp = null;
-    if (bpFile) {
+    const extraKeys = {};
+    for (const kind of ['buildProp-vendor', 'buildProp-odm', 'buildProp-product']) {
+        const f = (extractedFiles || []).find(x => x.kind === kind);
+        if (!f) continue;
         try {
-            const text = fs.readFileSync(bpFile.destPath, 'utf-8');
-            const r = Parser.parseBuildProp(text);
-            if (r.success) {
-                buildProp = r.data;
-                const k = r.data.keys || {};
-                device.model            = _take(device.model,            k['ro.product.model']);
-                device.make             = _take(device.make,             k['ro.product.brand'] || k['ro.product.manufacturer']);
-                device.serial           = _take(device.serial,           k['ro.serialno'] || k['ro.boot.serialno']);
-                device.androidVersion   = _take(device.androidVersion,   k['ro.build.version.release']);
-                device.buildFingerprint = _take(device.buildFingerprint, k['ro.build.fingerprint']);
-                device.fbeStatus = r.data.fbe;
+            const r = Parser.parseBuildProp(fs.readFileSync(f.destPath, 'utf-8'));
+            if (r.success) for (const [k, v] of Object.entries(r.data.keys || {})) if (!(k in extraKeys)) extraKeys[k] = v;
+        } catch (_) {}
+    }
+    const PROP_ALTS = {
+        model:        ['ro.product.model', 'ro.product.vendor.model', 'ro.product.odm.model', 'ro.product.product.model', 'ro.product.system.model'],
+        brand:        ['ro.product.brand', 'ro.product.vendor.brand', 'ro.product.odm.brand', 'ro.product.product.brand', 'ro.product.system.brand'],
+        manufacturer: ['ro.product.manufacturer', 'ro.product.vendor.manufacturer', 'ro.product.odm.manufacturer', 'ro.product.product.manufacturer', 'ro.product.system.manufacturer'],
+        release:      ['ro.build.version.release', 'ro.vendor.build.version.release', 'ro.odm.build.version.release', 'ro.product.build.version.release', 'ro.system.build.version.release'],
+        fingerprint:  ['ro.build.fingerprint', 'ro.vendor.build.fingerprint', 'ro.odm.build.fingerprint', 'ro.product.build.fingerprint', 'ro.system.build.fingerprint'],
+    };
+    const fromParts = (keys, field) => {
+        for (const name of PROP_ALTS[field]) {
+            const v = keys[name] || extraKeys[name];
+            if (v && String(v).trim()) return v;
+        }
+        return null;
+    };
+    if (bpFile || Object.keys(extraKeys).length) {
+        try {
+            const r = bpFile ? Parser.parseBuildProp(fs.readFileSync(bpFile.destPath, 'utf-8')) : null;
+            if (!bpFile || r.success) {
+                buildProp = r ? r.data : null;
+                const k = (r && r.data.keys) || {};
+                device.model            = _take(device.model,            fromParts(k, 'model'));
+                device.make             = _take(device.make,             fromParts(k, 'brand') || fromParts(k, 'manufacturer'));
+                device.serial           = _take(device.serial,           k['ro.serialno'] || k['ro.boot.serialno'] || extraKeys['ro.serialno']);
+                device.androidVersion   = _take(device.androidVersion,   fromParts(k, 'release'));
+                device.buildFingerprint = _take(device.buildFingerprint, fromParts(k, 'fingerprint'));
+                device.securityPatch    = _take(device.securityPatch,    k['ro.build.version.security_patch'] || extraKeys['ro.vendor.build.security_patch']);
+                if (r) device.fbeStatus = r.data.fbe;
             }
         } catch (_) {}
     }
@@ -1566,5 +1899,5 @@ module.exports = {
     registerIpc,
     setSecurityManager,
     setSourceFingerprint,
-    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
+    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
 };

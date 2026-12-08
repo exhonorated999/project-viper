@@ -35,32 +35,39 @@ const { openZip } = require('../_shared/zip-reader');
 // on modern Pixels).
 const TARGET_FILES = [
     { kind: 'buildProp',     match: 'exact',  paths: ['system/build.prop'] },
+    // Modern Android splits the properties across partitions; the system
+    // copy often lacks ro.product.model. Read these only to fill gaps.
+    { kind: 'buildProp-vendor',  match: 'exact', paths: ['vendor/build.prop'] },
+    { kind: 'buildProp-product', match: 'exact', paths: ['product/etc/build.prop', 'product/build.prop'] },
+    { kind: 'buildProp-odm',     match: 'exact', paths: ['odm/etc/build.prop', 'vendor/odm/etc/build.prop'] },
 
-    { kind: 'contacts2',     match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db'] },
-    { kind: 'contacts2-wal', match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db-wal'] },
-    { kind: 'contacts2-shm', match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db-shm'] },
+    // Samsung keeps contacts + call log in its own provider package
+    // (com.samsung.android.providers.contacts) — listed as an alternate.
+    { kind: 'contacts2',     match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db', 'data/data/com.samsung.android.providers.contacts/databases/contacts2.db'] },
+    { kind: 'contacts2-wal', match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db-wal', 'data/data/com.samsung.android.providers.contacts/databases/contacts2.db-wal'] },
+    { kind: 'contacts2-shm', match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/contacts2.db-shm', 'data/data/com.samsung.android.providers.contacts/databases/contacts2.db-shm'] },
 
     // Call log: lives in a separate calllog.db on Android 12+ (com.android.providers.contacts
     // owns BOTH contacts2.db and calllog.db). Legacy AOSP also had a `calls` table inside
     // contacts2.db itself, so parser falls back to contacts2.db when calllog.db is absent.
-    { kind: 'calllog',       match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db'] },
-    { kind: 'calllog-wal',   match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db-wal'] },
-    { kind: 'calllog-shm',   match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db-shm'] },
+    { kind: 'calllog',       match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db', 'data/data/com.samsung.android.providers.contacts/databases/calllog.db'] },
+    { kind: 'calllog-wal',   match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db-wal', 'data/data/com.samsung.android.providers.contacts/databases/calllog.db-wal'] },
+    { kind: 'calllog-shm',   match: 'exact',  paths: ['data/data/com.android.providers.contacts/databases/calllog.db-shm', 'data/data/com.samsung.android.providers.contacts/databases/calllog.db-shm'] },
 
-    // mmssms.db appears at BOTH data/data and data/user_de on modern Pixels.
-    // Prefer data/user_de (newer, written more recently) — listed first.
-    { kind: 'mmssms',        match: 'exact',  paths: [
-        'data/user_de/0/com.android.providers.telephony/databases/mmssms.db',
-        'data/data/com.android.providers.telephony/databases/mmssms.db',
-    ] },
-    { kind: 'mmssms-wal',    match: 'exact',  paths: [
-        'data/user_de/0/com.android.providers.telephony/databases/mmssms.db-wal',
-        'data/data/com.android.providers.telephony/databases/mmssms.db-wal',
-    ] },
-    { kind: 'mmssms-shm',    match: 'exact',  paths: [
-        'data/user_de/0/com.android.providers.telephony/databases/mmssms.db-shm',
-        'data/data/com.android.providers.telephony/databases/mmssms.db-shm',
-    ] },
+    // mmssms.db appears at BOTH data/user_de and data/data on modern phones,
+    // and the two copies can hold DIFFERENT messages. Both are extracted
+    // (mmssms = user_de, mmssms-ce = data/data) and both are parsed; the
+    // import collapses duplicates.
+    { kind: 'mmssms',        match: 'exact',  paths: ['data/user_de/0/com.android.providers.telephony/databases/mmssms.db'] },
+    { kind: 'mmssms-wal',    match: 'exact',  paths: ['data/user_de/0/com.android.providers.telephony/databases/mmssms.db-wal'] },
+    { kind: 'mmssms-shm',    match: 'exact',  paths: ['data/user_de/0/com.android.providers.telephony/databases/mmssms.db-shm'] },
+    { kind: 'mmssms-ce',     match: 'exact',  paths: ['data/data/com.android.providers.telephony/databases/mmssms.db'] },
+    { kind: 'mmssms-ce-wal', match: 'exact',  paths: ['data/data/com.android.providers.telephony/databases/mmssms.db-wal'] },
+    { kind: 'mmssms-ce-shm', match: 'exact',  paths: ['data/data/com.android.providers.telephony/databases/mmssms.db-shm'] },
+
+    // Installed packages (plain XML, or ABX binary XML on Android 12+). Used
+    // when there is no Cellebrite InstalledAppsList.txt (GrayKey dumps).
+    { kind: 'packagesXml',   match: 'exact',  paths: ['data/system/packages.xml'] },
 
     // Google Messages — bugle_db (Pixel & stock Android). Holds SMS, MMS, AND RCS.
     // On modern Android the package lives in BOTH data/user_de and data/data; prefer user_de.
@@ -98,7 +105,39 @@ const TARGET_FILES = [
         'data/user_de/0/com.android.providers.telephony/app_parts/',
         'data/data/com.android.providers.telephony/app_parts/',
     ] },
+
+    // ── iOS (GrayKey full file system) ────────────────────────────────
+    // Paths are after normalizeZipPath (leading "/" stripped). Each SQLite
+    // database is pulled with its -wal / -shm so recent rows are read.
+    ...iosDb('ios-sms',          'private/var/mobile/Library/SMS/sms.db'),
+    ...iosDb('ios-addressbook',  'private/var/mobile/Library/AddressBook/AddressBook.sqlitedb'),
+    ...iosDb('ios-callhistory',  'private/var/mobile/Library/CallHistoryDB/CallHistory.storedata'),
+    ...iosDb('ios-accounts',     'private/var/mobile/Library/Accounts/Accounts3.sqlite'),
+    ...iosDb('ios-photos',       'private/var/mobile/Media/PhotoData/Photos.sqlite'),
+    ...iosDb('ios-appstate',     'private/var/mobile/Library/FrontBoard/applicationState.db'),
+    ...iosDb('ios-routined-local', 'private/var/mobile/Library/Caches/com.apple.routined/Local.sqlite'),
+    ...iosDb('ios-routined-cache', 'private/var/mobile/Library/Caches/com.apple.routined/Cache.sqlite'),
+    { kind: 'ios-wifi-known',    match: 'exact', paths: ['private/var/preferences/com.apple.wifi.known-networks.plist'] },
+    { kind: 'ios-wifi-legacy',   match: 'exact', paths: ['private/var/preferences/SystemConfiguration/com.apple.wifi.plist'] },
+    { kind: 'ios-sysversion',    match: 'exact', paths: ['System/Library/CoreServices/SystemVersion.plist'] },
+    { kind: 'ios-data-ark',      match: 'exact', paths: ['private/var/root/Library/Lockdown/data_ark.plist'] },
+    { kind: 'ios-commcenter',    match: 'exact', paths: ['private/var/wireless/Library/Preferences/com.apple.commcenter.plist'] },
+    { kind: 'ios-commcenter-dev', match: 'exact', paths: ['private/var/wireless/Library/Preferences/com.apple.commcenter.device_specific_nobackup.plist'] },
+    { kind: 'ios-gestalt',       match: 'regex', re: /^private\/var\/containers\/Shared\/SystemGroup\/[^/]+\/Library\/Caches\/com\.apple\.MobileGestalt\.plist$/,
+      dest: () => 'ios/com.apple.MobileGestalt.plist' },
+    // App bundles: one Info.plist + iTunesMetadata.plist per container.
+    { kind: 'ios-app-info',      match: 'regex', multi: true, re: /^private\/var\/containers\/Bundle\/Application\/([0-9A-Fa-f-]{36})\/[^/]+\.app\/Info\.plist$/,
+      dest: (m) => path.join('ios', 'apps', m[1], 'Info.plist') },
+    { kind: 'ios-app-meta',      match: 'regex', multi: true, re: /^private\/var\/containers\/Bundle\/Application\/([0-9A-Fa-f-]{36})\/iTunesMetadata\.plist$/,
+      dest: (m) => path.join('ios', 'apps', m[1], 'iTunesMetadata.plist') },
 ];
+
+function iosDb(kind, p) {
+    return ['', '-wal', '-shm'].map(sfx => ({ kind: kind + sfx, match: 'exact', paths: [p + sfx] }));
+}
+
+// Kinds that can match MANY entries (kept as a list, never deduped).
+const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta']);
 
 // Filename used inside extracted/ for each kind. For 'mms-parts' prefix
 // matches we preserve the relative path under 'mms_parts/'.
@@ -120,8 +159,22 @@ const KIND_TO_DEST = {
     'accounts-de':   'accounts.db',
     'wifi-store':    'WifiConfigStore.xml',
     'wifi-soft':     'softap.conf',
+    'buildProp-vendor':  path.join('props', 'vendor.build.prop'),
+    'buildProp-product': path.join('props', 'product.build.prop'),
+    'buildProp-odm':     path.join('props', 'odm.build.prop'),
+    'mmssms-ce':     path.join('ce', 'mmssms.db'),
+    'mmssms-ce-wal': path.join('ce', 'mmssms.db-wal'),
+    'mmssms-ce-shm': path.join('ce', 'mmssms.db-shm'),
+    'packagesXml':   'packages.xml',
     // 'mms-parts' → handled specially in destForEntry()
+    // iOS kinds → ios/<basename of the matched path> (see _destFor)
 };
+
+function _destFor(kind, norm) {
+    if (KIND_TO_DEST[kind]) return KIND_TO_DEST[kind];
+    if (kind.startsWith('ios-')) return path.join('ios', norm.split('/').pop());
+    return null;
+}
 
 // Kinds that we always extract in Phase 1.2 (rest deferred to 1.3+).
 const PHASE_1_2_KINDS = new Set([
@@ -132,6 +185,9 @@ const PHASE_1_2_KINDS = new Set([
     // no re-extraction needed. (Selective extract is cheap; SQLite reads
     // are the expensive part.)
     'mmssms', 'mmssms-wal', 'mmssms-shm',
+    'mmssms-ce', 'mmssms-ce-wal', 'mmssms-ce-shm',
+    'buildProp-vendor', 'buildProp-product', 'buildProp-odm',
+    'packagesXml',
     'bugle', 'bugle-wal', 'bugle-shm',
     'accounts-ce', 'accounts-de',
     'wifi-store', 'wifi-soft',
@@ -143,15 +199,33 @@ function normalizeZipPath(p) {
     let s = String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
     // Strip a single leading wrapper segment if it's a known Cellebrite root.
     // Real UFED bundles wrap everything under "Dump/" per .ufd ZIPLogicalPath.
-    // Also tolerate uppercase variants and "ROOT/" seen in some older formats.
+    // Also tolerate uppercase variants and "ROOT/" seen in some older formats,
+    // and "filesystem1/" used by some GrayKey / iOS full file system exports.
     const m = s.match(/^([^/]+)\/(.*)$/);
     if (m) {
         const seg = m[1].toLowerCase();
-        if (seg === 'dump' || seg === 'root' || seg === 'physical' || seg === 'logical') {
-            s = m[2];
+        if (seg === 'dump' || seg === 'root' || seg === 'physical' || seg === 'logical' || /^filesystem\d+$/.test(seg)) {
+            s = m[2].replace(/^\/+/, '');
         }
     }
     return s;
+}
+
+// Every iOS kind is extracted (they are small, and only read once).
+function isExtractKind(kind) {
+    return PHASE_1_2_KINDS.has(kind) || String(kind).startsWith('ios-');
+}
+
+let _exactIndex = null;
+function _exact() {
+    if (_exactIndex) return _exactIndex;
+    _exactIndex = new Map();
+    for (const t of TARGET_FILES) {
+        if (t.match !== 'exact') continue;
+        const paths = t.paths || (t.path ? [t.path] : []);
+        paths.forEach((p, i) => { if (!_exactIndex.has(p)) _exactIndex.set(p, { kind: t.kind, pathIndex: i }); });
+    }
+    return _exactIndex;
 }
 
 /**
@@ -162,14 +236,19 @@ function normalizeZipPath(p) {
  */
 function matchTarget(entryPath) {
     const norm = normalizeZipPath(entryPath);
+    const hit = _exact().get(norm);
+    if (hit) return { kind: hit.kind, path: norm, destSubpath: _destFor(hit.kind, norm), pathIndex: hit.pathIndex };
     for (const t of TARGET_FILES) {
+        if (t.match === 'regex') {
+            const m = t.re.exec(norm);
+            if (m) return { kind: t.kind, path: norm, destSubpath: t.dest(m), pathIndex: 0 };
+            continue;
+        }
+        if (t.match !== 'prefix') continue;
         const paths = t.paths || (t.path ? [t.path] : []);
         for (let i = 0; i < paths.length; i++) {
             const p = paths[i];
-            if (t.match === 'exact' && norm === p) {
-                return { kind: t.kind, path: norm, destSubpath: KIND_TO_DEST[t.kind], pathIndex: i };
-            }
-            if (t.match === 'prefix' && norm.startsWith(p) && !norm.endsWith('/')) {
+            if (norm.startsWith(p) && !norm.endsWith('/')) {
                 const rel = norm.slice(p.length);
                 return { kind: t.kind, path: norm, destSubpath: path.join('mms_parts', rel), pathIndex: i };
             }
@@ -196,21 +275,26 @@ async function scanZipTargets(zipPath, opts = {}) {
     const security = opts.security || null;
     let reader = null;
     try {
-        reader = await openZip(zipPath, { security });
+        reader = await openZip(zipPath, { security, absoluteNames: true });
         const entries = reader.getEntries();
         // Per-kind best match (lowest pathIndex). Other matches recorded as alternates.
         const bestByKind = new Map(); // kind → {kind, path, destSubpath, size, pathIndex}
         const altsByKind = new Map(); // kind → [{path, size}, ...]
-        const prefixHits = [];        // mms-parts entries (kept as-is)
+        const prefixHits = [];        // mms-parts / iOS app bundle entries (kept as-is)
         const pkgSet = new Set();
         let anyDataData = false;
+        let iosHits = 0, androidHits = 0;
 
         for (const e of entries) {
             const norm = normalizeZipPath(e.entryName || e._name);
+            if (iosHits + androidHits < 50) {
+                if (norm.startsWith('private/var/mobile/')) iosHits++;
+                else if (norm.startsWith('data/data/') || norm === 'system/build.prop') androidHits++;
+            }
             const m = matchTarget(norm);
             if (m) {
                 const rec = { kind: m.kind, path: m.path, destSubpath: m.destSubpath, size: e.size || 0, pathIndex: m.pathIndex };
-                if (m.kind === 'mms-parts') {
+                if (MULTI_KINDS.has(m.kind)) {
                     prefixHits.push(rec);
                 } else {
                     const cur = bestByKind.get(m.kind);
@@ -252,6 +336,7 @@ async function scanZipTargets(zipPath, opts = {}) {
             targets,
             anyDataData,
             dataDataPackages: [...pkgSet].sort(),
+            platform: iosHits > androidHits ? 'ios' : (androidHits > 0 ? 'android' : null),
             errors: [],
         };
     } catch (e) {
@@ -310,7 +395,7 @@ async function extractTargets(opts) {
     let cancelled = false;
 
     try {
-        reader = await openZip(zipPath, { security });
+        reader = await openZip(zipPath, { security, absoluteNames: true });
         const entries = reader.getEntries();
 
         // First pass: find matched targets we actually want.
@@ -323,11 +408,11 @@ async function extractTargets(opts) {
             const norm = normalizeZipPath(e.entryName || e._name);
             const m = matchTarget(norm);
             if (!m) continue;
-            if (!PHASE_1_2_KINDS.has(m.kind) && !(includeMmsParts && m.kind === 'mms-parts')) {
+            if (!isExtractKind(m.kind) && !(includeMmsParts && m.kind === 'mms-parts')) {
                 skipped.push({ kind: m.kind, path: norm, reason: 'phase-deferred' });
                 continue;
             }
-            if (m.kind === 'mms-parts') {
+            if (MULTI_KINDS.has(m.kind)) {
                 queue.push({ entry: e, match: m, size: e.size || 0 });
                 continue;
             }
@@ -341,6 +426,19 @@ async function extractTargets(opts) {
                 skipped.push({ kind: m.kind, path: norm, reason: 'superseded-by-preferred-alternate' });
             }
         }
+        // A -wal/-shm journal only belongs to the database in the same
+        // directory. If the preferred db came from one alternate package and
+        // the journal from another, SQLite would replay the wrong log — drop it.
+        for (const [kind, hit] of [...bestByKind.entries()]) {
+            const jm = /^(.*)-(wal|shm)$/.exec(kind);
+            if (!jm) continue;
+            const base = bestByKind.get(jm[1]);
+            const sameDir = base && path.posix.dirname(base.match.path) === path.posix.dirname(hit.match.path);
+            if (!sameDir) {
+                bestByKind.delete(kind);
+                skipped.push({ kind, path: hit.match.path, reason: base ? 'journal-dir-mismatch' : 'journal-without-db' });
+            }
+        }
         // Order: deduped exact-match targets first (deterministic by kind),
         // then prefix-match queue (mms-parts).
         const dedupedQueue = [...bestByKind.values(), ...queue];
@@ -351,6 +449,11 @@ async function extractTargets(opts) {
             if (isCancelled && isCancelled()) { cancelled = true; break; }
             const { entry, match, size } = dedupedQueue[i];
             const destPath = path.join(outDir, match.destSubpath);
+            const relDest = path.relative(outDir, destPath);
+            if (!relDest || relDest.startsWith('..') || path.isAbsolute(relDest)) {
+                skipped.push({ kind: match.kind, path: match.path, reason: 'unsafe-destination' });
+                continue;
+            }
             try {
                 fs.mkdirSync(path.dirname(destPath), { recursive: true });
                 await reader.extractEntryToFile(entry, destPath);
@@ -419,6 +522,13 @@ const MEDIA_PREFIXES = [
     { category: 'picture',    prefix: 'storage/emulated/0/Pictures/' },
     { category: 'movie',      prefix: 'storage/emulated/0/Movies/' },
     { category: 'download',   prefix: 'storage/emulated/0/Download/' },
+    // iOS (GrayKey full file system). Paths are normalized without the
+    // leading "/".
+    { category: 'camera',     prefix: 'private/var/mobile/Media/DCIM/' },
+    { category: 'picture',    prefix: 'private/var/mobile/Media/PhotoData/Mutations/' },
+    { category: 'attachment', prefix: 'private/var/mobile/Library/SMS/Attachments/' },
+    { category: 'recording',  prefix: 'private/var/mobile/Media/Recordings/' },
+    { category: 'voice',      prefix: 'private/var/mobile/Library/Voicemail/' },
 ];
 
 // Extension → MIME and high-level type for routing in the UI.
@@ -510,9 +620,9 @@ async function indexMediaInZip(zipPath, opts = {}) {
         if (!zipPath || !fs.existsSync(zipPath)) {
             return { success: false, count: 0, totalBytes: 0, items: [], errors: [`zipPath does not exist: ${zipPath}`] };
         }
-        reader = await openZip(zipPath, { security });
+        reader = await openZip(zipPath, { security, absoluteNames: true });
         const entries = reader.getEntries();
-        const items = [];
+        let items = [];
         let totalBytes = 0;
         for (const e of entries) {
             const raw = e.entryName || e._name || '';
@@ -532,6 +642,16 @@ async function indexMediaInZip(zipPath, opts = {}) {
             });
             totalBytes += sz;
         }
+        // Full file system exports (GrayKey) hold the same user storage under
+        // both data/media/0/ and storage/emulated/0/. Keep one copy.
+        const DATA_MEDIA = 'data/media/0/';
+        const LEGACY = 'storage/emulated/0/';
+        if (items.some(it => it.entryPath.startsWith(DATA_MEDIA))) {
+            const have = new Set(items.filter(it => it.entryPath.startsWith(DATA_MEDIA)).map(it => it.entryPath.slice(DATA_MEDIA.length)));
+            const before = items.length;
+            items = items.filter(it => !(it.entryPath.startsWith(LEGACY) && have.has(it.entryPath.slice(LEGACY.length))));
+            if (items.length !== before) totalBytes = items.reduce((s, it) => s + (it.size || 0), 0);
+        }
         return { success: true, count: items.length, totalBytes, items, errors: [] };
     } catch (e) {
         return { success: false, count: 0, totalBytes: 0, items: [], errors: [e.message || String(e)] };
@@ -548,6 +668,8 @@ module.exports = {
     scanZipTargets,
     extractTargets,
     normalizeZipPath,
+    MULTI_KINDS,
+    isExtractKind,
     // Phase 1.4 — media
     MEDIA_PREFIXES,
     MEDIA_EXTS,

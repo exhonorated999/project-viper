@@ -49,6 +49,11 @@ class ZipReader {
         // Optional password for password-protected entries. Held only on this
         // reader instance (cleared in close()); never logged.
         this._password = (options && options.password != null && options.password !== '') ? String(options.password) : null;
+        // Forensic phone images (GrayKey) store absolute names like
+        // "/private/var/...". node-stream-zip rejects those as "Malicious entry"
+        // unless validation is skipped. Opt-in only: callers that pass this must
+        // never build output paths from raw entry names.
+        this._absoluteNames = !!(options && options.absoluteNames);
         if (Buffer.isBuffer(input)) {
             const buf = this._maybeDecryptBuffer(input, options.security);
             this._openFromBuffer(buf);
@@ -96,7 +101,9 @@ class ZipReader {
     _openFromFile(zipPath) {
         this._sourcePath = zipPath;
         return new Promise((resolve, reject) => {
-            const zip = new StreamZip({ file: zipPath, storeEntries: true });
+            const opts = { file: zipPath, storeEntries: true };
+            if (this._absoluteNames) opts.skipEntryNameValidation = true;
+            const zip = new StreamZip(opts);
             zip.on('ready', () => { this._zip = zip; this._mode = 'file'; resolve(); });
             zip.on('error', err => reject(err));
         });

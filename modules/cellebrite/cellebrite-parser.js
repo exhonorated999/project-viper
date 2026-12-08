@@ -297,6 +297,14 @@ const _BUILD_PROP_KEYS_OF_INTEREST = [
     'ro.build.tags',
     'ro.crypto.state',          // 'encrypted' | 'unencrypted'
     'ro.crypto.type',           // 'file' | 'block'
+    'ro.build.version.security_patch',
+    // Split-partition devices (Android 10+): the real values often live only
+    // in vendor / odm / product build.prop under these names.
+    ...['vendor', 'odm', 'product', 'system'].flatMap(p => [
+        `ro.product.${p}.model`, `ro.product.${p}.brand`, `ro.product.${p}.manufacturer`,
+        `ro.${p}.build.version.release`, `ro.${p}.build.fingerprint`,
+    ]),
+    'ro.vendor.build.security_patch',
 ];
 
 function parseBuildProp(text) {

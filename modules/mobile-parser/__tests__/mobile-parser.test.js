@@ -226,6 +226,7 @@ const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
 const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
 const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-chip-$/.test(c));
 ok('every mp-* class used in markup has a style', missing.length === 0, missing);
+ok('dock cards never shrink under the footer (text drawn over text)', /\.mp-dock > \* \{ flex-shrink: 0; \}/.test(css));
 
 // ─── module with fake engines ───────────────────────────────────────────
 (async () => {

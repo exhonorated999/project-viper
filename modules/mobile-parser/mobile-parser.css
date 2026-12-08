@@ -225,6 +225,9 @@ body.light-mode .mp-modal {
     flex-direction: column;
     gap: 8px;
 }
+/* Dock children never shrink below their content; the dock scrolls instead.
+   (Without this the record/source card collapsed and its text was drawn over the footer.) */
+.mp-dock > * { flex-shrink: 0; }
 .mp-dock-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--mp-text3); }
 .mp-dock-lead { font-size: 12px; color: var(--mp-text2); }
 .mp-dock-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--mp-line); font-size: 11px; color: var(--mp-text3); }
@@ -578,7 +581,7 @@ body.light-mode .mp-modal {
     cursor: pointer;
 }
 .mp-dtab.is-on { color: var(--mp-accent); border-bottom-color: var(--mp-accent); }
-.mp-detail.is-dock { display: block; overflow: visible; border-top: 0; background: none; margin: 0 -10px; }
+.mp-detail.is-dock { display: block; flex: 0 0 auto; min-height: auto; overflow: visible; border-top: 0; background: none; margin: 0 -10px; }
 .mp-detail.is-dock:has(> .mp-detail-empty) { display: flex; min-height: 120px; }
 .mp-detail.is-dock .mp-rec, .mp-detail.is-dock .mp-src { overflow: visible; padding: 8px 10px; }
 .mp-detail.is-dock .mp-src { border-left: 0; border-top: 1px solid var(--mp-line); }

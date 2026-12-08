@@ -14130,6 +14130,8 @@
                 if (typeof s !== 'string') {
                     try { s = JSON.stringify(s, null, 2); } catch(_) { s = String(s); }
                 }
+                return `<pre class="bg-black/40 p-2 rounded text-[11px] text-gray-300 max-h-60 overflow-auto whitespace-pre-wrap break-words">${_wvEsc(s)}</pre>`;
+            }
             if (type === 'image') {
                 // Only inline previews the bundle itself carries (data URIs).
                 const s = String(val);

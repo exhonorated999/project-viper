@@ -384,13 +384,19 @@ const tempBefore = new Set(fs.readdirSync(os.tmpdir()).filter(n => /^viper-zip-/
         } },
         formatFileSize: n => n + ' B',
         _S: 'src',
+        caseEvidence: [],
     };
     vm.createContext(venv);
     const zs = DETAIL.indexOf('        const _evZipState = {};');
     const ze = DETAIL.indexOf('        function _evZipPanelId(evidence, index) {');
     ok(zs !== -1 && ze > zs, 'the panel constants are where expected');
+    // Phone-extraction helpers used by the panel (GrayKey wrapper ZIPs).
+    const ps = DETAIL.indexOf('        const EV_PHONE_INNER_RE');
+    const pe = DETAIL.indexOf('        async function _evOpenPhoneExtraction(pid) {');
+    ok(ps !== -1 && pe > ps, 'the phone-extraction panel helpers are where expected');
     vm.runInContext([
         DETAIL.slice(zs, ze),
+        DETAIL.slice(ps, pe),
         liftFunction(DETAIL, 'function _evEsc(s) {'),
         liftFunction(DETAIL, 'function _evZipPanelId(evidence, index) {'),
         liftFunction(DETAIL, 'function _evZipIsCsam(evidence) {'),
@@ -442,6 +448,40 @@ const tempBefore = new Set(fs.readdirSync(os.tmpdir()).filter(n => /^viper-zip-/
     await venv._hydrateEvidenceZipPanels(ev2);
     ok(!/Reported media/.test(nodes[pid2].innerHTML), 'an ordinary ZIP has no reported-media warning');
     ok(/csamSensitive/.test(liftFunction(DETAIL, 'function _evZipIsCsam(evidence) {')), 'a CSAM-flagged item of any type gets the warning');
+    ok(!/data-ev-phone-banner/.test(nodes[pid2].innerHTML) && !/data-ev-phone-banner/.test(html), 'ordinary and CyberTip ZIPs get no phone-extraction banner');
+
+    // A GrayKey phone extraction filed as a plain "Cell Phone Extraction" ZIP.
+    const gkInner = new AdmZip();
+    gkInner.addFile('/private/var/mobile/Library/SMS/sms.db', Buffer.from('synthetic'));
+    const gkWrap = new AdmZip();
+    gkWrap.addFile('SYNTH0001_files_full.zip', gkInner.toBuffer());
+    gkWrap.addFile('SYNTH0001_keychain.plist', Buffer.from('<plist>synthetic secret</plist>'));
+    gkWrap.addFile('SYNTH0001-FFS-Hashes.txt', Buffer.from('SHA256: 00\n'));
+    const gkZip = path.join(TMP, 'SYNTH-phone.zip');
+    fs.writeFileSync(gkZip, gkWrap.toBuffer());
+    const ev5 = { id: 'ev5', type: 'phone', tag: 'Synthetic', files: [{ name: 'SYNTH-phone.zip', path: gkZip }] };
+    const pid5 = venv._evZipPanelId(ev5, 0);
+    mkNode(pid5);
+    reads.length = 0;
+    await venv._hydrateEvidenceZipPanels(ev5);
+    await new Promise(r => setTimeout(r, 50));
+    const st5 = venv._evZipState[pid5];
+    const h5 = nodes[pid5].innerHTML;
+    ok(st5.phone === true, 'a ZIP holding *_files_full.zip is recognised as a phone extraction');
+    ok(/data-ev-phone-banner/.test(h5) && /Import on Phone Extractions tab/.test(h5), 'it offers the Phone Extractions tab');
+    ok(/data-ev-withheld/.test(h5) && /🔒 Not opened/.test(h5), 'the keychain has no View button');
+    const kcIdx = st5.entries.findIndex(e => /keychain/.test(e.name));
+    await venv._evZipView(pid5, kcIdx);
+    ok(!reads.some(n => /keychain/.test(n)), 'and _evZipView refuses to read it');
+    ok(/phone file system, read on the Phone Extractions tab/.test(h5), 'the inner file system ZIP is labelled, not counted');
+    st5.nestedErrors = [{ name: 'SYNTH0001_files_full.zip', error: 'The ZIP inside this ZIP is too large to open here' }, { name: 'other.zip', error: 'bad' }];
+    venv._renderEvidenceZipPanel(pid5);
+    ok(!/too large to open here/.test(nodes[pid5].innerHTML) && /Could not open other\.zip/.test(nodes[pid5].innerHTML),
+       'the "too large" note for the phone file system ZIP is dropped; other nested errors stay');
+    venv.caseEvidence.push({ id: 'ev5', cellebriteImport: { importId: 'imp-1' } });
+    venv._renderEvidenceZipPanel(pid5);
+    ok(/Open on Phone Extractions tab/.test(nodes[pid5].innerHTML), 'once imported, the banner opens the import instead');
+    venv.caseEvidence.length = 0;
 
     // The newer IDS download: the report one ZIP down opens by itself,
     // not the first investigator PDF at the top.

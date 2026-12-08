@@ -151,6 +151,114 @@ class CellebriteModule {
         return r; // Cellebrite { sourceTool, ufdxPath, parentDir, bundleSize } | GrayKey { sourceTool, sourcePath, detection, stagingBytes, freeBytes, bundleSize }
     }
 
+    /**
+     * Same answer as pickBundle() for a file that is already on the Evidence
+     * tab — no dialog. Returns the raw IPC result (success / notRecognised /
+     * missing / error) so the caller decides what to show; never toasts.
+     */
+    async inspectPath(filePath) {
+        if (!window.electronAPI || !window.electronAPI.cellebriteInspectPath) {
+            return { success: false, noIpc: true, error: 'Restart VIPER to look inside evidence files from this tab.' };
+        }
+        try {
+            const r = await window.electronAPI.cellebriteInspectPath({ filePath: String(filePath || '') });
+            return r || { success: false, error: 'No answer from VIPER.' };
+        } catch (e) {
+            return { success: false, error: (e && e.message) || String(e) };
+        }
+    }
+
+    /**
+     * Phone extractions sitting on this case's Evidence tab that have not
+     * been imported here yet. Pure read of localStorage; nothing is opened.
+     * Returns [{ evidenceId, path, tag, description, kind:'zip'|'ufdx',
+     *            storageMode, linkedImportId }]
+     */
+    evidenceCandidates() {
+        let list = [];
+        try {
+            const all = JSON.parse(localStorage.getItem('viperCaseEvidence') || '{}') || {};
+            list = Array.isArray(all[this.caseNumber]) ? all[this.caseNumber] : [];
+        } catch (_) { list = []; }
+        const norm = (p) => String(p || '').replace(/\//g, '\\').toLowerCase();
+        const imported = new Set();
+        for (const imp of ((this.data && this.data.imports) || [])) {
+            if (!imp) continue;
+            for (const p of [imp.originalSourcePath, imp.originalUfdxPath, imp.ufdxPath, imp.sourcePath]) {
+                if (p) imported.add(norm(p));
+            }
+        }
+        const importIds = new Set(((this.data && this.data.imports) || []).map(i => i && i.id).filter(Boolean));
+        const out = [];
+        const seen = new Set();
+        for (const ev of list) {
+            if (!ev || ev.released) continue;
+            const link = ev.cellebriteImport && ev.cellebriteImport.importId;
+            if (link && importIds.has(link)) continue; // already imported and linked
+            const paths = [];
+            if (Array.isArray(ev.files)) for (const f of ev.files) if (f && f.path) paths.push(f.path);
+            if (ev.sourcePath) paths.push(ev.sourcePath);
+            if (ev.cellebriteImport) {
+                for (const p of [ev.cellebriteImport.originalSourcePath, ev.cellebriteImport.originalUfdxPath]) if (p) paths.push(p);
+            }
+            for (const p of paths) {
+                const s = String(p);
+                const m = /\.(zip|ufdx)$/i.exec(s);
+                if (!m) continue;
+                const key = norm(s);
+                if (imported.has(key) || seen.has(key)) continue;
+                seen.add(key);
+                out.push({
+                    evidenceId: ev.id != null ? String(ev.id) : '',
+                    type: ev.type || '',
+                    path: s,
+                    tag: ev.tag || ev.evidenceTag || '',
+                    description: ev.description || '',
+                    kind: m[1].toLowerCase(),
+                    storageMode: ev.storageMode || (ev.referenceOnly ? 'reference' : 'copy'),
+                    linkedImportId: link || null,
+                });
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Record on the Evidence item that it was imported here. Uses the case
+     * page's helper (keeps its in-memory list in step); falls back to a
+     * direct localStorage write when the helper is absent.
+     */
+    linkEvidence(evidenceId, imp) {
+        if (!evidenceId || !imp) return false;
+        const link = {
+            importId: imp.id,
+            sourceTool: imp.sourceTool || 'cellebrite',
+            ufdxPath: imp.ufdxPath || null,
+            originalUfdxPath: imp.originalUfdxPath || null,
+            originalSourcePath: imp.originalSourcePath || null,
+            platform: imp.platform || null,
+            sourceMode: imp.sourceMode || null,
+            deviceLabel: imp.deviceLabel || null,
+        };
+        try {
+            if (typeof window !== 'undefined' && typeof window.viperLinkEvidenceToPhoneImport === 'function') {
+                return !!window.viperLinkEvidenceToPhoneImport(evidenceId, link);
+            }
+        } catch (e) { console.warn('[Cellebrite] link helper failed:', e); }
+        try {
+            const all = JSON.parse(localStorage.getItem('viperCaseEvidence') || '{}') || {};
+            const list = Array.isArray(all[this.caseNumber]) ? all[this.caseNumber] : [];
+            const ev = list.find(e => e && String(e.id) === String(evidenceId));
+            if (!ev) return false;
+            ev.cellebriteImport = link;
+            localStorage.setItem('viperCaseEvidence', JSON.stringify(all));
+            return true;
+        } catch (e) {
+            console.warn('[Cellebrite] link evidence failed:', e);
+            return false;
+        }
+    }
+
     async scanBundle(ufdxPath) {
         if (!window.electronAPI || !window.electronAPI.cellebriteScanBundle) return null;
         return window.electronAPI.cellebriteScanBundle({ ufdxPath });

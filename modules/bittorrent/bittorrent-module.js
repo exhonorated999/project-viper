@@ -66,7 +66,8 @@
             for (const ev of this._evidenceList()) {
                 if (!ev || ev.released || !(ev.referenceOnly || ev.storageMode === 'reference')) continue;
                 // Phone extractions (multi-GB file system zips) are read on their own tab.
-                if (ev.type === 'cellebriteExtraction' || ev.type === 'graykeyExtraction') continue;
+                if (ev.type === 'cellebriteExtraction' || ev.type === 'graykeyExtraction'
+                    || (ev.cellebriteImport && ev.cellebriteImport.importId)) continue;
                 if (ev.sourcePath) out.push(String(ev.sourcePath));
                 for (const f of (Array.isArray(ev.files) ? ev.files : [])) {
                     if (f && f.path && /(^|[\\/])(details|summary)(_\d+)?\.txt$/i.test(String(f.path))) out.push(String(f.path));

@@ -248,6 +248,139 @@ ok('facts: free space unknown → null', f2.freeBytes === null);
     r = await UI.onImportClick({ picked: pickWrap });
     ok('import: cancel at confirm → nothing imported', calls.length === 0 && r.cancelled === true);
 
+    // ── phone extractions already on the Evidence tab ─────────────────────
+    {
+        const PHONE_ZIP = 'D:\\Downloads\\SYNTH-phone.zip';
+        let store = {
+            'T-1': [
+                { id: 111, type: 'phone', tag: 'Magnet <x>', storageMode: 'reference', referenceOnly: true, files: [{ name: 'SYNTH-phone.zip', path: PHONE_ZIP }] },
+                { id: 112, type: 'phone', tag: 'Gone', released: true, files: [{ path: 'D:\\Downloads\\released.zip' }] },
+                { id: 113, type: 'graykeyExtraction', tag: 'Linked', cellebriteImport: { importId: 'imp-gk-ios' }, sourcePath: 'D:\\Other\\linked.zip' },
+                { id: 114, type: 'ncmecCybertip', tag: 'CT', files: [{ path: 'C:\\cases\\T-1\\Evidence\\tip.zip' }] },
+                { id: 115, type: 'other', tag: 'UFED', sourcePath: 'E:\\UFED\\EvidenceCollection.ufdx' },
+                { id: 116, type: 'phone', tag: 'Dup', files: [{ path: GK_ZIP.replace(/\\/g, '/').toUpperCase() }] },
+                { id: 117, type: 'document', tag: 'PDF', files: [{ path: 'D:\\Downloads\\report.pdf' }] },
+            ],
+        };
+        const writes = [];
+        win.localStorage = {
+            getItem: (k) => k === 'viperCaseEvidence' ? JSON.stringify(store) : null,
+            setItem: (k, v) => { writes.push(k); if (k === 'viperCaseEvidence') store = JSON.parse(v); },
+            removeItem() {},
+        };
+        const savedImports = mod.data.imports;
+        mod.data.imports = [gkIos];
+        const cands = mod.evidenceCandidates();
+        const paths = cands.map(c => c.path);
+        ok('candidates: phone zip, CyberTip zip, ufdx', paths.length === 3 && paths[0] === PHONE_ZIP
+            && paths.includes('C:\\cases\\T-1\\Evidence\\tip.zip') && paths.includes('E:\\UFED\\EvidenceCollection.ufdx'), paths);
+        ok('candidates: released item skipped', !paths.some(p => /released/.test(p)));
+        ok('candidates: item linked to a loaded import skipped', !paths.some(p => /linked/.test(p)));
+        ok('candidates: path already imported skipped (case / slash insensitive)', !cands.some(c => c.evidenceId === '116'));
+        ok('candidates: non-zip skipped', !paths.some(p => /\.pdf$/.test(p)));
+        const c0 = cands[0];
+        ok('candidate carries id, type, tag, kind, mode', c0.evidenceId === '111' && c0.type === 'phone' && c0.tag === 'Magnet <x>'
+            && c0.kind === 'zip' && c0.storageMode === 'reference', c0);
+        ok('candidate ufdx kind', cands.find(c => c.evidenceId === '115').kind === 'ufdx');
+        mod.data.imports = [];
+        ok('candidates: a link to an import no longer loaded is offered again', mod.evidenceCandidates().some(c => c.evidenceId === '113'));
+        mod.data.imports = [gkIos];
+
+        // rows: which inspected candidates to show
+        const gkPick = { success: true, sourceTool: 'graykey', sourcePath: PHONE_ZIP, bundleSize: 9.7 * 1024 ** 3,
+            detection: { kind: 'wrapper', platform: 'ios', withheld: ['x_keychain.plist'] }, stagingBytes: { imported: 1, referenced: 0 } };
+        const rows = UI._evidenceFoundRows([
+            { c: cands[0], r: gkPick },
+            { c: cands.find(c => c.evidenceId === '114'), r: { success: false, error: 'Could not read the zip file.' } },
+            { c: { path: 'D:\\a.zip', type: 'other', kind: 'zip' }, r: { success: false, notRecognised: true } },
+            { c: { path: 'D:\\b.zip', type: 'other', kind: 'zip' }, r: { success: false, missing: true } },
+            { c: cands.find(c => c.evidenceId === '115'), r: { success: false, missing: true, error: 'gone' } },
+            { c: { path: 'D:\\c.zip', type: 'phone', kind: 'zip' }, r: { success: false, noIpc: true } },
+        ]);
+        ok('rows: recognised phone extraction shown', rows[0] && rows[0].ok === true && rows[0].c === cands[0]);
+        ok('rows: unreadable CyberTip zip / plain zip / missing non-phone zip not shown', rows.length === 3, rows.map(r => r.c.path));
+        ok('rows: missing ufdx shown as an error', rows[1] && rows[1].ok === false && rows[1].c.kind === 'ufdx');
+        ok('rows: phone item needing a restart shown', rows[2] && rows[2].r.noIpc === true);
+
+        const html = UI._evidenceFoundHtml(rows, true);
+        ok('html: heading', /Found on the Evidence tab/.test(html));
+        ok('html: tag escaped', html.includes('Magnet &lt;x&gt;') && !html.includes('Magnet <x>'));
+        ok('html: iOS GrayKey label + icon', /🍎/.test(html) && /GrayKey · iOS/.test(html));
+        ok('html: file name + size', /SYNTH-phone\.zip/.test(html) && /9\.7 GB/.test(html), html.match(/·[^<]*GB/));
+        ok('html: one Import button (errors have none)', (html.match(/data-cb-ev-import=/g) || []).length === 1 && /data-cb-ev-import="0"/.test(html));
+        ok('html: missing → reconnect advice', /reconnect the drive/.test(html));
+        ok('html: no IPC → restart advice', /Restart VIPER/.test(html));
+        ok('html: compact banner when imports exist', /not loaded here yet/.test(UI._evidenceFoundHtml(rows, false)) && !/Found on the Evidence tab/.test(UI._evidenceFoundHtml(rows, false)));
+        ok('html: nothing to show → empty', UI._evidenceFoundHtml([], true) === '');
+
+        // import from evidence → links the Evidence item
+        const links = [];
+        win.viperLinkEvidenceToPhoneImport = (id, link) => { links.push([id, link]); return true; };
+        const inspected = [];
+        mod.inspectPath = async (p) => { inspected.push(p); return gkPick; };
+        const pres = [];
+        UI._confirmGrayKeyImport = async (picked, pre) => { pres.push(pre); return { sourceMode: 'imported', evidenceTag: pre.evidenceTag, stagingDir: null }; };
+        mod.importBundle = async (o) => {
+            mod.data.imports.unshift({ id: 'i-ev', sourceTool: 'graykey', platform: 'ios', sourceMode: 'imported',
+                originalSourcePath: o.picked.sourcePath, deviceLabel: 'Apple iPhone' });
+            return { success: true, importId: 'i-ev', counts: {} };
+        };
+        r = await UI.importFromEvidence(PHONE_ZIP, 111);
+        ok('evidence import: inspected the file fresh', inspected.length === 1 && inspected[0] === PHONE_ZIP);
+        ok('evidence import: tag handed to confirm', pres[0] && pres[0].evidenceTag === 'Magnet <x>' && pres[0].sourceMode === 'referenced');
+        ok('evidence import: succeeded', r && r.success && r.importId === 'i-ev');
+        ok('evidence import: Evidence item linked', links.length === 1 && links[0][0] === '111' && links[0][1].importId === 'i-ev'
+            && links[0][1].sourceTool === 'graykey' && links[0][1].originalSourcePath === PHONE_ZIP && links[0][1].platform === 'ios', links);
+
+        // second time: already loaded → link + show, no new import
+        links.length = 0; inspected.length = 0;
+        let active = null;
+        const origSet = mod.setActiveImport;
+        mod.setActiveImport = (id) => { active = id; };
+        r = await UI.importFromEvidence(PHONE_ZIP.toLowerCase(), '111');
+        ok('evidence import: already loaded → shown, not read again', r && r.existing === true && r.importId === 'i-ev' && active === 'i-ev' && inspected.length === 0);
+        ok('evidence import: already loaded → still linked', links.length === 1 && links[0][1].importId === 'i-ev');
+        mod.setActiveImport = origSet;
+
+        // not a phone extraction → error toast, nothing imported
+        mod.inspectPath = async () => ({ success: false, notRecognised: true });
+        toasts.length = 0;
+        r = await UI.importFromEvidence('D:\\Downloads\\other.zip', 114);
+        ok('evidence import: unrecognised zip refused', r && r.notRecognised === true && toasts.some(([m, k]) => k === 'error' && /not a recognised/.test(m)));
+
+        // link fallback without the case page helper
+        delete win.viperLinkEvidenceToPhoneImport;
+        ok('link fallback: writes viperCaseEvidence', mod.linkEvidence('115', { id: 'i-u', sourceTool: 'cellebrite', ufdxPath: 'E:\\UFED\\EvidenceCollection.ufdx' }) === true
+            && writes.includes('viperCaseEvidence') && store['T-1'].find(e => e.id === 115).cellebriteImport.importId === 'i-u');
+        ok('link fallback: unknown evidence id → false', mod.linkEvidence('999', { id: 'x' }) === false);
+
+        // inspectPath without IPC
+        delete mod.inspectPath;
+        const noIpc = await mod.inspectPath('D:\\x.zip');
+        ok('inspectPath: no IPC → noIpc (no toast)', noIpc && noIpc.success === false && noIpc.noIpc === true);
+
+        mod.data.imports = savedImports;
+        win.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+    }
+
+    // ── case-detail zip panel helpers (extracted and run) ─────────────────
+    {
+        const cdSrc = read('case-detail-with-analytics.html');
+        const a = cdSrc.indexOf('const EV_PHONE_INNER_RE');
+        const b = cdSrc.indexOf('function _evPhoneBanner');
+        const ctx = vm.createContext({});
+        vm.runInContext(cdSrc.slice(a, b) + '\nthis.isPhone = _evZipIsPhoneExtraction; this.isWithheld = _evIsWithheldEntry; this.RE = EV_PHONE_INNER_RE;', ctx);
+        ok('panel: wrapper with inner _files_full.zip is a phone extraction',
+            ctx.isPhone({ type: 'phone' }, { name: 'X.zip' }, [{ name: 'X_files_full.zip', kind: 'zip' }, { name: 'X_keychain.plist' }]));
+        ok('panel: BFU inner zip too', ctx.isPhone({ type: 'other' }, { name: 'X.zip' }, [{ name: 'sub/X_files_bfu.zip' }]));
+        ok('panel: direct *_files_full.zip file', ctx.isPhone({}, { path: 'D:\\x\\SER_files_full.zip' }, []));
+        ok('panel: linked item', ctx.isPhone({ type: 'other', cellebriteImport: { importId: 'z' } }, { name: 'a.zip' }, []));
+        ok('panel: CyberTip zip is not', !ctx.isPhone({ type: 'ncmecCybertip' }, { name: 'tip.zip' }, [{ name: 'media.zip', kind: 'zip' }, { name: 'r.pdf' }]));
+        ok('panel: nested _files_full.zip inside a nested zip does not count', !ctx.isPhone({}, { name: 'a.zip' }, [{ name: 'X_files_full.zip', inZip: 'b.zip' }]));
+        ok('panel: keychain withheld', ctx.isWithheld({ name: 'SER_keychain.plist' }) && ctx.isWithheld({ name: 'dir/ks/keystore.bin' }));
+        ok('panel: hash report not withheld', !ctx.isWithheld({ name: 'SER-FFS-Hashes.txt' }));
+    }
+
     // ── static wiring ─────────────────────────────────────────────────────
     const ui = read('modules', 'cellebrite', 'cellebrite-ui.js');
     ok('ui: progress overlay is tool-neutral', /Phone Extraction Import/.test(ui) && !/>\s*Cellebrite Import\s*</.test(ui));
@@ -265,8 +398,17 @@ ok('facts: free space unknown → null', f2.freeBytes === null);
     ok('case-detail: GrayKey record opens the tab', /evidence\.type === 'graykeyExtraction'\) && evidence\.cellebriteImport/.test(cd));
     ok('case-detail: picker keeps Type in step with the file', /const wantType = isGk \? 'graykeyExtraction' : 'cellebriteExtraction'/.test(cd));
     for (const [name, file] of [['x-warrant', ['modules', 'x-warrant', 'x-warrant-module.js']], ['bittorrent', ['modules', 'bittorrent', 'bittorrent-module.js']]]) {
-        ok(`${name}: phone extractions not scanned as linked evidence`, /ev\.type === 'cellebriteExtraction' \|\| ev\.type === 'graykeyExtraction'\) continue/.test(read(...file)));
+        ok(`${name}: phone extractions not scanned as linked evidence`, /ev\.type === 'cellebriteExtraction' \|\| ev\.type === 'graykeyExtraction'\s*\|\| \(ev\.cellebriteImport && ev\.cellebriteImport\.importId\)\) continue/.test(read(...file)));
     }
+    ok('preload: cellebriteInspectPath', /cellebriteInspectPath:\s*\(data\)\s*=>\s*ipcRenderer\.invoke\('cellebrite-inspect-path', data\)/.test(pre));
+    const cm = read('modules', 'cellebrite', 'cellebrite-main.js');
+    ok('main: inspect-path handler + shared inspector', /ipcMain\.handle\('cellebrite-inspect-path'/.test(cm) && /return await inspectPhoneSource\(result\.filePaths\[0\]\)/.test(cm));
+    ok('ui: evidence finder hydrated on both layouts', (ui.match(/this\._hydrateEvidenceFound\(root\)/g) || []).length === 2 && (ui.match(/data-cb-evidence-found/g) || []).length >= 3);
+    ok('case-detail: link helper on window', /window\.viperLinkEvidenceToPhoneImport = viperLinkEvidenceToPhoneImport/.test(cd)
+        && /function viperLinkEvidenceToPhoneImport\(evidenceId, link\)[\s\S]{0,600}allEvidence\[currentCase\.caseNumber\] = caseEvidence/.test(cd));
+    ok('case-detail: zip panel banner hands the file to the tab', /mod\.ui\.importFromEvidence\(zipPath, ev \? ev\.id : null\)/.test(cd) && /\$\{phoneBanner\}/.test(cd));
+    ok('case-detail: inner phone zip error hidden in the panel', /!\(st\.phone && n && EV_PHONE_INNER_RE\.test/.test(cd));
+    ok('case-detail: withheld files never viewed', /if \(st\.phone && _evIsWithheldEntry\(e\)\) return;/.test(cd) && /data-ev-withheld/.test(cd));
 
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);

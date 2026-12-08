@@ -601,6 +601,39 @@ function freeSpaceFor(targetDir) {
     return Number.MAX_SAFE_INTEGER;
 }
 
+/**
+ * Describe a phone-extraction source file (Cellebrite .ufdx or GrayKey .zip)
+ * in the same shape pick-bundle returns. Used by the file dialog and by
+ * extractions that are already on the Evidence tab. A zip is only read as far
+ * as its central directory and the small hash sidecars.
+ */
+async function inspectPhoneSource(picked) {
+    if (/\.zip$/i.test(picked)) {
+        const det = await GrayKey.detectGrayKey(picked);
+        if (!det.success) return { success: false, error: det.error || 'Could not read the zip file.' };
+        if (!det.isGrayKey) {
+            return { success: false, notRecognised: true, error: 'This zip is not a recognised GrayKey phone extraction. Pick a Cellebrite .ufdx or a GrayKey export (.zip).' };
+        }
+        let freeBytes = null;
+        try { freeBytes = freeSpaceFor(path.resolve('cases')); } catch (_) {}
+        return {
+            success: true,
+            sourceTool: 'graykey',
+            sourcePath: picked,
+            parentDir: path.dirname(picked),
+            bundleSize: det.outerSize || 0,
+            detection: det,
+            stagingBytes: {
+                imported: GrayKey.stagingBytesNeeded(det, 'imported'),
+                referenced: GrayKey.stagingBytesNeeded(det, 'referenced'),
+            },
+            freeBytes,
+        };
+    }
+    const ufdxPath = picked;
+    return { success: true, sourceTool: 'cellebrite', ufdxPath, parentDir: path.dirname(ufdxPath), bundleSize: sumBundleSize(ufdxPath) };
+}
+
 function writeLogLine(logPath, line) {
     try {
         fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`, 'utf-8');
@@ -726,35 +759,24 @@ function registerIpc(ipcMain) {
             if (result.canceled || !result.filePaths?.length) {
                 return { success: false, cancelled: true };
             }
-            const picked = result.filePaths[0];
-            if (/\.zip$/i.test(picked)) {
-                const det = await GrayKey.detectGrayKey(picked);
-                if (!det.success) return { success: false, error: det.error || 'Could not read the zip file.' };
-                if (!det.isGrayKey) {
-                    return { success: false, notRecognised: true, error: 'This zip is not a recognised GrayKey phone extraction. Pick a Cellebrite .ufdx or a GrayKey export (.zip).' };
-                }
-                let freeBytes = null;
-                try { freeBytes = freeSpaceFor(path.resolve('cases')); } catch (_) {}
-                return {
-                    success: true,
-                    sourceTool: 'graykey',
-                    sourcePath: picked,
-                    parentDir: path.dirname(picked),
-                    bundleSize: det.outerSize || 0,
-                    detection: det,
-                    stagingBytes: {
-                        imported: GrayKey.stagingBytesNeeded(det, 'imported'),
-                        referenced: GrayKey.stagingBytesNeeded(det, 'referenced'),
-                    },
-                    freeBytes,
-                };
-            }
-            const ufdxPath = picked;
-            const parentDir = path.dirname(ufdxPath);
-            const bundleSize = sumBundleSize(ufdxPath);
-            return { success: true, sourceTool: 'cellebrite', ufdxPath, parentDir, bundleSize };
+            return await inspectPhoneSource(result.filePaths[0]);
         } catch (e) {
             console.error('[Cellebrite] pick-bundle error:', e);
+            return { success: false, error: e.message };
+        }
+    });
+
+    // ── inspect-path: same answer as pick-bundle, for a file already on the
+    // Evidence tab (no dialog). Only .ufdx / .zip; nothing is opened beyond
+    // the zip's central directory and its small hash sidecars.
+    ipcMain.handle('cellebrite-inspect-path', async (event, { filePath } = {}) => {
+        try {
+            const p = String(filePath || '');
+            if (!p || !/\.(zip|ufdx)$/i.test(p)) return { success: false, notRecognised: true, error: 'Not a .ufdx or .zip file.' };
+            if (!path.isAbsolute(p)) return { success: false, error: 'Path must be absolute.' };
+            if (!fs.existsSync(p)) return { success: false, missing: true, error: 'The file is not where it was added from: ' + p };
+            return await inspectPhoneSource(p);
+        } catch (e) {
             return { success: false, error: e.message };
         }
     });
@@ -1899,5 +1921,5 @@ module.exports = {
     registerIpc,
     setSecurityManager,
     setSourceFingerprint,
-    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
+    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
 };

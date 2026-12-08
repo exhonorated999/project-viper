@@ -203,6 +203,29 @@ const andSha = sha256(andBuf);
 fs.writeFileSync(andZip + '.sha256', andSha + '  ' + andName + '\n');
 
 (async () => {
+    // ═══ inspect-path (extraction already on the Evidence tab) ═════════
+    console.log('\n[inspect-path]');
+    {
+        const ip = await call('cellebrite-inspect-path', { filePath: iosWrapper });
+        ok('inspect: wrapper recognised as GrayKey', ip && ip.success && ip.sourceTool === 'graykey' && ip.sourcePath === iosWrapper, ip && ip.error);
+        ok('inspect: same shape as pick (detection + staging bytes)', ip && ip.detection && ip.detection.kind === 'wrapper'
+            && ip.stagingBytes && ip.stagingBytes.imported > 0 && ip.parentDir === path.dirname(iosWrapper));
+        ok('inspect: keychain listed as withheld', ip && (ip.detection.withheld || []).some(w => /keychain/i.test(w)));
+        const ia = await call('cellebrite-inspect-path', { filePath: andZip });
+        ok('inspect: direct Android zip', ia && ia.success && ia.detection && ia.detection.kind === 'direct' && ia.detection.platform === 'android');
+        const plainZip = path.join(WORK, 'not-a-phone.zip');
+        makeZip(plainZip, [['report.pdf', '%PDF-1.4 synthetic']]);
+        const np = await call('cellebrite-inspect-path', { filePath: plainZip });
+        ok('inspect: ordinary zip → notRecognised', np && np.success === false && np.notRecognised === true);
+        const gone = await call('cellebrite-inspect-path', { filePath: path.join(WORK, 'gone.zip') });
+        ok('inspect: missing file → missing', gone && gone.success === false && gone.missing === true);
+        const pdf = await call('cellebrite-inspect-path', { filePath: path.join(WORK, 'x.pdf') });
+        ok('inspect: other extension refused', pdf && pdf.success === false && pdf.notRecognised === true);
+        const rel = await call('cellebrite-inspect-path', { filePath: 'relative\\x.zip' });
+        ok('inspect: relative path refused', rel && rel.success === false && /absolute/i.test(rel.error || ''));
+        ok('inspect: helper exported', typeof CbMain._internals.inspectPhoneSource === 'function');
+    }
+
     // ═══ iOS ════════════════════════════════════════════════════════════
     console.log('\n[iOS wrapper → other drive]');
     const r = await call('cellebrite-import', {

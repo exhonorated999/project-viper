@@ -62,12 +62,14 @@ class CellebriteUI {
         if (imports.length === 0) {
             root.innerHTML = this.renderEmptyState();
             this.wireEmptyStateEvents(root);
+            this._hydrateEvidenceFound(root);
             return;
         }
 
         root.innerHTML = `
             <div class="cellebrite-shell flex flex-col h-full">
                 ${this.renderTopBar(imports)}
+                <div id="cbEvidenceFound" data-cb-evidence-found class="flex-shrink-0"></div>
                 ${this.renderSubTabBar()}
                 <div class="cellebrite-pane flex-1 overflow-auto p-6" id="cellebritePane">
                     ${this.renderActivePane()}
@@ -75,6 +77,7 @@ class CellebriteUI {
             </div>
         `;
         this.wireMainEvents(root);
+        this._hydrateEvidenceFound(root);
 
         // Kick off lazy load for the active sub-tab.
         this._hydrateActivePane();
@@ -112,8 +115,159 @@ class CellebriteUI {
                         keystore files are never opened.
                     </p>
                 </div>
+                <div id="cbEvidenceFound" data-cb-evidence-found class="mt-6 text-left"></div>
             </div>
         `;
+    }
+
+    // ─── Phone extractions already on the Evidence tab ──────────────────
+    // An officer may file the extraction on the Evidence tab first (any
+    // type — "Cell Phone Extraction", a ZIP, a Point-to item). Those files
+    // are offered here for import; nothing is read until the officer clicks
+    // Import, apart from the zip's central directory (to recognise it).
+    static get EV_FOUND_CAP() { return 20; }
+
+    _evPhoneType(type) {
+        return /^(phone|cellphone|cellPhone|mobile|cellebriteExtraction|graykeyExtraction)$/i.test(String(type || ''));
+    }
+
+    async _inspectCandidate(c, fresh) {
+        if (!this._evInspect) this._evInspect = new Map();
+        const hit = this._evInspect.get(c.path);
+        if (!fresh && hit && (hit.r.success || hit.r.notRecognised || Date.now() - hit.at < 30000)) return hit.r;
+        let r;
+        try { r = await this.module.inspectPath(c.path); }
+        catch (e) { r = { success: false, error: (e && e.message) || String(e) }; }
+        if (!r) r = { success: false, error: 'No answer from VIPER.' };
+        this._evInspect.set(c.path, { r, at: Date.now() });
+        return r;
+    }
+
+    /**
+     * Pure: which inspected candidates to show. Not-a-phone zips are dropped;
+     * read errors are shown only for items filed as a phone extraction or a
+     * .ufdx (a CyberTip ZIP that can't be read is not this tab's business).
+     */
+    _evidenceFoundRows(pairs) {
+        const out = [];
+        for (const { c, r } of (pairs || [])) {
+            if (!c || !r) continue;
+            if (r.success) { out.push({ c, r, ok: true }); continue; }
+            if (r.notRecognised) continue;
+            if (c.kind === 'ufdx' || this._evPhoneType(c.type)) out.push({ c, r, ok: false });
+        }
+        return out;
+    }
+
+    /** Pure: HTML for the "Found on the Evidence tab" block. */
+    _evidenceFoundHtml(rows, emptyState) {
+        if (!rows || !rows.length) return '';
+        const items = rows.map((row, i) => {
+            const { c, r } = row;
+            const fileName = String(c.path).split(/[\\/]/).pop();
+            const tag = c.tag ? `<span class="text-viper-cyan font-mono text-xs">${this.escape(c.tag)}</span>` : '';
+            if (!row.ok) {
+                const why = r.noIpc ? 'Restart VIPER to import evidence files from this tab.'
+                    : r.missing ? 'The file is not where it was added from — reconnect the drive it is on.'
+                    : ('Could not read it: ' + (r.error || 'unknown error'));
+                return `
+                    <div class="flex items-center justify-between gap-3 py-2 border-b border-white/5 text-sm" data-cb-ev-row="${i}" data-cb-ev-error>
+                        <span class="min-w-0 break-all">📱 ${tag} <span class="text-gray-300">${this.escape(fileName)}</span>
+                            <span class="block text-xs text-viper-orange">⚠ ${this.escape(why)}</span></span>
+                    </div>`;
+            }
+            const gk = r.sourceTool === 'graykey';
+            const det = r.detection || {};
+            const platform = gk ? (det.platform === 'ios' ? 'ios' : 'android') : 'android';
+            const icon = gk ? (platform === 'ios' ? '🍎' : '🤖') : '📱';
+            const tool = gk ? `GrayKey · ${platform === 'ios' ? 'iOS' : 'Android'}` : 'Cellebrite';
+            const size = r.bundleSize ? ` · ${this.escape(this.fmtBytes(r.bundleSize))}` : '';
+            return `
+                <div class="flex items-center justify-between gap-3 py-2 border-b border-white/5 text-sm" data-cb-ev-row="${i}">
+                    <span class="min-w-0 break-all">${icon} ${tag} <span class="text-gray-200">${this.escape(fileName)}</span>
+                        <span class="text-xs text-gray-500">— ${this.escape(tool)}${size}</span></span>
+                    <button class="cb-btn px-3 py-1.5 rounded text-sm bg-viper-orange/20 hover:bg-viper-orange/30 border border-viper-orange text-viper-orange font-medium flex-shrink-0"
+                            data-cb-ev-import="${i}" title="Read this extraction here and link it to its Evidence item">Import</button>
+                </div>`;
+        }).join('');
+        const n = rows.length;
+        const head = emptyState
+            ? `<div class="text-sm font-semibold text-white mb-1">Found on the Evidence tab</div>
+               <div class="text-xs text-gray-400 mb-2">${n === 1 ? 'This phone extraction is' : 'These phone extractions are'} filed on this case's Evidence tab but not loaded here yet.</div>`
+            : `<div class="text-xs text-gray-300 mb-1">📱 On the Evidence tab, not loaded here yet:</div>`;
+        const wrapCls = emptyState
+            ? 'rounded-lg border border-viper-cyan/30 bg-viper-cyan/5 p-4'
+            : 'px-4 py-2 border-b border-viper-cyan/20 bg-viper-cyan/5';
+        return `<div class="${wrapCls}" data-cb-evidence-found-list>${head}${items}</div>`;
+    }
+
+    async _hydrateEvidenceFound(root) {
+        const slot = root && root.querySelector && root.querySelector('[data-cb-evidence-found]');
+        if (!slot) return;
+        const tok = this._evFoundTok = (this._evFoundTok || 0) + 1;
+        let cands = [];
+        try { cands = (this.module.evidenceCandidates ? this.module.evidenceCandidates() : []).slice(0, CellebriteUI.EV_FOUND_CAP); }
+        catch (_) { cands = []; }
+        if (!cands.length) { slot.innerHTML = ''; return; }
+        const emptyState = !(this.module.data.imports || []).length;
+        if (emptyState) slot.innerHTML = '<div class="text-xs text-gray-500">Checking the Evidence tab for phone extractions…</div>';
+        const pairs = [];
+        for (const c of cands) {
+            const r = await this._inspectCandidate(c);
+            if (tok !== this._evFoundTok || !slot.isConnected) return;
+            pairs.push({ c, r });
+        }
+        const rows = this._evidenceFoundRows(pairs);
+        slot.innerHTML = this._evidenceFoundHtml(rows, emptyState);
+        slot.onclick = (ev) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('[data-cb-ev-import]') : null;
+            if (!btn) return;
+            const row = rows[Number(btn.getAttribute('data-cb-ev-import'))];
+            if (!row) return;
+            btn.disabled = true;
+            this.importFromEvidence(row.c.path, row.c.evidenceId).finally(() => { try { btn.disabled = false; } catch (_) {} });
+        };
+    }
+
+    /**
+     * Import a file that is already on the Evidence tab, then record on that
+     * Evidence item which import it became. If it was imported before, the
+     * existing import is linked and shown instead of reading it twice.
+     */
+    async importFromEvidence(filePath, evidenceId) {
+        const p = String(filePath || '');
+        if (!p) return { success: false, error: 'no file' };
+        const norm = (s) => String(s || '').replace(/\//g, '\\').toLowerCase();
+        const evId = evidenceId != null && evidenceId !== '' ? String(evidenceId) : '';
+        const existing = (this.module.data.imports || []).find(i => i
+            && [i.originalSourcePath, i.originalUfdxPath, i.ufdxPath].some(x => x && norm(x) === norm(p)));
+        if (existing) {
+            if (evId) this.module.linkEvidence(evId, existing);
+            this.module.setActiveImport(existing.id);
+            if (typeof viperToast === 'function') viperToast('This extraction is already loaded — showing it.', 'info');
+            return { success: true, importId: existing.id, existing: true };
+        }
+        let c = null;
+        try { c = (this.module.evidenceCandidates() || []).find(x => norm(x.path) === norm(p) && (!evId || x.evidenceId === evId)); } catch (_) {}
+        if (!c) c = { path: p, evidenceId: evId, tag: '', kind: /\.ufdx$/i.test(p) ? 'ufdx' : 'zip' };
+        const picked = await this._inspectCandidate(c, true);
+        if (!picked || !picked.success) {
+            if (typeof viperToast === 'function') {
+                viperToast(picked && picked.notRecognised
+                    ? 'This file is not a recognised Cellebrite or GrayKey phone extraction.'
+                    : ('Could not open the extraction: ' + ((picked && picked.error) || 'unknown error')), 'error');
+            }
+            return picked || { success: false, error: 'unknown' };
+        }
+        // The file is already held by its Evidence item — read it where it is
+        // (a GrayKey wrapper is still unpacked; the confirm step says so).
+        const r = await this.onImportClick({ picked, sourceMode: 'referenced', evidenceTag: c.tag || null });
+        if (r && r.success && c.evidenceId) {
+            const imp = (this.module.data.imports || []).find(i => i && i.id === r.importId);
+            if (imp) this.module.linkEvidence(c.evidenceId, imp);
+            this.module.render();
+        }
+        return r;
     }
 
     // ─── Per-row flag button helper (used in Phase 1.3 panes) ───────────

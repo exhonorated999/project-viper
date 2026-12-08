@@ -12162,6 +12162,39 @@
             }, auditExtra || {}));
         }
 
+        // The Phone Extractions tab imported a file that was already on the
+        // Evidence tab: record which import it became, in memory AND in
+        // storage (a later save writes the in-memory list back).
+        function viperLinkEvidenceToPhoneImport(evidenceId, link) {
+            if (!currentCase || evidenceId == null || !link || !link.importId) return false;
+            const ev = (Array.isArray(caseEvidence) ? caseEvidence : []).find(e => e && String(e.id) === String(evidenceId));
+            if (!ev) return false;
+            const prev = ev.cellebriteImport;
+            ev.cellebriteImport = Object.assign({}, link);
+            try {
+                const allEvidence = _lsParse('viperCaseEvidence', {});
+                _provStampEdits('viperCaseEvidence', caseEvidence);
+                allEvidence[currentCase.caseNumber] = caseEvidence;
+                localStorage.setItem('viperCaseEvidence', JSON.stringify(allEvidence));
+            } catch (e) {
+                ev.cellebriteImport = prev;
+                console.warn('[Evidence] could not link phone import:', e);
+                return false;
+            }
+            try {
+                audit('evidence_linked_phone_import', {
+                    case_number: currentCase.caseNumber,
+                    case_id: currentCase.id,
+                    evidence_id: ev.id,
+                    tag: ev.tag,
+                    import_id: link.importId,
+                    source_tool: link.sourceTool || null,
+                });
+            } catch (_) {}
+            return true;
+        }
+        try { window.viperLinkEvidenceToPhoneImport = viperLinkEvidenceToPhoneImport; } catch (_) {}
+
         // ── Removing heavy files from case files after Export to DA ─────────
         // Every Export to DA reports, per Evidence folder, how many files
         // actually went into the ZIP. Each evidence item is stamped with that
@@ -15548,7 +15581,8 @@
                 _evZipRevoke(pid);
                 const st = _evZipState[pid] = {
                     zipPath: file.path, entries: [], nestedErrors: [], csam: _evZipIsCsam(evidence),
-                    urls: {}, error: '', locked: false
+                    urls: {}, error: '', locked: false,
+                    evidenceId: evidence.id, phone: false
                 };
                 let res;
                 try {
@@ -15569,6 +15603,7 @@
                     st.entries = Array.isArray(res.entries) ? res.entries : [];
                     st.nestedErrors = Array.isArray(res.nestedErrors) ? res.nestedErrors : [];
                 }
+                st.phone = _evZipIsPhoneExtraction(evidence, file, st.entries);
                 _renderEvidenceZipPanel(pid);
                 // The report opens by itself: the newer IDS download keeps it in
                 // a report ZIP inside this one, so that is looked for first.
@@ -15578,12 +15613,79 @@
             }
         }
 
+        // A GrayKey phone extraction filed as a plain ZIP: the file system
+        // sits in a *_files_full.zip / *_files_bfu.zip inside it, far too big
+        // for this panel. Such ZIPs are read on the Phone Extractions tab.
+        const EV_PHONE_INNER_RE = /(?:^|\/)[^/]+_files_(full|bfu)\.zip$/i;
+        const EV_PHONE_WITHHELD_RE = /(keychain|keystore|passcode|password|memory|\.dmp$)/i;
+
+        function _evIsWithheldEntry(e) {
+            const base = String((e && e.name) || '').replace(/\\/g, '/').split('/').pop();
+            return !!base && EV_PHONE_WITHHELD_RE.test(base);
+        }
+
+        function _evZipIsPhoneExtraction(evidence, file, entries) {
+            if (evidence && (evidence.type === 'graykeyExtraction' || evidence.type === 'cellebriteExtraction'
+                || (evidence.cellebriteImport && evidence.cellebriteImport.importId))) return true;
+            const name = String((file && (file.name || file.path)) || '').replace(/\\/g, '/');
+            if (EV_PHONE_INNER_RE.test(name)) return true;
+            return Array.isArray(entries) && entries.some(e => e && !e.inZip && EV_PHONE_INNER_RE.test(String(e.name || '')));
+        }
+
+        function _evPhoneBanner(pid) {
+            const st = _evZipState[pid];
+            if (!st || !st.phone) return '';
+            const ev = (Array.isArray(caseEvidence) ? caseEvidence : []).find(e => e && String(e.id) === String(st.evidenceId));
+            const linked = !!(ev && ev.cellebriteImport && ev.cellebriteImport.importId);
+            return `
+                <div class="mb-3 p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-sm text-emerald-100 leading-relaxed" data-ev-phone-banner>
+                    📱 <strong>Phone extraction.</strong> ${linked
+                        ? 'It is loaded on the Phone Extractions tab — contacts, messages, calls and media, in the same layout as Cellebrite and Datapilot.'
+                        : 'Read it on the Phone Extractions tab — contacts, messages, calls and media, in the same layout as Cellebrite and Datapilot. The file stays where it is; credential files (keychain / keystore) are never opened.'}
+                    <div class="mt-2">
+                        <button onclick="_evOpenPhoneExtraction('${pid}')" data-ev-phone-open
+                                class="px-3 py-1.5 rounded text-xs font-semibold bg-viper-orange/20 hover:bg-viper-orange/30 border border-viper-orange text-viper-orange transition-colors">
+                            ${linked ? 'Open on Phone Extractions tab' : 'Import on Phone Extractions tab'}
+                        </button>
+                    </div>
+                </div>`;
+        }
+
+        async function _evOpenPhoneExtraction(pid) {
+            const st = _evZipState[pid];
+            if (!st) return;
+            const ev = (Array.isArray(caseEvidence) ? caseEvidence : []).find(e => e && String(e.id) === String(st.evidenceId));
+            const importId = ev && ev.cellebriteImport && ev.cellebriteImport.importId;
+            const zipPath = st.zipPath;
+            ensureCaseModule('cellebrite');
+            if (typeof renderTabs === 'function') renderTabs();
+            window.cellebriteModule = null;
+            renderTabContent('cellebrite');
+            try {
+                await _evWaitFor(() => window.cellebriteModule && window.cellebriteModule.ui
+                    && typeof window.cellebriteModule.ui.importFromEvidence === 'function'
+                    && window.cellebriteModule.data && Array.isArray(window.cellebriteModule.data.imports), 10000);
+            } catch (_) {
+                viperToast('The Phone Extractions tab did not open in time.', 'error');
+                return;
+            }
+            const mod = window.cellebriteModule;
+            if (importId && mod.data.imports.some(i => i && i.id === importId)) {
+                mod.setActiveImport(importId);
+                return;
+            }
+            try { await mod.ui.importFromEvidence(zipPath, ev ? ev.id : null); }
+            catch (e) { viperToast('Import failed: ' + ((e && e.message) || e), 'error'); }
+        }
+        try { window._evOpenPhoneExtraction = _evOpenPhoneExtraction; } catch (_) {}
+
         function _renderEvidenceZipPanel(pid) {
             const el = document.getElementById(pid);
             const st = _evZipState[pid];
             if (!el || !st) return;
+            const phoneBanner = _evPhoneBanner(pid);
             if (st.error) {
-                el.innerHTML = `<div class="bg-viper-orange/10 border border-viper-orange/30 rounded-lg p-3 text-sm text-viper-orange">${st.locked ? '🔒' : '⚠'} ${_evEsc(st.error)}</div>`;
+                el.innerHTML = `${phoneBanner}<div class="bg-viper-orange/10 border border-viper-orange/30 rounded-lg p-3 text-sm text-viper-orange">${st.locked ? '🔒' : '⚠'} ${_evEsc(st.error)}</div>`;
                 return;
             }
             const files = st.entries.filter(e => e && e.kind !== 'zip');
@@ -15593,7 +15695,9 @@
                     ⚠ <strong>Reported media.</strong> This ZIP may contain child sexual abuse material. Nothing inside it is shown until you click <strong>View</strong> on that file.
                     Files are read into memory only — nothing is unpacked to disk, and the ZIP itself is kept exactly as received.
                 </div>` : '';
-            const nested = st.nestedErrors.map(n => `
+            const nested = st.nestedErrors
+                .filter(n => !(st.phone && n && EV_PHONE_INNER_RE.test(String(n.name || '').replace(/\\/g, '/'))))
+                .map(n => `
                 <div class="mb-2 text-xs text-viper-orange">⚠ Could not open ${_evEsc(n.name)} inside this ZIP: ${_evEsc(n.error)}</div>`).join('');
             const rows = [];
             for (let i = 0; i < st.entries.length && rows.length < EV_ZIP_ROW_CAP; i++) {
@@ -15603,9 +15707,10 @@
                 const icon = EV_ZIP_ICONS[e.kind] || EV_ZIP_ICONS.other;
                 if (e.kind === 'zip') {
                     const n = st.entries.filter(c => c && c.inZip === e.name).length;
+                    const phoneFs = st.phone && EV_PHONE_INNER_RE.test(name.replace(/\\/g, '/'));
                     rows.push(`
                         <div class="flex items-center justify-between gap-2 py-2 border-b border-white/5 text-sm">
-                            <span class="min-w-0 break-all">${icon} <span class="text-white">${_evEsc(name)}</span> <span class="text-xs text-gray-500">— ${n} file${n !== 1 ? 's' : ''} inside</span></span>
+                            <span class="min-w-0 break-all">${icon} <span class="text-white">${_evEsc(name)}</span> <span class="text-xs text-gray-500">— ${phoneFs ? 'phone file system, read on the Phone Extractions tab' : `${n} file${n !== 1 ? 's' : ''} inside`}</span></span>
                             <span class="text-xs text-gray-500 flex-shrink-0">${formatFileSize(e.size || 0)}</span>
                         </div>`);
                     continue;
@@ -15617,7 +15722,9 @@
                             <span class="min-w-0 break-all" title="${_evEsc(name)}">${icon} ${_evEsc(shown)}</span>
                             <span class="flex items-center gap-2 flex-shrink-0">
                                 <span class="text-xs text-gray-500">${formatFileSize(e.size || 0)}</span>
-                                ${EV_ZIP_VIEWABLE[e.kind]
+                                ${(st.phone && _evIsWithheldEntry(e))
+                                    ? `<span class="text-xs text-emerald-300" data-ev-withheld title="Credential material — VIPER never opens it">🔒 Not opened</span>`
+                                    : EV_ZIP_VIEWABLE[e.kind]
                                     ? `<button id="${pid}_b${i}" onclick="_evZipView('${pid}', ${i})" class="px-3 py-1 rounded text-xs bg-viper-cyan/20 text-viper-cyan hover:bg-viper-cyan/30 transition-colors">View</button>`
                                     : `<span class="text-xs text-gray-600">No preview</span>`}
                             </span>
@@ -15628,6 +15735,7 @@
             const capped = files.length > EV_ZIP_ROW_CAP
                 ? `<div class="text-xs text-gray-500 pt-2">Showing the first ${EV_ZIP_ROW_CAP} of ${files.length} files.</div>` : '';
             el.innerHTML = `
+                ${phoneBanner}
                 ${warn}
                 <div class="text-xs text-gray-400 mb-2">📦 ${files.length} file${files.length !== 1 ? 's' : ''} inside · ${formatFileSize(topBytes)}</div>
                 ${nested}
@@ -15641,6 +15749,7 @@
             const btn = document.getElementById(pid + '_b' + i);
             if (!st || !slot || !st.entries[i]) return;
             const e = st.entries[i];
+            if (st.phone && _evIsWithheldEntry(e)) return; // credential material is never opened
             const tok = slot._evTok = (slot._evTok || 0) + 1;
             if (st.urls[i]) { try { URL.revokeObjectURL(st.urls[i]); } catch (_) {} delete st.urls[i]; }
             if (slot.dataset.open === '1') {

@@ -142,7 +142,8 @@
                 getSourceFileName,
                 getSectionConfigs,
                 getSourceSpec,
-                getItemCitation
+                getItemCitation,
+                prepareBundle
             } = opts || {};
 
             const imp = (typeof getActiveImport === 'function') ? getActiveImport() : null;
@@ -162,10 +163,28 @@
             this._toast(`Building flag bundle (${total} item${total === 1 ? '' : 's'})…`, 'info');
 
             try {
+                // 0. Mint a bundle label/id (a prepareBundle hook writes into
+                //    the bundle folder before the report is built)
+                const bundleLabel = this.nextBundleLabel(caseNumber, evidenceKind, bundlePrefix);
+                const bundleId    = `${(bundlePrefix || 'WR').toLowerCase()}_${Date.now()}`;
+                const generatedAt = new Date().toISOString();
+
                 // 1. Resolve flag keys → full data objects
                 const resolved = (typeof resolveFlags === 'function')
                     ? await resolveFlags(imp)
                     : {};
+
+                // 1b. Optional: copy files into the bundle (e.g. flagged
+                //     pictures/videos). Returns { files:[{name,path,size,type}] }.
+                let extraFiles = [];
+                if (typeof prepareBundle === 'function') {
+                    const prep = await prepareBundle({ imp, caseNumber, bundleId, resolved });
+                    if (prep && prep.abort) {
+                        this._toast(prep.error || 'Push cancelled.', 'error');
+                        return { success: false, error: prep.error || 'Push cancelled' };
+                    }
+                    if (prep && Array.isArray(prep.files)) extraFiles = prep.files.filter(f => f && f.path);
+                }
 
                 // 2. Build section configs (per-module)
                 const sectionConfigs = (typeof getSectionConfigs === 'function')
@@ -186,11 +205,6 @@
                     sections[cfg.id] = Array.isArray(cfg.items) ? cfg.items : [];
                     return out;
                 });
-
-                // 4. Mint a bundle label/id
-                const bundleLabel = this.nextBundleLabel(caseNumber, evidenceKind, bundlePrefix);
-                const bundleId    = `${(bundlePrefix || 'WR').toLowerCase()}_${Date.now()}`;
-                const generatedAt = new Date().toISOString();
 
                 // 5. IPC: write report.json + report.html
                 const subjectInfo = (typeof getSubjectInfo === 'function')
@@ -239,9 +253,13 @@
                     type: 'digital',
                     description: `${total} flagged item${total === 1 ? '' : 's'} from ${moduleLabel}.` +
                                  (countsSummary ? ` Bundle includes ${countsSummary}.` : ''),
-                    fileCount: 1,
-                    totalSize: 0,
-                    files: [reportHtmlEntry],
+                    fileCount: 1 + extraFiles.length,
+                    totalSize: extraFiles.reduce((s, f) => s + (Number(f.size) || 0), 0),
+                    files: [reportHtmlEntry].concat(extraFiles.map(f => ({
+                        name: f.name, path: f.path, size: Number(f.size) || 0,
+                        type: f.type || 'application/octet-stream',
+                        ...(f.sha256 ? { sha256: f.sha256 } : {})
+                    }))),
                     source: `${moduleLabel} Module`,
                     collectedDate: generatedAt.split('T')[0],
                     createdAt: generatedAt,

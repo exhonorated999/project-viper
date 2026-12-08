@@ -61,6 +61,16 @@ let _security = null;
 function setSecurityManager(sm) { _security = sm; }
 function _isSecActive() { return !!(_security && _security.isEnabled() && _security.isUnlocked()); }
 
+// electron-main's case folder (it can be moved in Settings). Evidence bundles
+// are written there by warrant-export-flags-bundle, so flagged media copied
+// into a bundle must use the same root. Falls back to the relative 'cases'.
+let _casesDirGetter = null;
+function setCasesDirGetter(fn) { _casesDirGetter = typeof fn === 'function' ? fn : null; }
+function _casesRoot() {
+    try { const d = _casesDirGetter && _casesDirGetter(); if (d) return d; } catch (_) {}
+    return 'cases';
+}
+
 // ─── Source Validation fingerprint ──────────────────────────────────────
 // electron-main.js injects its _sourceFingerprint() so the record taken here
 // has exactly the same shape as every other warrant module's. Only the files
@@ -1684,6 +1694,41 @@ function registerIpc(ipcMain) {
             return { success: false, error: e.message || String(e) };
         }
     });
+
+    // ── copy-flagged-media: flagged files → the Evidence bundle folder ───
+    // Items are looked up by id in the import's own index; the renderer
+    // never supplies a path.
+    ipcMain.handle('cellebrite-copy-flagged-media', async (event, opts = {}) => {
+        try { return await copyFlaggedMedia(opts || {}); }
+        catch (e) { return { success: false, error: e.message || String(e) }; }
+    });
+
+    // ── media-thumb: small JPEG preview (data URI) for the PDF report ────
+    ipcMain.handle('cellebrite-media-thumb', async (event, { caseNumber, importId, mediaId } = {}) => {
+        try {
+            const got = _loadMediaItem(caseNumber, importId, mediaId);
+            if (!got.ok) return { success: false, error: got.error, locked: !!got.locked };
+            const item = got.item;
+            if (!THUMB_MIME_RE.test(String(item.mime || ''))) return { success: false, error: 'No preview for this file type' };
+            if ((Number(item.size) || 0) > THUMB_SRC_CAP) return { success: false, error: 'Too large to preview' };
+            if (!item.sourceZip || !fs.existsSync(item.sourceZip)) return { success: false, error: 'The phone dump is not on disk at its recorded location.' };
+            const buf = await _withDumpReader(item.sourceZip, async (reader) => {
+                const stm = await reader.openStream(item.rawEntryName);
+                if (!stm) return null;
+                const parts = [];
+                await new Promise((resolve, reject) => {
+                    stm.on('data', (b) => parts.push(b));
+                    stm.on('error', reject);
+                    stm.on('end', resolve);
+                });
+                return Buffer.concat(parts);
+            });
+            const dataUri = buf ? _thumbDataUri(buf) : null;
+            return dataUri ? { success: true, dataUri } : { success: false, error: 'Could not make a preview' };
+        } catch (e) {
+            return { success: false, error: e.message || String(e) };
+        }
+    });
 }
 
 // ─── Internal helpers (used by import handler) ──────────────────────────
@@ -1920,9 +1965,131 @@ function findFirstByExt(dir, ext) {
     return null;
 }
 
+// ─── Flagged media → Evidence bundle ────────────────────────────────────
+// Copies each flagged picture/video out of the phone dump into
+// <cases>/<case>/Evidence/Cellebrite/<bundleId>/media/ so the evidence item
+// carries the files themselves, not just a list. Streams to disk (a video
+// can be gigabytes). With Field Security on, a file is encrypted in memory
+// (there is no streaming encryption), so files above ENC_COPY_CAP are left
+// out with a reason rather than written in plain text.
+const ENC_COPY_CAP = 512 * 1024 * 1024;
+const THUMB_SRC_CAP = 40 * 1024 * 1024;
+const THUMB_MIME_RE = /^image\/(jpe?g|png|gif|webp|bmp)$/i;
+
+function _thumbDataUri(buf) {
+    try {
+        const { nativeImage } = require('electron');
+        if (!nativeImage || !buf || !buf.length) return null;
+        const img = nativeImage.createFromBuffer(buf);
+        if (!img || img.isEmpty()) return null;
+        const sz = img.getSize();
+        const small = sz.width > 360 ? img.resize({ width: 360, quality: 'good' }) : img;
+        const jpg = small.toJPEG(72);
+        return jpg && jpg.length ? 'data:image/jpeg;base64,' + jpg.toString('base64') : null;
+    } catch (_) { return null; }
+}
+
+function _safeBundleSeg(s, max) {
+    return String(s == null ? '' : s).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, max);
+}
+
+async function copyFlaggedMedia({ caseNumber, importId, bundleId, mediaIds } = {}) {
+    if (!caseNumber || !importId || !bundleId) return { success: false, error: 'caseNumber + importId + bundleId required' };
+    const ids = Array.from(new Set((Array.isArray(mediaIds) ? mediaIds : []).map(String))).filter(Boolean);
+    if (!ids.length) return { success: true, files: [], skipped: [], totalSize: 0 };
+
+    const p = path.join(_importDir(caseNumber, importId), 'parsed', 'media.json');
+    if (!fs.existsSync(p)) return { success: false, error: 'media.json not found for this import' };
+    const r = _secureReadJson(p);
+    if (!r.ok) return { success: false, error: r.error, locked: !!r.locked };
+    const want = new Set(ids);
+    const byId = new Map();
+    for (const it of ((r.data && r.data.items) || [])) if (it && want.has(String(it.id))) byId.set(String(it.id), it);
+
+    const caseSeg = _safeBundleSeg(caseNumber, 120);
+    const mediaDir = path.join(_casesRoot(), caseSeg, 'Evidence', 'Cellebrite', _safeBundleSeg(bundleId, 80), 'media');
+    const enc = _isSecActive();
+
+    // Room for every file we intend to copy, plus a margin.
+    let need = 0;
+    for (const it of byId.values()) {
+        if (enc && (Number(it.size) || 0) > ENC_COPY_CAP) continue;
+        need += Number(it.size) || 0;
+    }
+    const free = freeSpaceFor(mediaDir);
+    if (need && free < need + 200 * 1024 * 1024) {
+        return { success: false, noSpace: true, need, free,
+            error: `Not enough free space to copy the flagged files into the case folder (needs about ${Math.ceil(need / 1048576)} MB, ${Math.floor(free / 1048576)} MB free).` };
+    }
+    fs.mkdirSync(mediaDir, { recursive: true });
+
+    const crypto = require('crypto');
+    const { pipeline, Transform, Writable } = require('stream');
+    const pipe = require('util').promisify(pipeline);
+    const files = [], skipped = [];
+    const usedNames = new Set();
+    let totalSize = 0;
+
+    for (const id of ids) {
+        const item = byId.get(id);
+        if (!item) { skipped.push({ mediaId: id, reason: 'Not in this import\'s media list' }); continue; }
+        const label = item.filename || id;
+        if (!item.sourceZip || !fs.existsSync(item.sourceZip)) {
+            skipped.push({ mediaId: id, filename: label, reason: 'The phone dump was not on disk at its recorded location' });
+            continue;
+        }
+        const size0 = Number(item.size) || 0;
+        if (enc && size0 > ENC_COPY_CAP) {
+            skipped.push({ mediaId: id, filename: label, reason: `Too large to encrypt (${Math.ceil(size0 / 1048576)} MB; Field Security limit ${ENC_COPY_CAP / 1048576} MB) — use 💾 Save copy on the card` });
+            continue;
+        }
+        const wantThumb = THUMB_MIME_RE.test(String(item.mime || '')) && size0 <= THUMB_SRC_CAP;
+        const tmp = path.join(mediaDir, `.part-${crypto.randomBytes(6).toString('hex')}`);
+        try {
+            const out = await _withDumpReader(item.sourceZip, async (reader) => {
+                const stm = await reader.openStream(item.rawEntryName);
+                if (!stm) throw new Error('not found in the phone dump');
+                const h = crypto.createHash('sha256');
+                let size = 0;
+                const keep = (enc || wantThumb) ? [] : null;
+                const tap = new Transform({
+                    transform(chunk, _e, cb) { h.update(chunk); size += chunk.length; if (keep) keep.push(chunk); cb(null, chunk); },
+                });
+                // Encrypted: hold the bytes in memory only; nothing plain hits the disk.
+                const sink = enc
+                    ? new Writable({ write(_c, _e, cb) { cb(); } })
+                    : fs.createWriteStream(tmp);
+                await pipe(stm, tap, sink);
+                return { sha256: h.digest('hex'), size, buf: keep ? Buffer.concat(keep) : null };
+            });
+            const ext = path.extname(item.filename || item.rawEntryName || '');
+            const stem = _safeBundleSeg(path.basename(item.filename || item.rawEntryName || 'media', ext), 80) || 'media';
+            let name = `${out.sha256.slice(0, 12)}__${stem}${_safeBundleSeg(ext, 12)}`;
+            for (let n = 2; usedNames.has(name.toLowerCase()); n++) name = `${out.sha256.slice(0, 12)}__${stem}_${n}${_safeBundleSeg(ext, 12)}`;
+            usedNames.add(name.toLowerCase());
+            const dest = path.join(mediaDir, name);
+            if (enc) fs.writeFileSync(dest, _security.encryptBuffer(out.buf));
+            else fs.renameSync(tmp, dest);
+            const thumb = wantThumb && out.buf ? _thumbDataUri(out.buf) : null;
+            totalSize += out.size;
+            files.push({ mediaId: id, name, relPath: 'media/' + name, path: dest, size: out.size,
+                sha256: out.sha256, encrypted: enc, mime: item.mime || 'application/octet-stream', thumb });
+        } catch (e) {
+            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+            const msg = (e && e.message) || String(e);
+            skipped.push({ mediaId: id, filename: label,
+                reason: /crc/i.test(msg) ? 'Could not be copied cleanly — the bytes do not match the dump\'s own CRC (check it with 🔍 on the card)'
+                    : /ENOSPC/i.test(msg) ? 'The disk filled up while copying' : 'Could not be copied (' + msg + ')' });
+        }
+    }
+    return { success: true, files, skipped, totalSize, encrypted: enc, mediaDir };
+}
+
 module.exports = {
     registerIpc,
     setSecurityManager,
     setSourceFingerprint,
+    setCasesDirGetter,
+    copyFlaggedMedia,
     _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
 };

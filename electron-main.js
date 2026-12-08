@@ -16835,6 +16835,11 @@ try {
   if (typeof Cellebrite.setSourceFingerprint === 'function') {
     Cellebrite.setSourceFingerprint(_sourceFingerprint);
   }
+  if (typeof Cellebrite.setCasesDirGetter === 'function') {
+    // Flagged media is copied into the same Evidence bundle folder that
+    // warrant-export-flags-bundle writes (casesDir can be moved in Settings).
+    Cellebrite.setCasesDirGetter(() => casesDir);
+  }
   console.log('[Cellebrite] Mobile Forensics IPC registered (security wired:',
     typeof Cellebrite.setSecurityManager === 'function', ')');
 } catch (e) {

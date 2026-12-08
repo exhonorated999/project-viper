@@ -427,12 +427,76 @@ class CellebriteModule {
      * Async because Cellebrite rows live on disk (lazy-loaded surface JSONs).
      * Also preloads `device` so `_buildSubjectInfo` (sync) sees the cached blob.
      */
+    /**
+     * Flag keys for iPhone location history. The parsed rows have no ids,
+     * so a key is the time plus the rounded position — stable across loads.
+     */
+    static locVisitKey(v) {
+        return `v:${v && v.start != null ? v.start : ''}:${(+v.lat).toFixed(5)},${(+v.lng).toFixed(5)}`;
+    }
+    static locPointKey(p) {
+        return `p:${p && p.t != null ? p.t : ''}:${(+p.lat).toFixed(5)},${(+p.lng).toFixed(5)}`;
+    }
+
     async _resolveFlagged(imp) {
         const f = (imp && imp.flagged) || {};
-        const out = { contacts: [], calls: [], sms: [], accounts: [], wifi: [], media: [] };
+        const out = { contacts: [], calls: [], sms: [], accounts: [], wifi: [], apps: [], locations: [], media: [] };
 
         // Preload device for sync subject-info builder downstream.
         try { await this.loadSurface(imp.id, 'device'); } catch (_) {}
+
+        if ((f.apps || []).length) {
+            const data = await this.loadSurface(imp.id, 'apps');
+            const set = new Set((f.apps || []).map(String));
+            const list = [...(((data && data.apps) || [])), ...(((data && data.extras) || []))];
+            const seen = new Set();
+            for (const a of list) {
+                const pkg = a && a.packageName;
+                if (!pkg || !set.has(String(pkg)) || seen.has(pkg)) continue;
+                seen.add(pkg);
+                out.apps.push({
+                    packageName: pkg,
+                    displayName: a.displayName || '',
+                    version: a.version || '',
+                    installedAt: a.installedAt || '',
+                    updatedAt: a.updatedAt || '',
+                    state: a.__extraOnDisk ? 'On disk only (not in the installed-apps list)'
+                        : a.hasDataOnDisk ? 'Installed · app data on the phone' : 'Installed',
+                });
+            }
+            out.apps.sort((a, b) => String(a.displayName || a.packageName).localeCompare(String(b.displayName || b.packageName)));
+        }
+
+        if ((f.locations || []).length) {
+            const data = await this.loadSurface(imp.id, 'locations');
+            const set = new Set((f.locations || []).map(String));
+            const num = (v) => (typeof v === 'number' && isFinite(v)) ? v : null;
+            const iso = (t) => (t == null || !isFinite(+t)) ? '' : new Date(+t).toISOString();
+            for (const v of ((data && data.visits) || [])) {
+                if (!v || num(v.lat) == null || num(v.lng) == null) continue;
+                if (!set.has(CellebriteModule.locVisitKey(v))) continue;
+                out.locations.push({
+                    kind: 'Visit', time: iso(v.start), until: iso(v.end), place: v.place || '',
+                    lat: (+v.lat).toFixed(6), lng: (+v.lng).toFixed(6), accuracy: '',
+                    source: 'Local.sqlite (visits)', _t: +v.start || 0,
+                });
+            }
+            for (const p of ((data && data.points) || [])) {
+                if (!p || num(p.lat) == null || num(p.lng) == null) continue;
+                if (!set.has(CellebriteModule.locPointKey(p))) continue;
+                out.locations.push({
+                    kind: 'Point', time: iso(p.t), until: '', place: '',
+                    lat: (+p.lat).toFixed(6), lng: (+p.lng).toFixed(6),
+                    accuracy: p.accuracy != null && isFinite(+p.accuracy) ? `${Math.round(+p.accuracy)} m` : '',
+                    source: p.source || 'Cache.sqlite', _t: +p.t || 0,
+                });
+            }
+            out.locations.sort((a, b) => a._t - b._t);
+            for (const r of out.locations) {
+                r.map = `https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lng}#map=17/${r.lat}/${r.lng}`;
+                delete r._t;
+            }
+        }
 
         if ((f.contacts || []).length) {
             const data = await this.loadSurface(imp.id, 'contacts');
@@ -535,7 +599,7 @@ class CellebriteModule {
                     mime: m.mime || '',
                     size: m.size || 0,
                     capturedAt: m.capturedAt || '',
-                    gps: m.gps ? `${m.gps.lat?.toFixed?.(5)}, ${m.gps.lon?.toFixed?.(5)}` : '',
+                    gps: m.gps ? (() => { const la = +(m.gps.lat ?? m.gps.latitude), lo = +(m.gps.lon ?? m.gps.lng ?? m.gps.longitude); return (isFinite(la) && isFinite(lo)) ? `${la.toFixed(5)}, ${lo.toFixed(5)}` : ''; })() : '',
                     entryPath: m.entryPath || '',
                 });
             }
@@ -722,11 +786,48 @@ class CellebriteModule {
                 emptyText: 'No Wi-Fi networks flagged.',
             },
             {
+                id: 'apps',
+                title: 'Apps',
+                icon: '📦',
+                renderHint: 'table',
+                columns: [
+                    { label: 'App',       field: 'displayName' },
+                    { label: 'Package / Bundle ID', field: 'packageName', type: 'mono' },
+                    { label: 'Version',   field: 'version' },
+                    { label: 'Installed', field: 'installedAt', type: 'date' },
+                    { label: 'Updated',   field: 'updatedAt',   type: 'date' },
+                    { label: 'State',     field: 'state' },
+                ],
+                items: resolved.apps || [],
+                emptyText: 'No apps flagged.',
+            },
+            {
+                id: 'locations',
+                title: 'Locations',
+                icon: '📍',
+                renderHint: 'table',
+                columns: [
+                    { label: 'Kind',      field: 'kind' },
+                    { label: 'Time',      field: 'time',  type: 'date' },
+                    { label: 'Left',      field: 'until', type: 'date' },
+                    { label: 'Place',     field: 'place' },
+                    { label: 'Latitude',  field: 'lat',   type: 'mono' },
+                    { label: 'Longitude', field: 'lng',   type: 'mono' },
+                    { label: 'Accuracy',  field: 'accuracy' },
+                    { label: 'Recorded in', field: 'source' },
+                    { label: 'Map',       field: 'map',   type: 'mono' },
+                ],
+                items: resolved.locations || [],
+                emptyText: 'No locations flagged.',
+            },
+            {
                 id: 'media',
                 title: 'Media',
                 icon: '🖼️',
-                renderHint: 'table',
+                // Gallery: preview thumbnail + details under each file.
+                renderHint: 'gallery',
                 columns: [
+                    { label: 'Preview',  field: 'preview',    type: 'image' },
                     { label: 'Filename', field: 'filename' },
                     { label: 'Category', field: 'category' },
                     { label: 'Type',     field: 'type' },
@@ -737,11 +838,57 @@ class CellebriteModule {
                     { label: 'Path',     field: 'entryPath',  type: 'mono' },
                     { label: 'SHA-256',  field: 'sha256',     type: 'mono' },
                     { label: 'Checked against the phone dump', field: 'dumpCheck' },
+                    { label: 'Copy in this evidence item', field: 'savedCopy' },
                 ],
                 items: resolved.media,
                 emptyText: 'No media flagged.',
             },
         ];
+    }
+
+    /**
+     * Before the report is written: copy each flagged picture/video out of
+     * the phone dump into the bundle's media/ folder, and attach a small
+     * preview to each row. A file that can't be copied keeps its row with
+     * the reason in "Copy in this evidence item".
+     */
+    async _prepareFlagBundle({ imp, caseNumber, bundleId, resolved }) {
+        const rows = (resolved && resolved.media) || [];
+        if (!rows.length) return { files: [] };
+        const api = (typeof window !== 'undefined' && window.electronAPI) || null;
+        if (!api || !api.cellebriteCopyFlaggedMedia) {
+            rows.forEach(r => { r.savedCopy = 'Not copied (desktop app required)'; });
+            return { files: [] };
+        }
+        let res = null;
+        try {
+            res = await api.cellebriteCopyFlaggedMedia({ caseNumber, importId: imp.id, bundleId, mediaIds: rows.map(r => r.id) });
+        } catch (e) { res = { success: false, error: e.message || String(e) }; }
+        if (!res || !res.success) {
+            const why = (res && res.error) || 'unknown error';
+            if (res && res.noSpace) return { abort: true, error: why };
+            rows.forEach(r => { r.savedCopy = `Not copied (${why})`; });
+            return { files: [] };
+        }
+        const byId = new Map((res.files || []).map(f => [String(f.mediaId), f]));
+        const skip = new Map((res.skipped || []).map(s => [String(s.mediaId), s]));
+        for (const r of rows) {
+            const f = byId.get(String(r.id));
+            if (f) {
+                r.savedCopy = f.relPath + (f.encrypted ? ' (encrypted with Field Security)' : '');
+                if (!r.sha256) r.sha256 = f.sha256;
+                else if (r.sha256 !== f.sha256) r.savedCopy += ' — WARNING: the copy\'s SHA-256 differs from the check above';
+                if (f.thumb) r.preview = f.thumb;
+                r.mimeType = f.mime || r.mime || '';
+            } else {
+                const s = skip.get(String(r.id));
+                r.savedCopy = 'Not copied' + (s && s.reason ? ` — ${s.reason}` : '');
+                r.mimeType = r.mime || '';
+            }
+        }
+        return {
+            files: (res.files || []).map(f => ({ name: f.name, path: f.path, size: f.size, type: f.mime, sha256: f.sha256 })),
+        };
     }
 
     // ─── Source Validation ──────────────────────────────────────────────
@@ -949,6 +1096,8 @@ class CellebriteModule {
             // Source Validation: find each flagged item in the phone's own databases.
             getSourceSpec:     (imp) => this._sourceSpec(imp),
             getItemCitation:   (sectionId, item, imp) => this._citationFor(imp, sectionId, item),
+            // Flagged pictures/videos are copied into the bundle itself.
+            prepareBundle:     (ctx) => this._prepareFlagBundle(ctx),
         });
     }
 

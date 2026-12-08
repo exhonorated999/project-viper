@@ -14130,9 +14130,48 @@
                 if (typeof s !== 'string') {
                     try { s = JSON.stringify(s, null, 2); } catch(_) { s = String(s); }
                 }
-                return `<pre class="bg-black/40 p-2 rounded text-[11px] text-gray-300 max-h-60 overflow-auto whitespace-pre-wrap break-words">${_wvEsc(s)}</pre>`;
+            if (type === 'image') {
+                // Only inline previews the bundle itself carries (data URIs).
+                const s = String(val);
+                return /^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(s)
+                    ? `<img src="${s}" alt="" class="block max-w-[160px] max-h-[160px] rounded bg-black/50" loading="lazy" />`
+                    : '<span class="text-gray-600">—</span>';
             }
             return _wvEsc(val);
+        }
+
+        // Media gallery: preview on top, details listed underneath.
+        function _renderWarrantGallery(body, cfg, items, cols) {
+            const previewF = (cols.find(c => c.type === 'image') || {}).field;
+            const metaCols = cols.filter(c => c.type !== 'image');
+            body.innerHTML = `
+                <div class="grid gap-3" style="grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));" data-wv-gallery>
+                    ${items.map(item => {
+                        const src = previewF ? String(item[previewF] || '') : '';
+                        const okSrc = /^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(src);
+                        const isVideo = /^video\//i.test(String(item.mimeType || item.mime || ''));
+                        return `
+                        <div class="bg-black/30 border border-white/10 rounded-lg overflow-hidden hover:border-viper-cyan/40 transition-colors">
+                            <div class="aspect-video bg-black/50 flex items-center justify-center overflow-hidden">
+                                ${okSrc
+                                    ? `<img src="${src}" alt="" class="max-w-full max-h-full object-contain" loading="lazy" />`
+                                    : `<div class="text-4xl opacity-60">${isVideo ? '🎬' : '📄'}</div>`}
+                            </div>
+                            <div class="p-3">
+                                ${metaCols.map(c => {
+                                    const v = item[c.field];
+                                    if (v == null || v === '') return '';
+                                    return `
+                                        <div class="flex gap-2 py-1 border-b border-white/5 last:border-b-0 text-xs">
+                                            <div class="font-semibold text-gray-500 uppercase text-[10px] tracking-wider min-w-[110px]">${_wvEsc(c.label)}</div>
+                                            <div class="flex-1 break-all text-gray-200">${_wvFmtCell(v, c.type)}</div>
+                                        </div>`;
+                                }).join('')}
+                            </div>
+                        </div>`;
+                    }).join('')}
+                </div>
+            `;
         }
 
         function _renderWarrantSection(body, cfg, items) {
@@ -14149,6 +14188,10 @@
             }
             if (hint === 'cards') {
                 _renderWarrantCards(body, cfg, items, cols);
+                return;
+            }
+            if (hint === 'gallery') {
+                _renderWarrantGallery(body, cfg, items, cols);
                 return;
             }
             if (hint === 'pre') {

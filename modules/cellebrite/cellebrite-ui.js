@@ -2474,6 +2474,7 @@ class CellebriteUI {
                     : `<span class="text-xs px-2 py-0.5 rounded bg-gray-500/20 text-gray-300 border border-gray-500/30">summary</span>`;
             return `
                 <tr class="cellebrite-app-row hover:bg-viper-card/30 transition" data-pkg="${this.escape(a.packageName)}">
+                    <td class="px-3 py-2 align-top whitespace-nowrap">${a.packageName ? this._flagBtn('apps', a.packageName) : ''}</td>
                     <td class="px-3 py-2 text-sm text-white">${this.escape(a.displayName || a.packageName)}</td>
                     <td class="px-3 py-2 text-xs font-mono text-viper-cyan truncate max-w-xs">${this.escape(a.packageName)}</td>
                     <td class="px-3 py-2 text-xs text-gray-300">${this.escape(a.version || '')}</td>
@@ -2502,6 +2503,7 @@ class CellebriteUI {
                         <table class="w-full text-left min-w-[900px]">
                             <thead class="bg-viper-card/60 text-xs uppercase tracking-wider text-gray-400">
                                 <tr>
+                                    <th class="px-3 py-2 w-10">Flag</th>
                                     <th class="px-3 py-2">Display Name</th>
                                     <th class="px-3 py-2">Package</th>
                                     <th class="px-3 py-2">Version</th>

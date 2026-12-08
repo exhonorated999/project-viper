@@ -782,7 +782,7 @@ class CellebriteUI {
                             <span class="cb-source-badge text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider ${this._isGrayKey(active) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-viper-orange/15 text-viper-orange border border-viper-orange/30'}" data-cb-source-tool="${this._isGrayKey(active) ? 'graykey' : 'cellebrite'}" title="Extraction tool">${this._toolName(active)} · ${this._isIos(active) ? 'iOS' : 'Android'}</span>
                             ${dev.tag ? `<span class="text-viper-cyan font-mono text-[11px]">${this.escape(dev.tag)}</span>` : ''}
                             ${dev.status ? `<span class="text-gray-500 text-[11px] uppercase tracking-wider">${this.escape(dev.status)}</span>` : ''}
-                            ${dev.size ? `<span class="text-gray-500 text-[11px]">${this.escape(dev.size)}</span>` : ''}
+                            ${dev.size ? `<span class="text-gray-500 text-[11px]" data-cb-device-size${dev.sizeTitle ? ` title="${this.escape(dev.sizeTitle)}"` : ''}>${this.escape(dev.size)}</span>` : ''}
                         </div>
                     ` : ''}
                 </div>
@@ -836,8 +836,20 @@ class CellebriteUI {
             : imp.status === 'cancelled' ? 'paused'
             : imp.status && imp.status !== 'imported' ? imp.status
             : '';
-        const size = imp.bundleSize ? this.fmtBytes(imp.bundleSize) : '';
-        return { label, tag, status, size };
+        // GrayKey: show the phone's file-system size. A wrapper .zip is
+        // compressed, so its own size (bundleSize) undersells the dump.
+        const fsSize = this._isGrayKey(imp) ? this._grayKeyFileSystemSize(imp) : 0;
+        const size = fsSize ? this.fmtBytes(fsSize) : (imp.bundleSize ? this.fmtBytes(imp.bundleSize) : '');
+        const sizeTitle = fsSize
+            ? `Phone file system ${this.fmtBytes(fsSize)}${imp.bundleSize && imp.bundleSize !== fsSize ? ` (the .zip you picked is ${this.fmtBytes(imp.bundleSize)} compressed)` : ''}`
+            : '';
+        return { label, tag, status, size, sizeTitle };
+    }
+
+    /** Bytes in a GrayKey import's file-system zip, 0 when unknown. */
+    _grayKeyFileSystemSize(imp) {
+        const gk = (imp && imp.graykey) || {};
+        return Number(gk.innerSize || imp.fileSystemSize || (gk.hash && gk.hash.bytes) || 0) || 0;
     }
 
     // ─── Flag-to-Evidence popover (replaces rail flag toolbar) ──────────
@@ -1497,7 +1509,9 @@ class CellebriteUI {
                             <h4 class="text-sm font-semibold text-white uppercase tracking-wider mb-3">Source</h4>
                             <div class="cb-kv-grid grid grid-cols-2 gap-x-4 gap-y-2">
                                 ${kv('Source Mode', imp.sourceMode || '—')}
-                                ${kv('Bundle Size', this.fmtBytes(src.bundleSize || imp.bundleSize || 0))}
+                                ${this._isGrayKey(imp) && this._grayKeyFileSystemSize(imp)
+                                    ? `${kv('File System', this.fmtBytes(this._grayKeyFileSystemSize(imp)))}${kv('Zip Picked', this.fmtBytes(src.bundleSize || imp.bundleSize || 0))}`
+                                    : kv('Bundle Size', this.fmtBytes(src.bundleSize || imp.bundleSize || 0))}
                                 ${kv('Evidence Tag', imp.evidenceTag)}
                                 ${kv('Imported', imp.createdAt ? this._fmtDateShort(imp.createdAt) : '')}
                             </div>

@@ -344,6 +344,7 @@ class CellebriteModule {
                     originalSourcePath: isGrayKey ? picked.sourcePath : null,
                     graykey: isGrayKey ? (r.graykey || r.manifest?.graykey || null) : null,
                     bundleSize: picked.bundleSize || 0,
+                    fileSystemSize: isGrayKey ? ((r.graykey && r.graykey.innerSize) || (picked.detection && picked.detection.innerSize) || null) : null,
                     createdAt: r.manifest?.createdAt || new Date().toISOString(),
                     counts: r.counts || {},
                     status: 'imported',

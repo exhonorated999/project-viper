@@ -526,6 +526,9 @@ const MEDIA_PREFIXES = [
     // leading "/".
     { category: 'camera',     prefix: 'private/var/mobile/Media/DCIM/' },
     { category: 'picture',    prefix: 'private/var/mobile/Media/PhotoData/Mutations/' },
+    // iCloud Photos: originals synced down to the phone live here, not in
+    // DCIM (Photos.sqlite ZDIRECTORY "PhotoData/CPLAssets/groupNNN").
+    { category: 'camera',     prefix: 'private/var/mobile/Media/PhotoData/CPLAssets/' },
     { category: 'attachment', prefix: 'private/var/mobile/Library/SMS/Attachments/' },
     { category: 'recording',  prefix: 'private/var/mobile/Media/Recordings/' },
     { category: 'voice',      prefix: 'private/var/mobile/Library/Voicemail/' },

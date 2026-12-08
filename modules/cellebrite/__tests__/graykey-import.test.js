@@ -82,6 +82,7 @@ function readParsed(caseNumber, importId, surface) {
 // ═══ iOS export ═════════════════════════════════════════════════════════
 const IMG_DCIM = crypto.randomBytes(4096);
 const IMG_ATT = crypto.randomBytes(2048);
+const IMG_CPL = crypto.randomBytes(3072);
 const APP_GUID = '0A1B2C3D-0000-4000-8000-00000000AA01';
 
 const smsDb = makeDb('sms.db', `
@@ -121,6 +122,7 @@ const chDb = makeDb('CallHistory.storedata', `
 const photosDb = makeDb('Photos.sqlite', `
     CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZDIRECTORY TEXT, ZFILENAME TEXT, ZDATECREATED REAL, ZLATITUDE REAL, ZLONGITUDE REAL, ZWIDTH INTEGER, ZHEIGHT INTEGER, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER, ZFAVORITE INTEGER);
     INSERT INTO ZASSET VALUES (1, 'DCIM/100APPLE', 'IMG_0001.HEIC', ${appleSec(T('2024-06-01T12:00:00Z'))}, 39.5, -104.5, 4032, 3024, 1, 0, 0);
+    INSERT INTO ZASSET VALUES (2, 'PhotoData/CPLAssets/group418', 'AAAA0000-1111-4222-8333-444455556666.JPG', ${appleSec(T('2024-07-04T18:30:00Z'))}, NULL, NULL, 1200, 900, 0, 0, 1);
 `);
 const cacheDb = makeDb('Cache.sqlite', `
     CREATE TABLE ZRTCLLOCATIONMO (Z_PK INTEGER PRIMARY KEY, ZLATITUDE REAL, ZLONGITUDE REAL, ZTIMESTAMP REAL, ZHORIZONTALACCURACY REAL);
@@ -145,6 +147,10 @@ const iosInner = makeZip(iosInnerTmp, [
     ['/private/var/containers/Bundle/Application/' + APP_GUID + '/Alpha.app/Info.plist', plist({ CFBundleIdentifier: 'com.test.alpha', CFBundleDisplayName: 'Alpha', CFBundleShortVersionString: '1.2.3' })],
     ['/private/var/containers/Bundle/Application/' + APP_GUID + '/iTunesMetadata.plist', plist({ 'com.apple.iTunesStore.downloadInfo': { purchaseDate: new Date(T('2023-09-09T09:09:09Z')) } })],
     ['/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.HEIC', IMG_DCIM],
+    // iCloud Photos original synced to the phone + its derivative under
+    // PhotoData/Metadata (the derivative must NOT be listed).
+    ['/private/var/mobile/Media/PhotoData/CPLAssets/group418/AAAA0000-1111-4222-8333-444455556666.JPG', IMG_CPL],
+    ['/private/var/mobile/Media/PhotoData/Metadata/PhotoData/CPLAssets/group418/AAAA0000-1111-4222-8333-444455556666.JPG', IMG_CPL.subarray(0, 100)],
     ['/private/var/mobile/Library/SMS/Attachments/ab/12/GUID-1/IMG_1.HEIC', IMG_ATT],
 ]);
 const iosWrapper = path.join(WORK, 'TESTUDID0001.zip');
@@ -275,10 +281,15 @@ fs.writeFileSync(andZip + '.sha256', andSha + '  ' + andName + '\n');
     ok('counts recorded', r.counts.sms === 2 && r.counts.contacts === 1 && r.counts.calls === 1 && r.counts.locations === 2, r.counts);
 
     const media = readParsed('GK-TEST-1', id, 'media');
-    ok('media: 2 items', media.totalCount === 2, media.totalCount);
-    const cam = media.items.find(i => i.category === 'camera');
+    ok('media: 3 items (DCIM + iCloud Photos original + attachment)', media.totalCount === 3, media.totalCount);
+    const cam = media.items.find(i => i.category === 'camera' && /DCIM/.test(i.entryPath));
     const att = media.items.find(i => i.category === 'attachment');
+    const cpl = media.items.find(i => /PhotoData\/CPLAssets\//.test(i.entryPath));
     ok('media: camera + attachment categories', !!cam && !!att, media.items.map(i => i.category));
+    ok('media: iCloud Photos original listed as camera', cpl && cpl.category === 'camera' && cpl.entryPath === 'private/var/mobile/Media/PhotoData/CPLAssets/group418/AAAA0000-1111-4222-8333-444455556666.JPG', media.items.map(i => i.entryPath));
+    ok('media: PhotoData/Metadata derivative not listed', !media.items.some(i => /PhotoData\/Metadata\//.test(i.entryPath)));
+    ok('Photos: iCloud original gets its taken date + favourite', cpl && cpl.capturedAt === '2024-07-04T18:30:00.000Z' && cpl.favorite === true && cpl.photosLibrary === true, cpl);
+    ok('graykey block records the file-system size', gk.innerSize === iosInner.length, [gk.innerSize, iosInner.length]);
     ok('media: sourceZip is the staged inner zip', cam && path.resolve(cam.sourceZip) === path.resolve(gk.innerPath));
     ok('Photos: taken date, place, size, Recently Deleted', cam && cam.capturedAt === '2024-06-01T12:00:00.000Z' && cam.gps && cam.gps.lat === 39.5 && cam.width === 4032 && cam.trashed === true && cam.photosLibrary === true, cam);
     ok('attachment linked to its media item', withAtt && att && withAtt.attachments[0].mediaId === att.id, withAtt && withAtt.attachments[0]);

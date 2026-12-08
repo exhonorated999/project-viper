@@ -83,6 +83,21 @@ ok('isIos: android', UI._isIos(gkAnd) === false);
 ok('isIos: legacy cellebrite defaults to android', UI._isIos(legacyCb) === false);
 ok('platform icon iOS', UI._platformIcon(gkIos) === '🍎');
 ok('platform icon Android', UI._platformIcon(gkAnd) === '🤖');
+
+// Device chip size: GrayKey shows the phone file system, not the compressed wrapper.
+{
+    const GB = 1024 ** 3;
+    const wrapped = { ...gkIos, bundleSize: 9.7 * GB, graykey: { ...gkIos.graykey, innerSize: 18.3 * GB } };
+    const c1 = UI._deriveDeviceChip(wrapped);
+    ok('chip: GrayKey wrapper shows file-system size', c1.size === UI.fmtBytes(18.3 * GB), c1.size);
+    ok('chip: title explains the smaller zip', /file system/i.test(c1.sizeTitle) && c1.sizeTitle.includes(UI.fmtBytes(9.7 * GB)), c1.sizeTitle);
+    const c2 = UI._deriveDeviceChip({ ...gkIos, bundleSize: 5 * GB, fileSystemSize: 6 * GB });
+    ok('chip: index fileSystemSize used when graykey block lacks it', c2.size === UI.fmtBytes(6 * GB), c2.size);
+    const c3 = UI._deriveDeviceChip({ ...gkIos, bundleSize: 5 * GB });
+    ok('chip: older GrayKey import falls back to the zip size', c3.size === UI.fmtBytes(5 * GB) && !c3.sizeTitle, c3);
+    const c4 = UI._deriveDeviceChip({ ...cb, bundleSize: 2 * GB, fileSystemSize: 9 * GB });
+    ok('chip: Cellebrite keeps the bundle size', c4.size === UI.fmtBytes(2 * GB), c4.size);
+}
 ok('module platformOf legacy = android', mod._platformOf(legacyCb) === 'android');
 ok('sourceFileOf GrayKey = picked zip (not relocated folder)', mod._sourceFileOf(gkIos) === GK_ZIP);
 ok('sourceFileOf GrayKey falls back to graykey.sourcePath',

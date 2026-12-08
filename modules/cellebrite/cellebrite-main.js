@@ -1004,6 +1004,9 @@ function registerIpc(ipcMain) {
                     deviceId: det.deviceId || null,
                     extractionType: det.extractionType || null,
                     innerName: det.innerName || path.basename(sourcePath),
+                    // Size of the phone's file system (the inner zip). For a
+                    // wrapper this is bigger than the .zip the user picked.
+                    innerSize: (st && st.bytes) || det.innerSize || null,
                     withheld: det.withheld || [],
                     otherFiles: det.otherFiles || [],
                     stagedByViper: !!(st && st.staged),

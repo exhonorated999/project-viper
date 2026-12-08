@@ -144,11 +144,11 @@ class CellebriteModule {
         const r = await window.electronAPI.cellebritePickBundle();
         if (!r || !r.success) {
             if (r && !r.cancelled && r.error && typeof viperToast === 'function') {
-                viperToast('Pick failed: ' + r.error, 'error');
+                viperToast(r.notRecognised ? r.error : ('Pick failed: ' + r.error), 'error');
             }
             return null;
         }
-        return r; // { ufdxPath, parentDir, bundleSize }
+        return r; // Cellebrite { sourceTool, ufdxPath, parentDir, bundleSize } | GrayKey { sourceTool, sourcePath, detection, stagingBytes, freeBytes, bundleSize }
     }
 
     async scanBundle(ufdxPath) {
@@ -167,12 +167,13 @@ class CellebriteModule {
      * Returns the IPC import result (with importId, counts, error, cancelled).
      * On success, appends to localStorage index and triggers re-render.
      */
-    async importBundle({ picked, scan, sourceMode = 'referenced', evidenceTag = null, onProgress = null }) {
+    async importBundle({ picked, scan, sourceMode = 'referenced', evidenceTag = null, stagingDir = null, onProgress = null }) {
         if (!window.electronAPI || !window.electronAPI.cellebriteImport) {
             if (typeof viperToast === 'function') viperToast('Electron IPC unavailable', 'error');
             return { success: false, error: 'no IPC' };
         }
-        if (!picked || !picked.ufdxPath) {
+        const isGrayKey = !!(picked && picked.sourceTool === 'graykey');
+        if (!picked || (isGrayKey ? !picked.sourcePath : !picked.ufdxPath)) {
             return { success: false, error: 'no bundle picked' };
         }
 
@@ -185,12 +186,23 @@ class CellebriteModule {
         }
 
         try {
-            const deviceLabel =
+            // GrayKey exports carry no device summary up front — the main
+            // process reads the model from the extraction itself.
+            const deviceLabel = isGrayKey ? null : (
                 (scan && scan.ufds && scan.ufds[0] && scan.ufds[0].parsed && scan.ufds[0].parsed.data && scan.ufds[0].parsed.data.model)
                 || (scan && scan.ufdx && scan.ufdx.toolName)
-                || 'Unknown device';
+                || 'Unknown device');
 
-            const r = await window.electronAPI.cellebriteImport({
+            const r = await window.electronAPI.cellebriteImport(isGrayKey ? {
+                sourceTool: 'graykey',
+                sourcePath: picked.sourcePath,
+                stagingDir: stagingDir || null,
+                caseNumber: this.caseNumber,
+                caseId: this.caseId,
+                sourceMode,
+                evidenceTag,
+                deviceLabel: null,
+            } : {
                 ufdxPath: picked.ufdxPath,
                 caseNumber: this.caseNumber,
                 caseId: this.caseId,
@@ -199,14 +211,24 @@ class CellebriteModule {
                 deviceLabel,
             });
             if (r && r.success) {
+                const platform = r.platform || r.manifest?.platform
+                    || (isGrayKey ? (picked.detection && picked.detection.platform) : 'android') || null;
+                const label = r.manifest?.deviceLabel || deviceLabel
+                    || (platform === 'ios' ? 'iPhone' : platform === 'android' ? 'Android phone' : 'Unknown device');
                 // Build the index entry.
                 const entry = {
                     id: r.importId,
-                    evidenceTag: evidenceTag || ('EVID-CELL-' + r.importId.slice(-6)),
-                    deviceLabel,
+                    evidenceTag: evidenceTag || ((isGrayKey ? 'EVID-GK-' : 'EVID-CELL-') + r.importId.slice(-6)),
+                    deviceLabel: label,
+                    sourceTool: isGrayKey ? 'graykey' : 'cellebrite',
+                    platform,
                     sourceMode,
-                    ufdxPath: r.manifest?.ufdxPath || picked.ufdxPath,
-                    originalUfdxPath: picked.ufdxPath,
+                    ufdxPath: isGrayKey ? null : (r.manifest?.ufdxPath || picked.ufdxPath),
+                    originalUfdxPath: isGrayKey ? null : picked.ufdxPath,
+                    // (Not `sourcePath` — that name means "the extracted folder
+                    // was moved here" to Source Validation.)
+                    originalSourcePath: isGrayKey ? picked.sourcePath : null,
+                    graykey: isGrayKey ? (r.graykey || r.manifest?.graykey || null) : null,
                     bundleSize: picked.bundleSize || 0,
                     createdAt: r.manifest?.createdAt || new Date().toISOString(),
                     counts: r.counts || {},
@@ -453,18 +475,54 @@ class CellebriteModule {
                 ext = bucket.device.extraction || {};
             }
         } catch (_) {}
-        return {
+        const ios = this._platformOf(imp) === 'ios';
+        const gk = imp && imp.graykey;
+        const info = {
             'Device':          [dev.make, dev.model].filter(Boolean).join(' ') || imp.deviceLabel || '',
-            'Android':         dev.androidVersion || '',
-            'Serial':          dev.serial || '',
+        };
+        if (ios) {
+            info['iOS'] = [dev.osVersion, dev.osBuild ? '(' + dev.osBuild + ')' : ''].filter(Boolean).join(' ');
+            if (dev.productType) info['Model Identifier'] = dev.productType;
+            if (dev.deviceName) info['Device Name'] = dev.deviceName;
+            if (dev.phoneNumber) info['Phone Number'] = dev.phoneNumber;
+            info['UDID'] = dev.udid || (gk && gk.deviceId) || '';
+            info['Serial'] = dev.serial || '';
+        } else {
+            info['Android'] = dev.androidVersion || '';
+            info['Serial'] = dev.serial || '';
+        }
+        Object.assign(info, {
             'IMEI':            (dev.imei || []).join(', '),
             'ICCID':           (dev.iccid || []).join(', '),
             'Examiner':        ext.examiner || '',
             'Case Number':     ext.caseNumber || '',
             'Extraction Date': ext.date || imp.createdAt || '',
+            'Extraction Tool': this._isGrayKey(imp) ? 'GrayKey' : (ext.tool || 'Cellebrite'),
             'Evidence Tag':    imp.evidenceTag || '',
-            'Source File':     imp.ufdxPath || '',
-        };
+            'Source File':     this._sourceFileOf(imp),
+        });
+        return info;
+    }
+
+    // ─── Source tool / platform ─────────────────────────────────────────
+    _isGrayKey(imp) { return !!(imp && imp.sourceTool === 'graykey'); }
+
+    /** 'ios' | 'android'. Cellebrite imports made before GrayKey support are Android. */
+    _platformOf(imp) {
+        if (imp && imp.platform) return imp.platform;
+        try {
+            const b = imp && this._parsedCache.get(imp.id);
+            const p = b && b.device && b.device.device && b.device.device.platform;
+            if (p) return p;
+        } catch (_) {}
+        return 'android';
+    }
+
+    /** The file the officer picked (.ufdx or GrayKey .zip). */
+    _sourceFileOf(imp) {
+        if (!imp) return '';
+        if (this._isGrayKey(imp)) return imp.originalSourcePath || (imp.graykey && imp.graykey.sourcePath) || '';
+        return imp.ufdxPath || '';
     }
 
     _buildSectionConfigs(imp, resolved) {
@@ -625,6 +683,8 @@ class CellebriteModule {
             ? v.map(e => s(e && (e.address != null ? e.address : e)))
             : s(v).split(';').map(x => x.replace(/^[^:]*:\s*/, '').trim());
 
+        if (this._platformOf(imp) === 'ios') return this._iosCitationFor(sectionId, it, { s, pack, rowOf, phonesOf, emailsOf });
+
         switch (sectionId) {
             case 'contacts': {
                 const name = s(it.displayName) === '(no name)' ? '' : it.displayName;
@@ -696,6 +756,53 @@ class CellebriteModule {
         }
     }
 
+    /**
+     * iPhone (GrayKey) records. Apple stores times as seconds or
+     * nanoseconds since 2001, so a raw time can't be searched as text — the
+     * row number points at the record instead.
+     */
+    _iosCitationFor(sectionId, it, h) {
+        const { s, pack, rowOf, phonesOf, emailsOf } = h;
+        switch (sectionId) {
+            case 'contacts': {
+                const name = s(it.displayName) === '(no name)' ? '' : it.displayName;
+                const pairs = [['Name', name]];
+                phonesOf(it.phones).forEach(p => pairs.push(['Phone number', p]));
+                emailsOf(it.emails).forEach(e => pairs.push(['Email', e]));
+                const rowid = rowOf(it.id);
+                return pack(pairs, ['AddressBook.sqlitedb'],
+                    rowid != null ? { member: 'AddressBook.sqlitedb', table: 'ABPerson', rowid } : null);
+            }
+            case 'calls': {
+                const rowid = rowOf(it.id);
+                return pack([['Phone number', it.number]], ['CallHistory.storedata'],
+                    rowid != null ? { member: 'CallHistory.storedata', table: 'ZCALLRECORD', rowid } : null);
+            }
+            case 'sms': {
+                const rowid = rowOf(it.id, 'ios-');
+                const firstPart = s(it.body).split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+                return pack([
+                    ['Message text', firstPart],
+                    ['Phone number / Apple ID', it.address],
+                ], ['sms.db'], rowid != null ? { member: 'sms.db', table: 'message', rowid } : null);
+            }
+            case 'accounts': {
+                const rowid = rowOf(it.id);
+                return pack([
+                    ['Account', it.name],
+                    ['Account type', it.type],
+                ], ['Accounts3.sqlite'], rowid != null ? { member: 'Accounts3.sqlite', table: 'ZACCOUNT', rowid } : null);
+            }
+            case 'wifi':
+                return pack([
+                    ['Network name (SSID)', it.ssid],
+                    ['Router address (BSSID)', it.bssid],
+                ], ['com.apple.wifi.known-networks.plist', 'com.apple.wifi.plist'], null);
+            default:
+                return { values: [], labels: [], memberHints: [] };
+        }
+    }
+
     /** The user pointed VIPER at the extracted folder's new location. */
     relocateSource(importId, newPath) {
         const imp = ((this.data && this.data.imports) || []).find(i => i && i.id === importId);
@@ -708,11 +815,13 @@ class CellebriteModule {
         if (typeof WarrantFlags === 'undefined') {
             return { success: false, error: 'WarrantFlags shared module not loaded' };
         }
+        const active = this.getActiveImport();
+        const gk = this._isGrayKey(active);
         return WarrantFlags.pushToEvidence({
             caseNumber:        this.caseNumber,
             caseId:            this.caseId,
             moduleSlug:        'cellebrite',
-            moduleLabel:       'Cellebrite Extraction',
+            moduleLabel:       gk ? 'GrayKey Extraction' : 'Cellebrite Extraction',
             moduleFolder:      'Cellebrite',
             bundlePrefix:      'CW',
             evidenceKind:      'warrant-cellebrite',
@@ -720,7 +829,7 @@ class CellebriteModule {
             getActiveImport:   () => this.getActiveImport(),
             resolveFlags:      (imp) => this._resolveFlagged(imp),
             getSubjectInfo:    (imp) => this._buildSubjectInfo(imp),
-            getSourceFileName: (imp) => imp.ufdxPath || imp.deviceLabel || '',
+            getSourceFileName: (imp) => this._sourceFileOf(imp) || imp.deviceLabel || '',
             getSectionConfigs: (imp, resolved) => this._buildSectionConfigs(imp, resolved),
             // Source Validation: find each flagged item in the phone's own databases.
             getSourceSpec:     (imp) => this._sourceSpec(imp),

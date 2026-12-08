@@ -38,6 +38,16 @@ class CellebriteUI {
         this._artifacts = { search: '', type: null, hasGps: false, flaggedOnly: false, lastImportId: null };
     }
 
+    // ─── Source tool / platform (Cellebrite vs GrayKey, Android vs iOS) ──
+    _isGrayKey(imp) { return !!(imp && imp.sourceTool === 'graykey'); }
+    _toolName(imp) { return this._isGrayKey(imp) ? 'GrayKey' : 'Cellebrite'; }
+    _isIos(imp) {
+        if (!imp) return false;
+        if (imp.platform) return imp.platform === 'ios';
+        return !!(this.module && this.module._platformOf && this.module._platformOf(imp) === 'ios');
+    }
+    _platformIcon(imp) { return this._isIos(imp) ? '🍎' : '🤖'; }
+
     render() {
         const root = document.getElementById(this.module.containerId);
         if (!root) return;
@@ -84,20 +94,22 @@ class CellebriteUI {
             <div class="cellebrite-empty glass-card p-8 rounded-xl max-w-3xl mx-auto mt-8">
                 <div class="text-center">
                     <div class="text-5xl mb-4">📱</div>
-                    <h2 class="text-2xl font-bold text-white mb-2">Cellebrite (Mobile Forensics)</h2>
+                    <h2 class="text-2xl font-bold text-white mb-2">Phone Extractions (Cellebrite / GrayKey)</h2>
                     <p class="text-gray-400 mb-6">
-                        Import a UFED raw filesystem extraction (<code class="text-viper-cyan">.ufdx</code> bundle).
-                        Surfaces: Device, Installed Apps, Contacts, Call Log, SMS / MMS, Accounts, Wi-Fi.
+                        Import a Cellebrite UFED file-system extraction (<code class="text-viper-cyan">.ufdx</code> bundle)
+                        or a GrayKey export (<code class="text-viper-cyan">.zip</code>, iPhone or Android).
+                        Surfaces: Device, Installed Apps, Contacts, Call Log, Messages, Accounts, Wi-Fi, Media.
                     </p>
                     <button id="cellebriteImportBtn"
                             class="px-6 py-3 bg-viper-orange/20 hover:bg-viper-orange/30 border-2 border-viper-orange rounded-lg text-viper-orange font-semibold transition flex items-center gap-2 mx-auto">
                         <span class="text-xl">📂</span>
-                        Import Cellebrite Bundle
+                        Import Phone Extraction
                     </button>
                     <p class="text-xs text-gray-500 mt-4">
-                        Pick the <code>EvidenceCollection.ufdx</code> file. VIPER scans the bundle's
-                        FileSystem dump(s) and selectively extracts only the SQLite databases + Wi-Fi config —
-                        the 48GB zip is never fully unpacked.
+                        Cellebrite: pick the <code>EvidenceCollection.ufdx</code> file. GrayKey: pick the export
+                        <code>.zip</code> (or the <code>_files_full.zip</code> inside it). VIPER only extracts the
+                        databases it reads — the phone dump is never fully unpacked, and GrayKey keychain /
+                        keystore files are never opened.
                     </p>
                 </div>
             </div>
@@ -139,7 +151,7 @@ class CellebriteUI {
             title: labels[0] || 'Record',
             values: vals,
             valueLabels: vals.map((_, i) => labels[i] || 'related detail'),
-            context: [['Cellebrite extraction', imp.deviceLabel || ''], ['Evidence tag', imp.evidenceTag || '']],
+            context: [[this._toolName(imp) + ' extraction', imp.deviceLabel || ''], ['Evidence tag', imp.evidenceTag || '']],
             source: null,
             // Read at click time so a relocated folder is used everywhere.
             resolveSource: async () => {
@@ -605,7 +617,7 @@ class CellebriteUI {
                     <span class="text-xs uppercase tracking-wider text-gray-500 pr-1">Import</span>
                     <select id="cellebriteImportSwitcher" class="cb-import-switcher bg-viper-dark/80 border border-gray-700 rounded px-2 py-1 text-sm text-gray-200 max-w-xs" ${switcherDisabled}>
                         ${imports.map(i => {
-                            const label = `${i.deviceLabel || 'device'} — ${i.evidenceTag || i.id.slice(-6)}`;
+                            const label = `${this._platformIcon(i)} ${i.deviceLabel || 'device'} — ${i.evidenceTag || i.id.slice(-6)} · ${this._toolName(i)}`;
                             const sel = active && i.id === active.id ? 'selected' : '';
                             return `<option value="${this.escape(i.id)}" ${sel}>${this.escape(label)}</option>`;
                         }).join('')}
@@ -613,6 +625,7 @@ class CellebriteUI {
                     ${dev ? `
                         <div class="cb-device-chip inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs text-gray-300 bg-viper-cyan/10 border border-viper-cyan/25">
                             <span class="font-medium text-gray-100">${this.escape(dev.label)}</span>
+                            <span class="cb-source-badge text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider ${this._isGrayKey(active) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-viper-orange/15 text-viper-orange border border-viper-orange/30'}" data-cb-source-tool="${this._isGrayKey(active) ? 'graykey' : 'cellebrite'}" title="Extraction tool">${this._toolName(active)} · ${this._isIos(active) ? 'iOS' : 'Android'}</span>
                             ${dev.tag ? `<span class="text-viper-cyan font-mono text-[11px]">${this.escape(dev.tag)}</span>` : ''}
                             ${dev.status ? `<span class="text-gray-500 text-[11px] uppercase tracking-wider">${this.escape(dev.status)}</span>` : ''}
                             ${dev.size ? `<span class="text-gray-500 text-[11px]">${this.escape(dev.size)}</span>` : ''}
@@ -645,7 +658,7 @@ class CellebriteUI {
                     </div>
                     <button id="cellebriteImportBtn"
                             class="cb-btn px-3 py-1.5 rounded text-sm bg-viper-orange/20 hover:bg-viper-orange/30 border border-viper-orange text-viper-orange transition flex items-center gap-1.5 font-medium"
-                            title="Import another UFDR bundle into this case">
+                            title="Import another phone extraction (Cellebrite .ufdx or GrayKey .zip) into this case">
                         + Import
                     </button>
                     <button id="cellebriteDeleteBtn"
@@ -791,7 +804,7 @@ class CellebriteUI {
 
     _onClearFlagsClick() {
         if (this.module.flagCount() === 0) return;
-        const ok = confirm('Clear all flags on this Cellebrite import?');
+        const ok = confirm(`Clear all flags on this ${this._toolName(this.module.getActiveImport())} import?`);
         if (!ok) return;
         this.module.clearFlags();
         this.module.render();
@@ -869,17 +882,17 @@ class CellebriteUI {
                         <div class="flex-1">
                             <h3 class="text-lg font-semibold text-amber-200 mb-1">Bundle data not transferred</h3>
                             <p class="text-sm text-amber-100/80 mb-3">
-                                This Cellebrite import was carried over via .vcase package${from}, but the
+                                This ${this._toolName(imp)} import was carried over via .vcase package${from}, but the
                                 on-disk parsed data (contacts, SMS, calls, media, ...) was NOT included —
                                 same convention as Evidence files: large forensic artifacts must transfer separately.
                             </p>
                             <p class="text-sm text-gray-300 mb-3">
-                                To restore full data, re-import the original UFDR bundle:
+                                To restore full data, re-import the original ${this._isGrayKey(imp) ? 'GrayKey export' : 'UFDR bundle'}:
                             </p>
                             <ul class="text-sm text-gray-400 list-disc list-inside space-y-1 mb-3">
                                 <li>Device: <span class="text-gray-200">${this.escape(imp.deviceLabel || 'Unknown')}</span></li>
                                 <li>Evidence tag: <span class="text-gray-200">${this.escape(imp.evidenceTag || imp.id)}</span></li>
-                                <li>Original bundle path: <span class="text-gray-200 font-mono text-xs">${this.escape(imp.ufdxPath || '(not recorded)')}</span></li>
+                                <li>Original ${this._isGrayKey(imp) ? 'export' : 'bundle'} path: <span class="text-gray-200 font-mono text-xs">${this.escape((this.module._sourceFileOf ? this.module._sourceFileOf(imp) : imp.ufdxPath) || '(not recorded)')}</span></li>
                             </ul>
                             <div class="text-xs text-gray-500">
                                 Click <span class="text-viper-cyan">Import Bundle</span> on the rail to re-import,
@@ -986,12 +999,14 @@ class CellebriteUI {
         let movementExtras = null;
         if (surface === 'movement') {
             try {
-                const [media, wifi] = await Promise.all([
+                const [media, wifi, locations] = await Promise.all([
                     this.module.loadSurface(imp.id, 'media').catch(() => null),
                     this.module.loadSurface(imp.id, 'wifi').catch(() => null),
+                    // iPhone (GrayKey): routined location history.
+                    this._isIos(imp) ? this.module.loadSurface(imp.id, 'locations').catch(() => null) : Promise.resolve(null),
                 ]);
                 if (tok !== this._loadToken) return;
-                movementExtras = { media, wifi };
+                movementExtras = { media, wifi, locations };
             } catch (_) { /* non-fatal */ }
         }
 
@@ -1153,6 +1168,45 @@ class CellebriteUI {
         this._applyPaneFilter(pane, surface);
     }
 
+    /** GrayKey rows for the Subject → Source card. */
+    _renderGrayKeySourceBits(imp, src) {
+        const gk = imp.graykey || {};
+        const h = gk.hash || null;
+        const path = (this.module._sourceFileOf && this.module._sourceFileOf(imp)) || src.sourcePath || '';
+        let hashLine = '';
+        if (h && h.sha256) {
+            const verdict = h.match === true
+                ? `<span class="text-emerald-300">✓ matches GrayKey's recorded ${this.escape(String(h.compared || '').toUpperCase())}</span>`
+                : h.match === false
+                    ? `<span class="text-red-300 font-semibold">✗ does NOT match GrayKey's recorded ${this.escape(String(h.compared || '').toUpperCase())}</span>`
+                    : `<span class="text-gray-500">no GrayKey hash file found to compare with</span>`;
+            hashLine = `
+                <div class="mt-3 pt-3 border-t border-gray-700/50" data-cb-gk-hash>
+                    <div class="text-xs text-gray-500 mb-1">File-system zip SHA-256 (taken at import)</div>
+                    <div class="text-xs font-mono text-gray-300 break-all">${this.escape(h.sha256)}</div>
+                    <div class="text-xs mt-1">${verdict}</div>
+                </div>`;
+        }
+        const withheld = Array.isArray(gk.withheld) ? gk.withheld : [];
+        return `
+            ${path ? `
+                <div class="mt-3 pt-3 border-t border-gray-700/50">
+                    <div class="text-xs text-gray-500 mb-1">GrayKey Export</div>
+                    <div class="text-xs font-mono text-gray-300 break-all">${this.escape(path)}</div>
+                </div>` : ''}
+            ${gk.innerName ? `
+                <div class="mt-3 pt-3 border-t border-gray-700/50">
+                    <div class="text-xs text-gray-500 mb-1">File-system zip${gk.stagedByViper ? ' (unpacked by VIPER)' : ''}</div>
+                    <div class="text-xs font-mono text-gray-300 break-all">${this.escape(String(gk.innerName).split('/').pop())}</div>
+                </div>` : ''}
+            ${hashLine}
+            ${withheld.length ? `
+                <div class="mt-3 pt-3 border-t border-gray-700/50 text-xs text-amber-200/90" data-cb-gk-withheld>
+                    🔒 ${withheld.length === 1 ? 'A keychain / keystore file is' : withheld.length + ' keychain / keystore files are'} in the export — VIPER did not open ${withheld.length === 1 ? 'it' : 'them'}.
+                </div>` : ''}
+        `;
+    }
+
     // ─── Device pane ────────────────────────────────────────────────────
     renderDevicePane(data, imp, extras) {
         if (!data) {
@@ -1185,6 +1239,18 @@ class CellebriteUI {
 
         const topContacts = this._buildSubjectTopContacts(imp, extras);
         const sparkline   = this._buildSubjectSparkline(imp, extras);
+        const ios = this._isIos(imp) || dev.platform === 'ios';
+        const osText = ios
+            ? (dev.osVersion ? 'iOS ' + dev.osVersion + (dev.osBuild ? ' (' + dev.osBuild + ')' : '') : '')
+            : (dev.androidVersion ? 'Android ' + dev.androidVersion : (ext.osVersion || ''));
+        // File-based encryption is an Android concept — iPhones show the
+        // extraction type (full file system / BFU) in its place.
+        const gkType = imp.graykey && imp.graykey.extractionType;
+        const headRightLabel = ios ? 'Extraction' : 'FBE Status';
+        const headRightValue = ios
+            ? (gkType === 'bfu' ? 'Before First Unlock (partial)' : gkType === 'full' ? 'Full file system' : (ext.type || 'File system'))
+            : fbeLabel;
+        const headRightColor = ios ? (gkType === 'bfu' ? 'text-amber-300' : 'text-gray-300') : fbeColor;
 
         return `
             <div class="cb-subject space-y-6">
@@ -1194,12 +1260,12 @@ class CellebriteUI {
                         <div>
                             <div class="text-2xl font-semibold text-white mb-0.5">📱 ${this.escape(dev.model || '(unknown device)')}</div>
                             <div class="text-sm text-gray-400">
-                                ${this.escape(dev.make || '')}${dev.make && dev.androidVersion ? ' · ' : ''}${this.escape(dev.androidVersion ? 'Android ' + dev.androidVersion : '')}
+                                ${this.escape(dev.make || '')}${dev.make && osText ? ' · ' : ''}${this.escape(osText)}
                             </div>
                         </div>
                         <div class="text-right">
-                            <div class="text-xs text-gray-500 uppercase tracking-wider">FBE Status</div>
-                            <div class="text-sm font-semibold ${fbeColor}">${this.escape(fbeLabel)}</div>
+                            <div class="text-xs text-gray-500 uppercase tracking-wider">${headRightLabel}</div>
+                            <div class="text-sm font-semibold ${headRightColor}">${this.escape(headRightValue)}</div>
                         </div>
                     </div>
                 </div>
@@ -1216,8 +1282,13 @@ class CellebriteUI {
                             <div class="cb-kv-grid grid grid-cols-2 gap-x-4 gap-y-2">
                                 ${kv('Make', dev.make)}
                                 ${kv('Model', dev.model)}
-                                ${kv('Serial', dev.serial)}
-                                ${kv('OS', dev.androidVersion ? 'Android ' + dev.androidVersion : (ext.osVersion || ''))}
+                                ${ios ? kv('Model Identifier', dev.productType, true) : ''}
+                                ${ios ? kv('UDID', dev.udid, true) : kv('Serial', dev.serial)}
+                                ${kv('OS', osText)}
+                                ${ios && dev.deviceName ? kv('Device Name', dev.deviceName) : ''}
+                                ${ios ? kv('Phone Number', dev.phoneNumber, true) : ''}
+                                ${ios && dev.timeZone ? kv('Time Zone', dev.timeZone) : ''}
+                                ${!ios && dev.securityPatch ? kv('Security Patch', dev.securityPatch) : ''}
                                 ${kv('IMEI', (dev.imei || []).join(', '))}
                                 ${kv('ICCID', (dev.iccid || []).join(', '))}
                                 ${kv('Examiner', ext.examiner)}
@@ -1282,6 +1353,7 @@ class CellebriteUI {
                                     <div class="text-xs font-mono text-gray-300 break-all">${this.escape(src.ufdxPath)}</div>
                                 </div>
                             ` : ''}
+                            ${this._isGrayKey(imp) ? this._renderGrayKeySourceBits(imp, src) : ''}
                             ${Array.isArray(src.zipPaths) && src.zipPaths.length ? `
                                 <details class="mt-3 pt-3 border-t border-gray-700/50">
                                     <summary class="text-xs text-gray-400 cursor-pointer">Inner filesystem zips (${src.zipPaths.length}) ▾</summary>
@@ -1849,6 +1921,7 @@ class CellebriteUI {
         const msgBubble = `
             <div class="cb-comms-msg max-w-[70%] px-3 py-2 rounded-2xl border ${bubble}">
                 <div class="text-sm whitespace-pre-wrap break-words">${this.escape(ev.text) || '<em class="text-gray-500">(empty)</em>'}</div>
+                ${ev.ref && (ev.ref.attachments || []).some(a => a && a.mediaId) ? `<div class="mt-1">${this._attachmentChipsHtml(ev.ref)}</div>` : ''}
                 <div class="flex items-center gap-2 mt-1 text-[10px] text-gray-500">
                     <span>${this.escape(time)}</span>
                     ${ev.attach ? `<span>📎 ${ev.attach}</span>` : ''}
@@ -2406,6 +2479,14 @@ class CellebriteUI {
                     this._onCaseLinkBadgeClick(clBadge);
                     return;
                 }
+                // 📎 attachment chip → open the picture / file from the media index.
+                const att = ev.target.closest('[data-cb-open-media]');
+                if (att) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    this._openAttachmentMedia(att.getAttribute('data-cb-open-media'));
+                    return;
+                }
                 // × clear (input-adjacent OR empty-state-row OR vlist-empty).
                 const clearBtn = ev.target.closest('[data-cb-search-clear]');
                 if (clearBtn) {
@@ -2696,18 +2777,57 @@ class CellebriteUI {
 
     // ─── SMS / MMS pane ─────────────────────────────────────────────────
     _smsGridTemplate() {
-        return '76px 70px 40px 220px minmax(220px, 1fr) 170px';
+        return '76px 92px 40px 220px minmax(220px, 1fr) 170px';
+    }
+
+    /** Clickable 📎 chips for attachments VIPER found in the media index. */
+    _attachmentChipsHtml(m) {
+        const atts = (m && m.attachments) || [];
+        if (!atts.length) return '';
+        return atts.map(a => {
+            const name = (a && (a.name || String(a.dataPath || '').split('/').pop())) || 'attachment';
+            if (a && a.mediaId) {
+                return `<button type="button" class="cb-att-chip inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 hover:bg-amber-500/25 mr-1 mt-0.5"
+                    data-cb-open-media="${this.escape(a.mediaId)}" title="Open ${this.escape(name)}">📎 ${this.escape(name.length > 28 ? name.slice(0, 25) + '…' : name)}</button>`;
+            }
+            return `<span class="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-viper-card/40 text-gray-400 border border-gray-700 mr-1 mt-0.5" title="Not found in the extraction's media">📎 ${this.escape(name.length > 28 ? name.slice(0, 25) + '…' : name)}</span>`;
+        }).join('');
+    }
+
+    /** Open a message attachment's picture / file from the media index. */
+    async _openAttachmentMedia(mediaId) {
+        const imp = this.module.getActiveImport();
+        if (!imp || !mediaId) return;
+        const media = await this.module.loadSurface(imp.id, 'media').catch(() => null);
+        const items = (media && Array.isArray(media.items)) ? media.items : [];
+        if (!items.some(x => x.id === mediaId)) {
+            if (typeof viperToast === 'function') viperToast('This attachment is not in the media index for this extraction.', 'info');
+            return;
+        }
+        const s = this._mediaState;
+        if (!s || !s.imp || s.imp.id !== imp.id || !s.items.some(x => x.id === mediaId)) {
+            this._destroyMediaGrid();
+            // Grid-less media state: the preview window needs items + a
+            // place to keep blob URLs; it is freed with the next pane change.
+            this._mediaState = { host: null, items, imp, blobUrls: new Map(), observer: null, visibleIds: new Set() };
+        }
+        return this._openMediaModal(mediaId);
     }
 
     /** Per-row HTML used by the virtualized SMS renderer. */
     _renderSmsRow(m) {
         const attCount = (m.attachments || []).length;
-        const attTag = attCount ? `<span class="text-xs text-amber-300 ml-1">📎 ${attCount}</span>` : '';
+        const linked = (m.attachments || []).filter(a => a && a.mediaId);
+        const attTag = attCount
+            ? (linked.length ? ` ${this._attachmentChipsHtml(m)}` : `<span class="text-xs text-amber-300 ml-1">📎 ${attCount}</span>`)
+            : '';
         const body = (m.body || m.subject || '').slice(0, 240);
         const dirIcon = m.direction === 'in' ? '<span class="text-emerald-300">←</span>'
                       : m.direction === 'out' ? '<span class="text-viper-cyan">→</span>'
                       : '<span class="text-gray-400">·</span>';
-        const kindBadge = m.kind === 'rcs'
+        const kindBadge = m.kind === 'imessage'
+            ? '<span class="text-xs px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">iMessage</span>'
+            : m.kind === 'rcs'
             ? '<span class="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">RCS</span>'
             : m.kind === 'mms'
             ? '<span class="text-xs px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">MMS</span>'
@@ -2738,15 +2858,24 @@ class CellebriteUI {
         if (messages.length === 0) {
             const errs = (data.errors && data.errors.length) ? data.errors.join(', ') : '';
             const neitherFound = /no mmssms\.db or bugle_db found/i.test(errs);
+            const noSmsDb = /no sms\.db found/i.test(errs);
             return `
                 <div class="space-y-3 text-sm">
-                    <div class="text-gray-300 font-medium">No SMS / MMS / RCS messages parsed from this bundle.</div>
-                    ${neitherFound ? `
+                    <div class="text-gray-300 font-medium">No ${this._isIos(imp) ? 'iMessage / SMS' : 'SMS / MMS / RCS'} messages parsed from this ${this._isGrayKey(imp) ? 'extraction' : 'bundle'}.</div>
+                    ${noSmsDb ? `
+                        <div class="glass-card rounded-lg p-4 border border-amber-500/30 bg-amber-500/5">
+                            <div class="text-amber-300 font-medium mb-1">📵 No message database located</div>
+                            <div class="text-gray-300 text-xs leading-relaxed">
+                                <span class="font-mono text-viper-cyan">sms.db</span> (iMessage / SMS) was not present in this extraction.
+                                A Before-First-Unlock extraction usually cannot reach it.
+                            </div>
+                        </div>
+                    ` : neitherFound ? `
                         <div class="glass-card rounded-lg p-4 border border-amber-500/30 bg-amber-500/5">
                             <div class="text-amber-300 font-medium mb-1">📵 No message databases located</div>
                             <div class="text-gray-300 text-xs leading-relaxed">
                                 Neither <span class="font-mono text-viper-cyan">mmssms.db</span> (AOSP Telephony provider) nor
-                                <span class="font-mono text-viper-cyan">bugle_db</span> (Google Messages) was present in this UFDR.
+                                <span class="font-mono text-viper-cyan">bugle_db</span> (Google Messages) was present in this ${this._isGrayKey(imp) ? 'extraction' : 'UFDR'}.
                                 This usually means the extraction was logical-only or the messaging app was wiped before acquisition.
                             </div>
                         </div>
@@ -2768,7 +2897,9 @@ class CellebriteUI {
         const grid = this._smsGridTemplate();
         const rcsCount = messages.filter(m => m.kind === 'rcs').length;
         const mmsCount = messages.filter(m => m.kind === 'mms').length;
+        const imsgCount = messages.filter(m => m.kind === 'imessage').length;
         const breakdown = [];
+        if (imsgCount) breakdown.push(`<span class="text-sky-300">${imsgCount} iMessage</span>`);
         if (rcsCount) breakdown.push(`<span class="text-emerald-300">${rcsCount} RCS</span>`);
         if (mmsCount) breakdown.push(`<span class="text-purple-300">${mmsCount} MMS</span>`);
         const sources = Array.isArray(data.sources) ? data.sources : [];
@@ -2779,7 +2910,7 @@ class CellebriteUI {
             <div class="space-y-4 h-full flex flex-col">
                 <div class="flex items-center justify-between flex-wrap gap-3 flex-shrink-0">
                     <div>
-                        <h3 class="text-lg font-semibold text-white">SMS / MMS / RCS</h3>
+                        <h3 class="text-lg font-semibold text-white">${this._isIos(imp) ? 'iMessage / SMS / RCS' : 'SMS / MMS / RCS'}</h3>
                         <p class="text-sm text-gray-400">
                             ${messages.length} message(s) across ${threads.length} thread(s)${breakdown.length ? ` · ${breakdown.join(' · ')}` : ''}${sourcesHtml}${this._paneCountHtml('sms', messages.length)}
                         </p>
@@ -2837,7 +2968,9 @@ class CellebriteUI {
                 <td class="px-3 py-2">
                     ${a.hasPassword
                         ? '<span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">credential present</span>'
-                        : '<span class="text-xs px-2 py-0.5 rounded bg-gray-500/20 text-gray-300 border border-gray-500/30">no credential / FBE-locked</span>'
+                        : (this._isIos(imp)
+                            ? '<span class="text-xs px-2 py-0.5 rounded bg-gray-500/20 text-gray-300 border border-gray-500/30">kept in keychain (not opened)</span>'
+                            : '<span class="text-xs px-2 py-0.5 rounded bg-gray-500/20 text-gray-300 border border-gray-500/30">no credential / FBE-locked</span>')
                     }
                 </td>
                 <td class="px-3 py-2 text-xs text-gray-400">${this.escape(a.previousName || '')}</td>
@@ -2950,7 +3083,9 @@ class CellebriteUI {
                     </div>
                 </div>
                 <div class="text-xs text-gray-500">
-                    Pre-shared keys are encrypted by FBE on Android 11+ and cannot be extracted from <code>WifiConfigStore.xml</code> alone.
+                    ${this._isIos(imp)
+                        ? 'iPhone Wi-Fi passwords are kept in the keychain, which VIPER does not open. Networks come from the known-networks list.'
+                        : 'Pre-shared keys are encrypted by FBE on Android 11+ and cannot be extracted from <code>WifiConfigStore.xml</code> alone.'}
                 </div>
             </div>
         `;
@@ -2967,10 +3102,12 @@ class CellebriteUI {
             const errs = (data.errors && data.errors.length) ? data.errors.map(e => typeof e === 'string' ? e : (e.error || JSON.stringify(e))).join(', ') : '';
             return `
                 <div class="space-y-3 text-sm">
-                    <div class="text-gray-300 font-medium">No media indexed for this bundle.</div>
+                    <div class="text-gray-300 font-medium">No media indexed for this ${this._isGrayKey(imp) ? 'extraction' : 'bundle'}.</div>
                     <div class="text-gray-500 text-xs">
-                        We look under <span class="font-mono text-viper-cyan">data/media/0/</span> (DCIM, Pictures, Movies, Download, Recordings, Audio).
-                        Cellebrite bundles that drop the media partition won't have entries here.
+                        ${this._isIos(imp)
+                            ? 'We look in the camera roll (<span class="font-mono text-viper-cyan">Media/DCIM</span>) and message attachments (<span class="font-mono text-viper-cyan">Library/SMS/Attachments</span>).'
+                            : `We look under <span class="font-mono text-viper-cyan">data/media/0/</span> (DCIM, Pictures, Movies, Download, Recordings, Audio).
+                        ${this._toolName(imp)} extractions that drop the media partition won't have entries here.`}
                     </div>
                     ${errs ? `<div class="text-amber-400 text-xs">Errors: ${this.escape(errs)}</div>` : ''}
                 </div>
@@ -3013,9 +3150,11 @@ class CellebriteUI {
                     ${catChip('download', '⬇️ Downloads')}
                     ${catChip('recording', '🎤 Recordings')}
                     ${catChip('voice', '🔊 Audio')}
+                    ${catChip('attachment', '📎 Message attachments')}
                 </div>
+                ${this._mediaFlagSummaryHtml(items)}
                 <div class="text-xs text-gray-500 flex-shrink-0">
-                    Thumbnails load on-demand from the original UFDR — no second disk copy. Click any item to preview.
+                    Thumbnails load on-demand from the original ${this._isGrayKey(imp) ? 'GrayKey file-system zip' : 'UFDR'} — no second disk copy. Click any item to preview.
                 </div>
                 <div id="cellebriteMediaGrid"
                      class="glass-card rounded-xl p-3 flex-1 overflow-auto"
@@ -3055,6 +3194,9 @@ class CellebriteUI {
         }
 
         const hasGps = points.length > 0;
+        const loc = this._mvLocationData(extras);
+        const hasLoc = loc.points.length > 0 || loc.visits.length > 0;
+        const ios = this._isIos(imp);
 
         // Cluster (0.5° ≈ 55 km — coarse top-N for an overview)
         const clusters = hasGps ? this._mvClusterPoints(points, 0.5) : [];
@@ -3077,9 +3219,16 @@ class CellebriteUI {
                     <div class="flex-1">
                         <h3 class="text-lg font-semibold text-white mb-1">Movement Overview</h3>
                         <p class="text-sm text-gray-400 leading-relaxed">
-                            Cellebrite UFDR bundles do not carry a device-level GPS track. The signals below
+                            ${ios ? `
+                            iPhone location history comes from the phone's own records
+                            (<span class="font-mono text-viper-cyan">Cache.sqlite</span> location points and
+                            <span class="font-mono text-viper-cyan">Local.sqlite</span> visits). Media EXIF coordinates and
+                            <span class="text-viper-cyan">Wi-Fi BSSIDs</span> are shown alongside.
+                            ` : `
+                            ${this._toolName(imp)} Android extractions do not carry a device-level GPS track. The signals below
                             are <span class="text-viper-cyan">media EXIF coordinates</span> (per-photo / per-video lat&nbsp;/&nbsp;lng)
                             and <span class="text-viper-cyan">Wi-Fi BSSIDs</span> (no GPS without external geolocation lookup).
+                            `}
                             For deeper geo-analysis, see <span class="text-purple-300">💡 Coach → Geo</span>.
                         </p>
                     </div>
@@ -3087,17 +3236,24 @@ class CellebriteUI {
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+                ${hasLoc ? `
+                <div class="glass-card p-4 rounded-xl" data-cb-loc-tile>
+                    <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Location points</div>
+                    <div class="text-3xl font-bold text-viper-cyan">${loc.points.length.toLocaleString()}</div>
+                    <div class="text-xs text-gray-500">${loc.visits.length} visit${loc.visits.length === 1 ? '' : 's'}</div>
+                </div>` : ''}
                 <div class="glass-card p-4 rounded-xl">
                     <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">GPS-tagged media</div>
                     <div class="text-3xl font-bold text-viper-cyan">${points.length}</div>
                 </div>
+                ${hasLoc ? '' : `
                 <div class="glass-card p-4 rounded-xl">
                     <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Distinct clusters</div>
                     <div class="text-3xl font-bold text-viper-cyan">${clusters.length}</div>
-                </div>
+                </div>`}
                 <div class="glass-card p-4 rounded-xl">
                     <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Time span</div>
-                    <div class="text-sm text-gray-200 font-mono mt-2">${this.escape(span || '—')}</div>
+                    <div class="text-sm text-gray-200 font-mono mt-2">${this.escape((hasLoc ? loc.span : span) || '—')}</div>
                 </div>
                 <div class="glass-card p-4 rounded-xl">
                     <div class="text-xs text-gray-400 uppercase tracking-wide mb-1">Wi-Fi networks</div>
@@ -3105,11 +3261,12 @@ class CellebriteUI {
                 </div>
             </div>
 
-            ${hasGps ? `
+            ${(hasGps || hasLoc) ? `
                 <div class="glass-card p-3 rounded-xl mb-4">
                     <div class="flex items-center justify-between mb-2 px-2">
                         <h4 class="text-base font-semibold text-white">Interactive map</h4>
                         <div class="text-xs text-gray-400">
+                            ${hasLoc ? `<span class="text-sky-300">— location history</span> · <span class="text-purple-300">● visits</span> · ` : ''}
                             ${points.length} GPS-tagged item${points.length === 1 ? '' : 's'}
                             · click a dot for details · cluster numbers expand on click
                         </div>
@@ -3117,8 +3274,11 @@ class CellebriteUI {
                     <div id="cellebriteMovementMap"
                          style="height: 480px; width: 100%; border-radius: 0.5rem; background: #0a0e14; border: 1px solid rgba(34,211,238,0.2);">
                     </div>
+                    ${loc.drawnPoints < loc.points.length ? `<div class="text-xs text-gray-500 mt-2 px-2">Map shows ${loc.drawnPoints.toLocaleString()} of ${loc.points.length.toLocaleString()} location points (evenly spaced) to stay responsive.</div>` : ''}
                 </div>
-
+            ` : ''}
+            ${hasLoc ? this._renderLocationHistoryCard(loc) : ''}
+            ${hasGps ? `
                 <div class="glass-card p-5 rounded-xl mb-4">
                     <h4 class="text-base font-semibold text-white mb-3">Top GPS clusters (media EXIF)</h4>
                     <div class="overflow-x-auto">
@@ -3166,7 +3326,7 @@ class CellebriteUI {
                     </div>
                     ${clusters.length > 20 ? `<div class="text-xs text-gray-500 mt-2">Showing top 20 of ${clusters.length} clusters.</div>` : ''}
                 </div>
-            ` : `
+            ` : hasLoc ? '' : `
                 <div class="glass-card p-8 rounded-xl text-center">
                     <div class="text-5xl mb-3 opacity-40">📍</div>
                     <div class="text-base text-gray-300 mb-1">No GPS-tagged media in this import</div>
@@ -3184,7 +3344,7 @@ class CellebriteUI {
                         ? 'No Wi-Fi networks parsed for this import.'
                         : `${wifi.length} known network${wifi.length === 1 ? '' : 's'} on this device.
                            Each BSSID can be geolocated via external services (WiGLE, Mozilla Location Service) —
-                           Cellebrite does not provide coordinates inline.`}
+                           ${this._toolName(imp)} does not provide coordinates inline.`}
                 </p>
                 ${wifi.length > 0
                     ? `<button data-cb-jump-tab="wifi"
@@ -3192,6 +3352,90 @@ class CellebriteUI {
                            Open Wi-Fi tab →
                        </button>`
                     : ''}
+            </div>
+        `;
+    }
+
+    /**
+     * iPhone location history (parsed/locations.json). Returns the points
+     * sorted by time, the visits, a readable time span, and how many points
+     * the map will draw (evenly spaced, capped so Leaflet stays responsive).
+     */
+    _mvLocationData(extras) {
+        const L0 = extras && extras.locations;
+        const num = (v) => (typeof v === 'number' && isFinite(v)) ? v : null;
+        const points = (L0 && Array.isArray(L0.points) ? L0.points : [])
+            .filter(p => p && num(p.lat) != null && num(p.lng) != null)
+            .slice().sort((a, b) => (a.t || 0) - (b.t || 0));
+        const visits = (L0 && Array.isArray(L0.visits) ? L0.visits : [])
+            .filter(v => v && num(v.lat) != null && num(v.lng) != null)
+            .slice().sort((a, b) => (a.start || 0) - (b.start || 0));
+        let lo = Infinity, hi = -Infinity;
+        for (const p of points) { if (p.t != null) { lo = Math.min(lo, p.t); hi = Math.max(hi, p.t); } }
+        for (const v of visits) {
+            if (v.start != null) lo = Math.min(lo, v.start);
+            if (v.end != null) hi = Math.max(hi, v.end);
+        }
+        const span = (isFinite(lo) && isFinite(hi))
+            ? `${new Date(lo).toLocaleDateString()} → ${new Date(hi).toLocaleDateString()}` : null;
+        const MAX_DRAWN = 5000;
+        const drawnPoints = Math.min(points.length, MAX_DRAWN);
+        return { points, visits, span, drawnPoints, maxDrawn: MAX_DRAWN, capped: !!(L0 && L0.capped) };
+    }
+
+    _renderLocationHistoryCard(loc) {
+        const fmt = (t) => (t == null ? '—' : new Date(t).toLocaleString());
+        // Points per day — quick view of when the phone recorded where it was.
+        const byDay = new Map();
+        for (const p of loc.points) {
+            if (p.t == null) continue;
+            const d = new Date(p.t).toLocaleDateString();
+            byDay.set(d, (byDay.get(d) || 0) + 1);
+        }
+        const days = Array.from(byDay.entries());
+        const visits = loc.visits.slice(-50).reverse();
+        return `
+            <div class="glass-card p-5 rounded-xl mb-4" data-cb-location-history>
+                <h4 class="text-base font-semibold text-white mb-1">Location history (iPhone)</h4>
+                <p class="text-xs text-gray-500 mb-3">
+                    ${loc.points.length.toLocaleString()} point${loc.points.length === 1 ? '' : 's'} from <span class="font-mono">Cache.sqlite</span>
+                    · ${loc.visits.length} visit${loc.visits.length === 1 ? '' : 's'} from <span class="font-mono">Local.sqlite</span>${loc.capped ? ' · <span class="text-amber-300">list capped — the phone holds more</span>' : ''}.
+                    Accuracy is the phone's own estimate in metres.
+                </p>
+                ${visits.length ? `
+                    <div class="overflow-x-auto mb-4">
+                        <table class="w-full text-sm">
+                            <thead>
+                                <tr class="text-left text-xs text-gray-400 uppercase border-b border-viper-cyan/20">
+                                    <th class="px-3 py-2">Arrived</th>
+                                    <th class="px-3 py-2">Left</th>
+                                    <th class="px-3 py-2">Place</th>
+                                    <th class="px-3 py-2">Latitude</th>
+                                    <th class="px-3 py-2">Longitude</th>
+                                    <th class="px-3 py-2">Map</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${visits.map(v => `
+                                    <tr class="border-b border-viper-cyan/10 hover:bg-viper-card/30">
+                                        <td class="px-3 py-2 text-xs text-gray-300 whitespace-nowrap">${this.escape(fmt(v.start))}</td>
+                                        <td class="px-3 py-2 text-xs text-gray-300 whitespace-nowrap">${this.escape(fmt(v.end))}</td>
+                                        <td class="px-3 py-2 text-xs text-gray-200">${this.escape(v.place || '—')}</td>
+                                        <td class="px-3 py-2 font-mono text-xs text-gray-200">${(+v.lat).toFixed(5)}</td>
+                                        <td class="px-3 py-2 font-mono text-xs text-gray-200">${(+v.lng).toFixed(5)}</td>
+                                        <td class="px-3 py-2"><a href="https://www.openstreetmap.org/?mlat=${(+v.lat).toFixed(5)}&mlon=${(+v.lng).toFixed(5)}#map=17/${(+v.lat).toFixed(5)}/${(+v.lng).toFixed(5)}" target="_blank" rel="noopener" class="text-viper-cyan hover:text-cyan-300 text-xs">↗ Open</a></td>
+                                    </tr>`).join('')}
+                            </tbody>
+                        </table>
+                        ${loc.visits.length > 50 ? `<div class="text-xs text-gray-500 mt-2">Showing the latest 50 of ${loc.visits.length} visits.</div>` : ''}
+                    </div>` : ''}
+                ${days.length ? `
+                    <details>
+                        <summary class="text-xs text-gray-400 cursor-pointer">Points per day (${days.length} day${days.length === 1 ? '' : 's'}) ▾</summary>
+                        <div class="mt-2 grid grid-cols-2 md:grid-cols-4 gap-1">
+                            ${days.map(([d, n]) => `<div class="text-xs flex justify-between gap-2 px-2 py-1 rounded bg-viper-card/30"><span class="text-gray-300">${this.escape(d)}</span><span class="text-viper-cyan">${n}</span></div>`).join('')}
+                        </div>
+                    </details>` : ''}
             </div>
         `;
     }
@@ -3243,13 +3487,15 @@ class CellebriteUI {
             if (!isFinite(lat) || !isFinite(lng)) continue;
             pts.push({ lat, lng, ref: m });
         }
-        if (!pts.length) return;
+        const loc = this._mvLocationData(extras);
+        if (!pts.length && !loc.points.length && !loc.visits.length) return;
+        const first = pts[0] || loc.visits[0] || loc.points[0];
 
         const map = L.map(host, {
             zoomControl: true,
             attributionControl: false,
             preferCanvas: false,
-        }).setView([pts[0].lat, pts[0].lng], 10);
+        }).setView([first.lat, first.lng], 10);
 
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 19,
@@ -3326,15 +3572,40 @@ class CellebriteUI {
 
         map.addLayer(group);
 
-        // Fit bounds to all points (1-point case: stay at zoom 13).
+        // iPhone location history: a track line through the (evenly
+        // spaced) points plus small dots, and a marker per visit. Drawn on a
+        // canvas renderer — thousands of points stay responsive.
+        const locBounds = [];
+        if (loc.points.length || loc.visits.length) {
+            const renderer = (typeof L.canvas === 'function') ? L.canvas({ padding: 0.3 }) : undefined;
+            const stride = Math.max(1, Math.ceil(loc.points.length / loc.maxDrawn));
+            const drawn = [];
+            for (let i = 0; i < loc.points.length; i += stride) drawn.push(loc.points[i]);
+            if (drawn.length > 1 && typeof L.polyline === 'function') {
+                L.polyline(drawn.map(p => [p.lat, p.lng]), { color: '#38bdf8', weight: 2, opacity: 0.55, renderer }).addTo(map);
+            }
+            for (const p of drawn) {
+                locBounds.push([p.lat, p.lng]);
+                const d = L.circleMarker([p.lat, p.lng], { radius: 3, color: '#38bdf8', weight: 1, fillColor: '#38bdf8', fillOpacity: 0.6, renderer });
+                d.bindPopup(`<div style="color:#e5e7eb;font-size:11px">📍 ${this.escape(p.t != null ? new Date(p.t).toLocaleString() : '—')}<br><span style="font-family:monospace">${(+p.lat).toFixed(5)}, ${(+p.lng).toFixed(5)}</span>${p.accuracy != null ? `<br>± ${Math.round(p.accuracy)} m` : ''}<br><span style="color:#9ca3af">${this.escape(p.source || '')}</span></div>`);
+                d.addTo(map);
+            }
+            for (const v of loc.visits) {
+                locBounds.push([v.lat, v.lng]);
+                const mk = L.circleMarker([v.lat, v.lng], { radius: 8, color: '#c084fc', weight: 2, fillColor: '#c084fc', fillOpacity: 0.45, renderer });
+                mk.bindPopup(`<div style="color:#e5e7eb;font-size:11px;min-width:200px"><b>Visit</b>${v.place ? ' — ' + this.escape(v.place) : ''}<br>Arrived ${this.escape(v.start != null ? new Date(v.start).toLocaleString() : '—')}<br>Left ${this.escape(v.end != null ? new Date(v.end).toLocaleString() : '—')}<br><span style="font-family:monospace">${(+v.lat).toFixed(5)}, ${(+v.lng).toFixed(5)}</span></div>`);
+                mk.addTo(map);
+            }
+        }
+
+        // Fit bounds to everything drawn.
         try {
-            const bounds = group.getBounds && group.getBounds();
-            if (bounds && bounds.isValid && bounds.isValid()) {
-                if (pts.length === 1) {
-                    map.setView([pts[0].lat, pts[0].lng], 13);
-                } else {
-                    map.fitBounds(bounds.pad(0.15));
-                }
+            const all = locBounds.concat(pts.map(p => [p.lat, p.lng]));
+            if (all.length === 1) {
+                map.setView(all[0], 13);
+            } else if (all.length > 1 && typeof L.latLngBounds === 'function') {
+                const b = L.latLngBounds(all);
+                if (b.isValid()) map.fitBounds(b.pad(0.15));
             }
         } catch (_) {}
 
@@ -3417,6 +3688,10 @@ class CellebriteUI {
         const gpsBadge = it.gps
             ? `<span class="text-[10px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" title="${it.gps.lat?.toFixed?.(5)}, ${it.gps.lon?.toFixed?.(5)}">📍 GPS</span>`
             : '';
+        const stateBadges = [
+            it.trashed ? '<span class="text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/30" data-cb-media-trashed title="Listed in Recently Deleted on the phone">🗑 Deleted</span>' : '',
+            it.hidden ? '<span class="text-[10px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30" data-cb-media-hidden title="Marked Hidden in the phone’s Photos library">👁 Hidden</span>' : '',
+        ].filter(Boolean).join(' ');
         return `
             <div class="cb-media-card relative group rounded-lg border border-viper-cyan/15 bg-viper-card/30 hover:border-viper-cyan/50 transition cursor-pointer overflow-hidden"
                  data-cb-media-id="${this.escape(it.id)}"
@@ -3442,8 +3717,31 @@ class CellebriteUI {
                         <span class="text-gray-500 truncate">${this.escape(captured)}</span>
                         ${gpsBadge}
                     </div>` : ''}
+                ${stateBadges ? `<div class="px-2 pb-1.5 flex items-center gap-1">${stateBadges}</div>` : ''}
             </div>
         `;
+    }
+
+    /** Chromium (and so VIPER) can't draw Apple HEIC photos. */
+    _isHeic(it) {
+        return !!it && (/^(heic|heif)$/i.test(String(it.ext || '')) || /^image\/hei[cf]/i.test(String(it.mime || '')));
+    }
+
+    _heicNoteHtml(compact) {
+        return compact
+            ? '<div class="text-gray-400 text-[11px] text-center px-2" data-cb-heic>HEIC photo<br><span class="text-[10px] text-gray-500">no preview — 🔍 to save a copy</span></div>'
+            : '<div class="text-gray-300 text-sm text-center p-6" data-cb-heic>This is an Apple <b>HEIC</b> photo, which VIPER can’t display.<br><span class="text-xs text-gray-400">Use 🔍 Check against the phone dump → 💾 Save an exact copy, then open the copy in Windows Photos.</span></div>';
+    }
+
+    /** "3 in Recently Deleted · 1 hidden" above the grid (iPhone Photos). */
+    _mediaFlagSummaryHtml(items) {
+        let del = 0, hid = 0;
+        for (const it of items || []) { if (it.trashed) del++; if (it.hidden) hid++; }
+        if (!del && !hid) return '';
+        const bits = [];
+        if (del) bits.push(`<span class="text-red-300">🗑 ${del} in Recently Deleted</span>`);
+        if (hid) bits.push(`<span class="text-purple-300">👁 ${hid} hidden</span>`);
+        return `<div class="text-xs flex-shrink-0 flex gap-3" data-cb-media-flags-summary>${bits.join('')}<span class="text-gray-500">(from the phone’s Photos library)</span></div>`;
     }
 
     _installMediaObserver() {
@@ -3473,6 +3771,7 @@ class CellebriteUI {
         if (!s) return;
         const item = s.items.find(x => x.id === id);
         if (!item || item.type !== 'image') return;
+        if (this._isHeic(item)) { wrap.innerHTML = this._heicNoteHtml(true); return; }
         // Cap auto-thumb to 8 MB; larger images load only on modal open.
         if ((item.size || 0) > 8 * 1024 * 1024) {
             wrap.innerHTML = `<div class="text-gray-500 text-xs text-center px-2">Click to view<br><span class="text-[10px]">${((item.size||0)/(1024*1024)).toFixed(1)} MB</span></div>`;
@@ -3602,7 +3901,7 @@ class CellebriteUI {
                         <div class="text-[11px] text-gray-400">${this.escape(item.category)} · ${this.escape(item.mime)} · ${((item.size||0)/1024).toFixed(0)} KB${item.capturedAt ? ` · ${this.escape(this._fmtTimestamp(Date.parse(item.capturedAt)))}` : ''}</div>
                     </div>
                     <div class="flex items-center gap-2 flex-shrink-0">
-                        <button type="button" class="sv-src-btn" data-cb-media-verify-open title="Check this file against the phone dump Cellebrite made"><span aria-hidden="true">🔍</span> Check against the phone dump</button>
+                        <button type="button" class="sv-src-btn" data-cb-media-verify-open title="Check this file against the phone dump"><span aria-hidden="true">🔍</span> Check against the phone dump</button>
                         <button class="text-gray-400 hover:text-white text-xl px-2" data-cb-media-close>✕</button>
                     </div>
                 </div>
@@ -3624,6 +3923,7 @@ class CellebriteUI {
         document.body.appendChild(wrap);
 
         const body = wrap.querySelector('[data-cb-media-body]');
+        if (this._isHeic(item)) { body.innerHTML = this._heicNoteHtml(false); return; }
         try {
             const r = await api.cellebriteMediaRead({
                 caseNumber: this.module.caseNumber,
@@ -3670,7 +3970,7 @@ class CellebriteUI {
     // .ufd Cellebrite wrote when it made the extraction.
 
     _mediaVerifyBtn(it) {
-        return `<button type="button" class="sv-src-btn sv-compact cb-mv-btn" data-cb-media-verify="${this.escape(it.id)}" title="Check this file against the phone dump Cellebrite made"><span aria-hidden="true">🔍</span></button>`;
+        return `<button type="button" class="sv-src-btn sv-compact cb-mv-btn" data-cb-media-verify="${this.escape(it.id)}" title="Check this file against the phone dump"><span aria-hidden="true">🔍</span></button>`;
     }
 
     _hex32(n) {
@@ -3693,7 +3993,8 @@ class CellebriteUI {
     }
 
     /** {cls, icon, label, text} — the one-line answer for this file. */
-    _mvVerdict(r) {
+    _mvVerdict(r, tool) {
+        const T = tool || 'Cellebrite';
         if (!r) return { cls: 'sv-dim', icon: '', label: 'Checking…', text: '' };
         if (!r.success) {
             return r.locked
@@ -3715,14 +4016,14 @@ class CellebriteUI {
         const c = r.checks || {};
         if (!(c.sizeMatch && c.crcMatch)) {
             return { cls: 'sv-bad', icon: '✗', label: 'Does NOT match the dump',
-                text: 'The bytes VIPER read do not match the size and checksum Cellebrite recorded for this file. This file is damaged or has been altered inside the dump.' };
+                text: `The bytes VIPER read do not match the size and checksum ${T} recorded for this file. This file is damaged or has been altered inside the dump.` };
         }
         if (c.importHadCrc && !c.sameAsImport) {
             return { cls: 'sv-warn', icon: '≈', label: 'Dump changed since import',
                 text: 'The file matches the dump as it is now, but the dump records a different size or checksum than it did when VIPER imported it. The dump has been changed or replaced since import.' };
         }
         return { cls: 'sv-ok', icon: '✓', label: 'Matches the dump',
-            text: 'The file’s size and checksum match exactly what Cellebrite wrote into the dump when it was made.' };
+            text: `The file’s size and checksum match exactly what ${T} wrote into the dump when it was made.` };
     }
 
     _mvDumpHtml(st) {
@@ -3731,14 +4032,21 @@ class CellebriteUI {
         const ufd = r.ufd || null;
         const d = st.dump || { state: 'none' };
         const total = d.total || r.zipSize || 0;
+        const T = this._toolName(st.imp);
+        // GrayKey with no hash file of its own: the reference is the SHA-256
+        // VIPER took while unpacking, not one GrayKey recorded.
+        const own = !!(ufd && ufd.basis === 'import');
+        const REC = own ? 'the SHA-256 VIPER recorded at import' : `the SHA-256 ${T} recorded`;
         let h = '<div class="cb-mv-sec-title">Whole dump</div>';
         if (ufd && ufd.sha256) {
-            h += `<div class="cb-mv-line">When Cellebrite made this extraction${ufd.tool ? ` (${this.escape(ufd.tool)}` + (ufd.extractedAt ? `, ${this.escape(ufd.extractedAt)}` : '') + ')' : ''} it recorded this SHA-256 for <b>${this.escape(r.sourceZipName)}</b>: ` +
+            h += `<div class="cb-mv-line">${own
+                    ? `When VIPER imported this ${T} extraction it recorded this SHA-256 for <b>${this.escape(r.sourceZipName)}</b> (${T} shipped no hash file to compare with): `
+                    : `When ${T} made this extraction${ufd.tool && !ufd.graykey ? ` (${this.escape(ufd.tool)}` + (ufd.extractedAt ? `, ${this.escape(ufd.extractedAt)}` : '') + ')' : ''} it recorded this SHA-256 for <b>${this.escape(r.sourceZipName)}</b>: `}` +
                 `<code class="sv-hash" title="${this.escape(ufd.sha256)}">${this.escape(this._mvShortHash(ufd.sha256))}</code> ` +
                 `<button type="button" class="sv-mini" data-cb-mv="copy" data-cb-mv-text="${this.escape(ufd.sha256)}">Copy</button>` +
-                `<div class="sv-dim sv-small">From ${this.escape(ufd.ufdName)}</div></div>`;
+                (ufd.ufdName ? `<div class="sv-dim sv-small">From ${this.escape(ufd.ufdName)}</div>` : '') + '</div>';
         } else {
-            h += `<div class="cb-mv-line sv-dim">Cellebrite’s record of the dump’s SHA-256 (the .ufd file) was not found next to the dump, so the whole dump cannot be compared with it. VIPER can still compute the dump’s SHA-256 for you to compare by hand.</div>`;
+            h += `<div class="cb-mv-line sv-dim">${T}’s record of the dump’s SHA-256 (the ${T === 'GrayKey' ? 'hash file' : '.ufd file'}) was not found next to the dump, so the whole dump cannot be compared with it. VIPER can still compute the dump’s SHA-256 for you to compare by hand.</div>`;
         }
         if (d.state === 'running') {
             const pct = total ? Math.min(100, Math.floor((d.done / total) * 100)) : 0;
@@ -3748,14 +4056,14 @@ class CellebriteUI {
         } else if (d.state === 'done') {
             const when = this._mvFmtIso(d.finishedAt);
             if (d.match === true) {
-                h += `<div class="cb-mv-line"><span class="sv-ok">✓ The whole dump matches Cellebrite’s SHA-256.</span> It has not changed since the extraction was made.${when ? ` <span class="sv-dim">Checked ${this.escape(when)}.</span>` : ''}</div>`;
+                h += `<div class="cb-mv-line"><span class="sv-ok">✓ The whole dump matches ${REC}.</span> It has not changed since ${own ? 'it was imported' : 'the extraction was made'}.${when ? ` <span class="sv-dim">Checked ${this.escape(when)}.</span>` : ''}</div>`;
             } else if (d.match === false) {
-                h += `<div class="cb-mv-line cb-mv-bad"><span class="sv-bad">✗ The whole dump does NOT match the SHA-256 Cellebrite recorded.</span> The dump has changed since Cellebrite made it, or it is a different file.` +
+                h += `<div class="cb-mv-line cb-mv-bad"><span class="sv-bad">✗ The whole dump does NOT match ${REC}.</span> The dump has changed since ${own ? 'it was imported' : `${T} made it`}, or it is a different file.` +
                     `<div class="sv-int-row">Today’s SHA-256: <code class="sv-hash" title="${this.escape(d.sha256)}">${this.escape(this._mvShortHash(d.sha256))}</code></div>${when ? `<div class="sv-dim sv-small">Checked ${this.escape(when)}.</div>` : ''}</div>`;
             } else {
                 h += `<div class="cb-mv-line">SHA-256 of the dump: <code class="sv-hash" title="${this.escape(d.sha256)}">${this.escape(this._mvShortHash(d.sha256))}</code> ` +
                     `<button type="button" class="sv-mini" data-cb-mv="copy" data-cb-mv-text="${this.escape(d.sha256)}">Copy</button>` +
-                    `<div class="sv-dim sv-small">There is no Cellebrite record to compare it with.${when ? ` Computed ${this.escape(when)}.` : ''}</div></div>`;
+                    `<div class="sv-dim sv-small">There is no ${T} record to compare it with.${when ? ` Computed ${this.escape(when)}.` : ''}</div></div>`;
             }
         } else if (d.state === 'error') {
             h += `<div class="cb-mv-line"><span class="sv-bad">The whole-dump check stopped:</span> ${this.escape(d.error || 'unknown error')} ` +
@@ -3770,6 +4078,7 @@ class CellebriteUI {
     _mvPreviewHtml(st) {
         const it = st.item;
         if (it.type === 'image') {
+            if (this._isHeic(it)) return '<div class="cb-mv-ico" title="HEIC photos can’t be previewed — save an exact copy to open it">🖼️</div>';
             if (st.previewUrl) return `<img src="${st.previewUrl}" alt="${this.escape(it.filename)}">`;
             if ((it.size || 0) > 25 * 1024 * 1024) return '<div class="sv-dim sv-small">Too large to preview here.</div>';
             return '<div class="cb-mv-ico"><span class="sv-spin"></span></div>';
@@ -3782,14 +4091,15 @@ class CellebriteUI {
         const it = st.item;
         const r = st.r;
         const ok = r && r.success;
-        const v = this._mvVerdict(st.busy ? null : r);
+        const T = this._toolName(st.imp);
+        const v = this._mvVerdict(st.busy ? null : r, T);
         const raw = (ok && r.rawEntryName) || it.rawEntryName || it.entryPath || '';
         let h = '<div class="sv-modal cb-mv-modal">';
         h += '<div class="sv-head"><div class="sv-title">Source check <span class="sv-dim">— picture / media file</span></div>' +
             '<button type="button" class="sv-x" data-cb-mv="close" title="Close (Esc)">✕</button></div>';
         h += '<div class="sv-compare">' +
             `<div class="sv-cmp-col"><div class="sv-cmp-label">VIPER shows</div><div class="sv-cmp-val">${this.escape(it.filename)}</div></div>` +
-            `<div class="sv-cmp-col"><div class="sv-cmp-label">Inside the Cellebrite dump</div><div class="sv-cmp-val cb-mv-mono">${this.escape(raw)}</div></div>` +
+            `<div class="sv-cmp-col"><div class="sv-cmp-label">Inside the ${T} dump</div><div class="sv-cmp-val cb-mv-mono">${this.escape(raw)}</div></div>` +
             (st.busy
                 ? '<div class="sv-cmp-badge sv-dim"><span class="sv-spin sv-spin-sm"></span>Checking…</div>'
                 : `<div class="sv-cmp-badge ${v.cls}" data-cb-mv-verdict="${this.escape(v.label)}">${v.icon ? v.icon + ' ' : ''}${this.escape(v.label)}</div>`) +
@@ -3801,6 +4111,12 @@ class CellebriteUI {
         }
         if (ok && r.thumbnail) {
             h += '<div class="sv-banner sv-banner-warn">This is a <b>thumbnail</b> — a small preview copy Android makes for its gallery, not the original picture. The original may be elsewhere in the dump, or may have been deleted from the phone.</div>';
+        }
+        if (it.trashed) {
+            h += '<div class="sv-banner sv-banner-warn">The phone’s Photos library lists this picture in <b>Recently Deleted</b>.</div>';
+        }
+        if (it.hidden) {
+            h += '<div class="sv-banner sv-banner-warn">The phone’s Photos library marks this picture as <b>Hidden</b>.</div>';
         }
         h += '<div class="cb-mv-grid">';
         h += `<div class="cb-mv-preview" data-cb-mv-preview>${this._mvPreviewHtml(st)}</div>`;
@@ -3815,6 +4131,7 @@ class CellebriteUI {
             ['Picture taken (camera data)', it.capturedAt ? this._fmtTimestamp(Date.parse(it.capturedAt)) : ''],
             ['GPS', it.gps && Number.isFinite(it.gps.lat) && Number.isFinite(it.gps.lon) ? `${it.gps.lat.toFixed(5)}, ${it.gps.lon.toFixed(5)}` : ''],
             ['Dimensions', it.width && it.height ? `${it.width} × ${it.height}` : ''],
+            ['Photos library', it.photosLibrary ? [it.trashed ? 'Recently Deleted' : 'in library', it.hidden ? 'hidden' : '', it.favorite ? 'favorite' : ''].filter(Boolean).join(', ') : ''],
             ['Extraction', ufd ? [ufd.tool, ufd.extractedAt].filter(Boolean).join(', ') : ''],
         ].filter(f => f[1] != null && String(f[1]).trim());
         h += '<dl class="cb-mv-dl">' + facts.map(f => `<dt>${this.escape(f[0])}</dt><dd>${this.escape(f[1])}</dd>`).join('') + '</dl>';
@@ -3834,7 +4151,7 @@ class CellebriteUI {
             }
             h += `<div class="cb-mv-line">SHA-256: <code class="sv-hash" title="${this.escape(r.read.sha256)}">${this.escape(r.read.sha256)}</code> <button type="button" class="sv-mini" data-cb-mv="copy" data-cb-mv-text="${this.escape(r.read.sha256)}">Copy</button></div>`;
             h += `<div class="cb-mv-line">MD5: <code class="sv-hash" title="${this.escape(r.read.md5)}">${this.escape(r.read.md5)}</code> <button type="button" class="sv-mini" data-cb-mv="copy" data-cb-mv-text="${this.escape(r.read.md5)}">Copy</button></div>`;
-            h += '<div class="sv-dim sv-small">Compare these with Physical Analyzer or another forensic tool. A CRC-32 catches damage; the whole-dump check below compares against Cellebrite’s SHA-256.</div>';
+            h += `<div class="sv-dim sv-small">Compare these with ${T === 'GrayKey' ? 'Magnet AXIOM' : 'Physical Analyzer'} or another forensic tool. A CRC-32 catches damage; the whole-dump check below compares against ${T}’s SHA-256.</div>`;
         }
         h += `<div class="cb-mv-dump-slot">${this._mvDumpHtml(st)}</div>`;
         h += '</div></div></div>';
@@ -3853,11 +4170,14 @@ class CellebriteUI {
     /** Plain-text summary for a report or a property sheet. */
     _mvReportText(st) {
         const it = st.item, r = st.r || {}, c = r.checks || {}, ufd = r.ufd, d = st.dump || {};
-        const v = this._mvVerdict(r);
+        const T = this._toolName(st.imp);
+        const own = !!(ufd && ufd.basis === 'import');
+        const REC = own ? 'the SHA-256 VIPER recorded at import' : `the SHA-256 ${T} recorded`;
+        const v = this._mvVerdict(r, T);
         const L = [];
         L.push(`File: ${it.filename}`);
         if (it.entryPath) L.push(`Location on the phone: /${String(it.entryPath).replace(/^\/+/, '')}`);
-        if (r.sourceZipName) L.push(`Source: ${r.sourceFolder}\\${r.sourceZipName}${ufd ? ` (Cellebrite extraction${ufd.tool ? ', ' + ufd.tool : ''}${ufd.extractedAt ? ', ' + ufd.extractedAt : ''})` : ''}`);
+        if (r.sourceZipName) L.push(`Source: ${r.sourceFolder}\\${r.sourceZipName}${ufd ? ` (${T} extraction${ufd.tool && !ufd.graykey ? ', ' + ufd.tool : ''}${ufd.extractedAt ? ', ' + ufd.extractedAt : ''})` : ''}`);
         if (r.rawEntryName) L.push(`Entry in the dump: ${r.rawEntryName}`);
         if (r.read) {
             L.push(`Size: ${Number(r.read.size).toLocaleString('en-US')} bytes`);
@@ -3867,13 +4187,15 @@ class CellebriteUI {
         }
         if (it.capturedAt) L.push(`Picture taken (camera data): ${this._fmtTimestamp(Date.parse(it.capturedAt))}`);
         if (r.thumbnail) L.push('Note: this is an Android gallery thumbnail, not the original picture.');
+        if (it.trashed) L.push('Note: the phone’s Photos library lists this picture in Recently Deleted.');
+        if (it.hidden) L.push('Note: the phone’s Photos library marks this picture as Hidden.');
         L.push(`Checked by VIPER on ${this._mvFmtIso(r.checkedAt) || this._fmtTimestamp(Date.now())}: ${v.label}.`);
         if (d.state === 'done') {
-            L.push(d.match === true ? `Whole dump: matches Cellebrite’s recorded SHA-256 (${d.sha256}).`
-                : d.match === false ? `Whole dump: does NOT match Cellebrite’s recorded SHA-256. Computed ${d.sha256}; Cellebrite recorded ${d.expected}.`
-                : `Whole dump SHA-256: ${d.sha256} (no Cellebrite record to compare).`);
+            L.push(d.match === true ? `Whole dump: matches ${REC} (${d.sha256}).`
+                : d.match === false ? `Whole dump: does NOT match ${REC}. Computed ${d.sha256}; recorded ${d.expected}.`
+                : `Whole dump SHA-256: ${d.sha256} (no ${T} record to compare).`);
         } else {
-            L.push('Whole dump: not checked against Cellebrite’s SHA-256.');
+            L.push(`Whole dump: not checked against ${REC}.`);
         }
         return L.join('\r\n');
     }
@@ -4015,7 +4337,7 @@ class CellebriteUI {
         this._paintMediaVerify();
         if (st.dump && st.dump.state === 'running') this._pollDumpCheck(st);
 
-        if (item.type === 'image' && !st.previewUrl && (item.size || 0) <= 25 * 1024 * 1024 &&
+        if (item.type === 'image' && !this._isHeic(item) && !st.previewUrl && (item.size || 0) <= 25 * 1024 * 1024 &&
             r && r.success && r.read && api.cellebriteMediaRead) {
             try {
                 const m = await api.cellebriteMediaRead({ caseNumber: this.module.caseNumber, importId: s.imp.id, mediaId: id });
@@ -4097,9 +4419,13 @@ class CellebriteUI {
                 const imp = this.module.getActiveImport();
                 if (!imp) return;
                 const label = imp.deviceLabel || imp.evidenceTag || imp.id;
-                if (!confirm(`Delete "${label}"?\n\nThis removes:\n  • parsed/*.json (contacts, SMS, calls, media index, ...)\n  • extracted SQLite + XML files\n  • manifest.json + log.txt\n  • source/ copy (if 'imported' mode)\n\nThe import will disappear from the dropdown. You can re-import the original UFDR bundle afterward.`)) return;
+                const T = this._toolName(imp);
+                const orig = this._isGrayKey(imp)
+                    ? 'GrayKey export (the original zip is never changed)'
+                    : 'UFDR bundle';
+                if (!confirm(`Delete "${label}"?\n\nThis removes:\n  • parsed/*.json (contacts, SMS, calls, media index, ...)\n  • extracted SQLite + XML files\n  • manifest.json + log.txt\n  • source/ copy (if copied or unpacked by VIPER)\n\nThe import will disappear from the dropdown. You can re-import the original ${orig} afterward.`)) return;
                 await this.module.deleteImport(imp.id);
-                if (typeof viperToast === 'function') viperToast('Cellebrite import deleted', 'success');
+                if (typeof viperToast === 'function') viperToast(`${T} import deleted`, 'success');
             });
         }
 
@@ -4125,6 +4451,7 @@ class CellebriteUI {
         const pre = (preset && typeof preset === 'object' && preset.picked) ? preset : null;
         const picked = pre ? pre.picked : await this.module.pickBundle();
         if (!picked) return { success: false, cancelled: true };
+        if (picked.sourceTool === 'graykey') return this._onGrayKeyImport(picked, pre);
 
         // Show scanning indicator.
         this._showProgressOverlay({ stage: 'scanning', label: 'Scanning bundle...', current: 0, total: 1 });
@@ -4174,6 +4501,219 @@ class CellebriteUI {
         }
         this.module.render();
         return r;
+    }
+
+    // ─── GrayKey import flow ────────────────────────────────────────────
+    // GrayKey exports have no .ufdx to scan — the pick already carries the
+    // detection (wrapper vs direct, platform, hash sidecar, withheld
+    // credential files). Confirm → stage + parse in main → same result shape
+    // as a Cellebrite import, so the Evidence handoff works unchanged.
+    async _onGrayKeyImport(picked, pre) {
+        const ok = await this._confirmGrayKeyImport(picked, pre);
+        if (!ok) return { success: false, cancelled: true };
+
+        this._showProgressOverlay({ stage: 'precheck', label: 'Starting import...', current: 0, total: 1 });
+        const r = await this.module.importBundle({
+            picked,
+            scan: null,
+            sourceMode: ok.sourceMode,
+            evidenceTag: ok.evidenceTag,
+            stagingDir: ok.stagingDir,
+            onProgress: (p) => this._showProgressOverlay(p),
+        });
+        this._hideProgressOverlay();
+
+        if (!r || !r.success) {
+            if (r && r.cancelled) {
+                if (typeof viperToast === 'function') viperToast('Import cancelled', 'info');
+            } else if (r && r.diskBlocked) {
+                alert(`Not enough disk space to unpack the extraction.\nIt needs ~${this.fmtBytes(r.required)} but only ${this.fmtBytes(r.free)} is free on the target drive.\n\nImport again and use "Unpack onto another drive…" to pick a drive with more room, or free up space.`);
+            } else if (typeof viperToast === 'function') {
+                viperToast('Import failed: ' + (r?.error || 'unknown'), 'error');
+            }
+            this.module.render();
+            return r || { success: false, error: 'unknown' };
+        }
+
+        const c = r.counts || {};
+        if (typeof viperToast === 'function') {
+            const bits = [];
+            if (c.contacts != null) bits.push(`${c.contacts} contacts`);
+            if (c.sms != null) bits.push(`${c.sms} messages`);
+            if (c.calls != null) bits.push(`${c.calls} calls`);
+            viperToast(`GrayKey import complete${bits.length ? ' — ' + bits.join(', ') : ''}`, 'success');
+        }
+        this.module.render();
+        return r;
+    }
+
+    /** Pure: the facts the GrayKey confirm modal shows. Exposed for tests. */
+    _grayKeyConfirmFacts(picked) {
+        const det = (picked && picked.detection) || {};
+        const platform = det.platform === 'ios' ? 'ios' : 'android';
+        const fileName = String((picked && picked.sourcePath) || '').split(/[\\/]/).pop();
+        const exp = det.expected || null;
+        let hashNote = 'No hash file found next to the extraction — VIPER will record its own SHA-256.';
+        if (exp && (exp.sha256 || exp.md5)) {
+            hashNote = `${exp.sha256 ? 'SHA-256' : 'MD5'} from the GrayKey ${exp.source === 'report' ? 'hash report' : 'hash file'}${exp.file ? ' (' + exp.file + ')' : ''} will be checked during import.`;
+        }
+        const withheld = Array.isArray(det.withheld) ? det.withheld : [];
+        const sb = (picked && picked.stagingBytes) || {};
+        return {
+            platform,
+            platformLabel: platform === 'ios' ? 'iOS' : 'Android',
+            fileName,
+            kind: det.kind === 'direct' ? 'direct' : 'wrapper',
+            extractionType: det.extractionType || null,
+            bfu: det.extractionType === 'bfu',
+            innerName: det.innerName || null,
+            innerSize: det.innerSize || 0,
+            outerSize: (picked && picked.bundleSize) || det.outerSize || 0,
+            hashNote,
+            hasExpected: !!(exp && (exp.sha256 || exp.md5)),
+            withheld,
+            need: { imported: sb.imported || 0, referenced: sb.referenced || 0 },
+            freeBytes: (picked && typeof picked.freeBytes === 'number') ? picked.freeBytes : null,
+        };
+    }
+
+    _confirmGrayKeyImport(picked, pre) {
+        const f = this._grayKeyConfirmFacts(picked);
+        // A wrapper must always be unpacked (the file system zip sits inside
+        // it); a direct *_files_full.zip can be read where it is.
+        const preMode = f.kind === 'wrapper' ? 'imported'
+            : ((pre && pre.sourceMode === 'imported') ? 'imported' : 'referenced');
+        const preTag = (pre && pre.evidenceTag) ? String(pre.evidenceTag) : '';
+        const CUSHION = 500 * 1024 * 1024;
+        return new Promise((resolve) => {
+            let stagingDir = null;
+            let stagingFree = null;
+            const overlay = document.createElement('div');
+            overlay.className = 'fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50';
+            overlay.setAttribute('data-cb-gk-confirm', '1');
+            const icon = f.platform === 'ios' ? '🍎' : '🤖';
+            const typeLabel = f.extractionType === 'bfu' ? 'Before First Unlock (BFU)'
+                : (f.extractionType === 'full' ? 'Full file system' : 'File system');
+            const withheldHtml = f.withheld.length ? `
+                <div class="text-xs rounded p-2 mb-3 border border-emerald-700/50 bg-emerald-900/20 text-emerald-200" data-cb-gk-withheld-confirm>
+                    🔒 ${f.platform === 'ios' ? 'Keychain' : 'Keystore'} file present — <b>not opened</b>. VIPER lists it in the import record but never reads credential material.
+                    <div class="mt-1 font-mono text-[11px] text-emerald-300/80">${f.withheld.map(w => this.escape(w)).join('<br>')}</div>
+                </div>` : '';
+            const bfuHtml = f.bfu ? `
+                <div class="text-xs rounded p-2 mb-3 border border-amber-700/50 bg-amber-900/20 text-amber-200" data-cb-gk-bfu>
+                    ⚠ Before First Unlock extraction — most app data is still encrypted on the phone, so expect far less than a full extraction.
+                </div>` : '';
+            const modeRows = f.kind === 'wrapper' ? `
+                <div class="text-xs text-gray-400 p-2 rounded bg-viper-card/30">
+                    The file system zip${f.innerName ? ' (<span class="font-mono">' + this.escape(f.innerName) + '</span>)' : ''} is inside the GrayKey export, so VIPER unpacks it
+                    (${this.fmtBytes(f.innerSize)}). The original export is not changed.
+                    <input type="radio" name="cbGkSourceMode" value="imported" checked class="hidden" />
+                </div>` : `
+                <div class="space-y-2">
+                    <label class="flex items-start gap-2 cursor-pointer p-2 rounded hover:bg-viper-card/30">
+                        <input type="radio" name="cbGkSourceMode" value="referenced" ${preMode === 'referenced' ? 'checked' : ''} class="mt-1" />
+                        <div>
+                            <div class="text-sm text-white">Reference in place</div>
+                            <div class="text-xs text-gray-400">Read the zip from where it is now. It must stay reachable.</div>
+                        </div>
+                    </label>
+                    <label class="flex items-start gap-2 cursor-pointer p-2 rounded hover:bg-viper-card/30">
+                        <input type="radio" name="cbGkSourceMode" value="imported" ${preMode === 'imported' ? 'checked' : ''} class="mt-1" />
+                        <div>
+                            <div class="text-sm text-white">Copy into case folder</div>
+                            <div class="text-xs text-gray-400">Copy the zip (${this.fmtBytes(f.innerSize || f.outerSize)}). Recommended for chain of custody.</div>
+                        </div>
+                    </label>
+                </div>`;
+
+            overlay.innerHTML = `
+                <div class="glass-card p-6 rounded-xl max-w-xl w-full max-h-[90vh] overflow-auto">
+                    <h3 class="text-lg font-bold text-white mb-1">Confirm GrayKey Import</h3>
+                    <p class="text-sm text-gray-400 mb-4">${icon} ${this.escape(f.platformLabel)} · ${this.escape(typeLabel)} · ${f.kind === 'wrapper' ? 'GrayKey export' : 'file system zip'}</p>
+
+                    <div class="text-xs text-gray-500 mb-1">File: <span class="text-gray-300 font-mono break-all">${this.escape(f.fileName)}</span></div>
+                    <div class="text-xs text-gray-500 mb-3">Size: <span class="text-gray-300">${this.fmtBytes(f.outerSize)}</span></div>
+                    <div class="text-xs mb-3 ${f.hasExpected ? 'text-gray-300' : 'text-gray-400'}" data-cb-gk-hashnote>🔐 ${this.escape(f.hashNote)}</div>
+                    ${bfuHtml}
+                    ${withheldHtml}
+
+                    <label class="block mb-3">
+                        <div class="text-xs text-gray-400 mb-1">Evidence tag (optional)</div>
+                        <input id="cbGkEvidenceTag" type="text" placeholder="e.g. EVID-GK-001" value="${this.escape(preTag)}"
+                               class="w-full px-3 py-2 bg-viper-card/40 border border-gray-700 rounded text-sm text-white" />
+                    </label>
+
+                    <div class="mb-3">
+                        <div class="text-xs text-gray-400 mb-2">Source</div>
+                        ${modeRows}
+                    </div>
+
+                    <div class="mb-4 text-xs rounded p-2 bg-viper-card/30" data-cb-gk-space>
+                        <div id="cbGkSpaceLine" class="text-gray-300"></div>
+                        <div class="flex items-center gap-2 mt-2">
+                            <button id="cbGkStagingBtn" type="button" class="px-2 py-1 bg-viper-card/60 hover:bg-viper-card border border-gray-700 rounded text-gray-200">Unpack onto another drive…</button>
+                            <button id="cbGkStagingClear" type="button" class="px-2 py-1 text-gray-400 hover:text-white hidden">Use case folder</button>
+                        </div>
+                        <div id="cbGkStagingDir" class="mt-1 font-mono text-[11px] text-viper-cyan break-all"></div>
+                    </div>
+
+                    <div class="flex justify-end gap-2">
+                        <button id="cbGkCancel" class="px-4 py-2 bg-viper-card/60 hover:bg-viper-card text-gray-300 rounded text-sm">Cancel</button>
+                        <button id="cbGkGo" class="px-4 py-2 bg-viper-cyan/20 hover:bg-viper-cyan/30 border border-viper-cyan text-viper-cyan rounded text-sm font-semibold">Start Import</button>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(overlay);
+            const $ = (sel) => overlay.querySelector(sel);
+            const modeNow = () => (overlay.querySelector('input[name="cbGkSourceMode"]:checked') || {}).value || preMode;
+            const refresh = () => {
+                const mode = modeNow();
+                const need = f.need[mode] || 0;
+                const free = stagingDir ? stagingFree : f.freeBytes;
+                const where = stagingDir ? 'the chosen drive' : 'the case folder drive';
+                const line = $('#cbGkSpaceLine');
+                const btn = $('#cbGkStagingBtn');
+                if (!need) {
+                    line.textContent = 'Nothing to unpack or copy — the zip is read where it is.';
+                    line.className = 'text-gray-400';
+                    if (btn) btn.disabled = true;
+                } else {
+                    const short = (typeof free === 'number') && (free < need + CUSHION);
+                    line.textContent = `Needs ~${this.fmtBytes(need)} on ${where}` +
+                        (typeof free === 'number' ? ` · ${this.fmtBytes(free)} free` : '') +
+                        (short ? ' — not enough room' : '');
+                    line.className = short ? 'text-amber-300' : 'text-gray-300';
+                    if (btn) btn.disabled = false;
+                }
+                $('#cbGkStagingDir').textContent = stagingDir ? stagingDir : '';
+                $('#cbGkStagingClear').classList.toggle('hidden', !stagingDir);
+            };
+            overlay.querySelectorAll('input[name="cbGkSourceMode"]').forEach(el => el.addEventListener('change', refresh));
+            $('#cbGkStagingBtn').addEventListener('click', async () => {
+                const api = window.electronAPI;
+                if (!api || typeof api.cellebritePickStagingDir !== 'function') {
+                    if (typeof viperToast === 'function') viperToast('Restart VIPER to enable choosing another drive.', 'info');
+                    return;
+                }
+                const res = await api.cellebritePickStagingDir();
+                if (res && res.success && res.dir) {
+                    stagingDir = res.dir;
+                    stagingFree = (typeof res.freeBytes === 'number') ? res.freeBytes : null;
+                    refresh();
+                }
+            });
+            $('#cbGkStagingClear').addEventListener('click', () => { stagingDir = null; stagingFree = null; refresh(); });
+            $('#cbGkCancel').addEventListener('click', () => { overlay.remove(); resolve(null); });
+            $('#cbGkGo').addEventListener('click', () => {
+                const sourceMode = modeNow();
+                const evidenceTag = ($('#cbGkEvidenceTag')?.value || '').trim() || null;
+                // A referenced direct zip needs no staging folder.
+                const dir = (sourceMode === 'referenced' && f.kind === 'direct') ? null : stagingDir;
+                overlay.remove();
+                resolve({ sourceMode, evidenceTag, stagingDir: dir });
+            });
+            refresh();
+        });
     }
 
     // ─── Confirm modal ──────────────────────────────────────────────────
@@ -4263,7 +4803,7 @@ class CellebriteUI {
                 <div class="glass-card p-6 rounded-xl max-w-md w-full">
                     <h3 class="text-lg font-bold text-white mb-2 flex items-center gap-2">
                         <div class="w-4 h-4 border-2 border-viper-cyan border-t-transparent rounded-full animate-spin"></div>
-                        Cellebrite Import
+                        Phone Extraction Import
                     </h3>
                     <div id="cbProgressStage" class="text-sm text-viper-cyan mb-1">—</div>
                     <div id="cbProgressLabel" class="text-xs text-gray-400 mb-3 truncate">—</div>

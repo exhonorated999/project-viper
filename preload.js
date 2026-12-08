@@ -681,6 +681,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Cellebrite (Mobile Forensics) — new v3.6.0 parser module
   cellebritePickBundle: () => ipcRenderer.invoke('cellebrite-pick-bundle'),
+  cellebritePickStagingDir: () => ipcRenderer.invoke('cellebrite-pick-staging-dir'),
   cellebriteScanBundle: (data) => ipcRenderer.invoke('cellebrite-scan-bundle', data),
   cellebriteImport: (data) => ipcRenderer.invoke('cellebrite-import', data),
   cellebriteReadParsed: (data) => ipcRenderer.invoke('cellebrite-read-parsed', data),

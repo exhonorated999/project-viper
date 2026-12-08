@@ -313,6 +313,7 @@
                                 preview: preview(body, 140) + (att ? ` [${att} attachment${att === 1 ? '' : 's'}]` : '') };
                 out.push({
                     recordId: 'message:' + m.id, kind, cells, time, src: m, threadKey: m.threadId != null ? 'thread:' + m.threadId : personKeyOf(m.address),
+                    text: body, dir, attachments: att,
                     fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)], ['Contact name', trim(m.contactName)],
                              ['Type', trim(m.kind)], ['Subject', trim(m.subject)], ['Text', body], ['Attachments', att ? String(att) : '']],
                     raw: rawOf(m), person, personKey: personKeyOf(m.address || m.contactName),
@@ -518,6 +519,7 @@
                 out.push({
                     recordId: 'message:' + (trim(m.uid) || m.no), kind, cells, time, src: m,
                     threadKey: m.chatUuid ? 'chat:' + m.chatUuid : personKeyOf(m.address),
+                    text: body, dir: dir === 'unknown' ? '' : dir, attachments: att,
                     fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)],
                              ['Contact name', name, name ? 'matched by VIPER on the last 10 digits of the number' : ''],
                              ['Subject', trim(m.subject)], ['Text', body], ['Read', m.isRead === true ? 'Yes' : m.isRead === false ? 'No' : ''],
@@ -761,11 +763,67 @@
         return cols.map(c => c[0]).filter(key => !records.some(r => trim(r.cells && r.cells[key])));
     }
 
+    /** Message order inside a conversation: time, then the stored value, then import order. */
+    function messageOrder(list) {
+        const ix = new Map(list.map((r, i) => [r, i]));
+        const ms = (r) => (r.time && typeof r.time.ms === 'number' && isFinite(r.time.ms) ? r.time.ms : null);
+        return list.slice().sort((a, b) => {
+            const x = ms(a), y = ms(b);
+            if (x != null && y != null && x !== y) return x - y;
+            if ((x == null) !== (y == null)) return x == null ? 1 : -1;
+            const ra = str(a.time && a.time.raw), rb = str(b.time && b.time.raw);
+            if (ra !== rb) return ra < rb ? -1 : 1;
+            return ix.get(a) - ix.get(b);
+        });
+    }
+
+    /**
+     * Group message records into conversations by the tool's thread id (or the
+     * other party when the tool recorded no thread). Newest conversation first.
+     * Each: { key, label, people, count, records (oldest first), last }.
+     */
+    function threadsOf(records) {
+        const map = new Map();
+        for (const r of (records || [])) {
+            if (!r || r.kind !== 'message') continue;
+            const key = r.threadKey || (r.personKey ? r.personKey : 'none:');
+            let t = map.get(key);
+            if (!t) { t = { key, records: [] }; map.set(key, t); }
+            t.records.push(r);
+        }
+        const out = [];
+        for (const t of map.values()) {
+            t.records = messageOrder(t.records);
+            // One entry per person (same number in different formats is one person); shown in its most used form.
+            const tally = new Map();
+            for (const r of t.records) {
+                const p = trim(r.person);
+                if (!p) continue;
+                const k = r.personKey || 'name:' + p.toLowerCase();
+                let e = tally.get(k);
+                if (!e) { e = { n: 0, forms: new Map() }; tally.set(k, e); }
+                e.n++;
+                e.forms.set(p, (e.forms.get(p) || 0) + 1);
+            }
+            t.people = Array.from(tally.values()).sort((a, b) => b.n - a.n)
+                .map(e => Array.from(e.forms.entries()).sort((a, b) => b[1] - a[1])[0][0]);
+            t.label = t.people.length > 3 ? `${t.people.slice(0, 3).join(', ')} +${t.people.length - 3}`
+                : t.people.length ? t.people.join(', ') : '(no address recorded)';
+            t.count = t.records.length;
+            t.last = t.records[t.records.length - 1];
+            out.push(t);
+        }
+        const lastMs = (t) => (t.last && t.last.time && typeof t.last.time.ms === 'number' ? t.last.time.ms : -Infinity);
+        out.sort((a, b) => (lastMs(b) - lastMs(a)) || (b.count - a.count) || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+        return out;
+    }
+
     return {
         VENDORS, GROUPS, KINDS, KIND_ORDER, TIMED_KINDS, COLUMNS, VERDICT_WORDS,
         fmtUtc, fmtBytes, fmtDuration, utcTime, deviceLocalTime, asStoredTime, normDir, dirLabel, personKeyOf, phoneKey,
         summarizeCellebrite, summarizeDatapilot, coverage, emptyStateText,
         cellebriteRecords, cellebriteNotes, datapilotRecords, deviceFields,
         dayOf, activityByDay, basisWords, insightsFor, overviewInsights, emptyColumns,
+        messageOrder, threadsOf,
     };
 }));

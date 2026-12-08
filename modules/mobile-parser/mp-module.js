@@ -217,6 +217,13 @@
             return Array.isArray(arr) && arr.indexOf(String(rec.flag.key)) >= 0;
         }
 
+        /** Flag keys of one engine section, as a Set (for painting long lists). */
+        flagSet(ext, section) {
+            const imp = this._impFor(ext);
+            const arr = imp && imp.flagged && imp.flagged[section];
+            return new Set(Array.isArray(arr) ? arr.map(String) : []);
+        }
+
         toggleFlag(ext, rec) {
             if (!rec || !rec.flag || !rec.flag.key) return null;
             const m = this._activate(ext);

@@ -148,6 +148,38 @@ ok('DP flag sections', dp.message[0].flag.section === 'messages' && dp.call[0].f
 ok('DP rows carry the DP chip and the engine row', [].concat(dp.contact, dp.message, dp.call, dp.media, dp.app).every(r => r.provenance.chip === 'DP' && r.src));
 ok('DP call without uid falls back to no for the record id', dp.call[0].recordId === 'call:11');
 
+// ─── messages as conversations ──────────────────────────────────────────
+console.log('conversations');
+ok('CB message carries full text, direction and attachment count', recs.message[0].text === 'hello' && recs.message[0].dir === 'in' && recs.message[1].dir === 'out' && recs.message[0].attachments === 0);
+ok('DP message carries full text and direction', dp.message[0].text === 'dp hi' && dp.message[0].dir === 'in' && dp.message[1].dir === 'out');
+ok('DP unknown direction becomes empty (shown as "direction not recorded")',
+    A.datapilotRecords('message', Object.assign({}, dpImp, { messages: [{ no: 1, uid: 'q', timestamp: '', direction: '', address: '1', text: 'x' }] }), { summary: sDp })[0].dir === '');
+const longText = 'line one\n' + 'x'.repeat(500);
+const longRec = A.cellebriteRecords('message', { messages: [{ id: 'L', timestamp: T0, direction: 'in', address: '5550100009', body: longText }] }, { summary: sCb })[0];
+ok('full text is kept (preview is shortened, text is not)', longRec.text === longText && longRec.cells.preview.length < longText.length);
+const th = A.threadsOf(recs.message);
+ok('threads group by the other party when no thread id was recorded', th.length === 2 && th.find(t => t.key === 'tel:5550100001').count === 2, th.map(t => t.key + ':' + t.count));
+ok('newest conversation first', th[0].key === 'tel:5550100002');
+ok('messages inside a conversation run oldest first', th[1].records.map(r => r.text).join() === 'hello,reply' && th[1].last.text === 'reply');
+ok('thread label is the other party', th[0].label === '5550100002' && th[0].people.join() === '5550100002');
+ok('same number in two formats is one person (shown in its first/most used form)', th[1].people.length === 1 && th[1].label === '5550100001', th[1].people);
+const thId = A.threadsOf(A.cellebriteRecords('message', { messages: [
+    { id: 'a', threadId: 9, timestamp: T0, direction: 'in', address: '5550100001', body: '1' },
+    { id: 'b', threadId: 9, timestamp: T0 + 1, direction: 'in', address: '5550100002', body: '2' },
+    { id: 'c', threadId: 9, timestamp: T0 + 2, direction: 'in', address: '5550100002', body: '3' },
+] }, { summary: sCb }));
+ok('the tool\'s thread id wins over the address (group chat)', thId.length === 1 && thId[0].key === 'thread:9' && thId[0].count === 3);
+ok('group label lists people, most messages first', thId[0].people.join() === '5550100002,5550100001');
+const many = A.threadsOf([1, 2, 3, 4, 5].map(i => ({ kind: 'message', recordId: 'g' + i, threadKey: 'chat:g', person: 'P' + i, time: null })));
+ok('more than three people: "a, b, c +N"', many[0].label === 'P1, P2, P3 +2');
+ok('no address at all: said plainly', A.threadsOf([{ kind: 'message', recordId: 'z', threadKey: '', personKey: '', person: '', time: null }])[0].label === '(no address recorded)');
+ok('threadsOf ignores other kinds', A.threadsOf([].concat(recs.contact, recs.message)).reduce((n, t) => n + t.count, 0) === 3);
+const mo = A.messageOrder([
+    { id: 1, time: null }, { id: 2, time: { ms: 5, raw: 'b' } }, { id: 3, time: { ms: 2, raw: 'z' } },
+    { id: 4, time: { ms: null, raw: '2026-01-01' } }, { id: 5, time: { ms: 2, raw: 'a' } }, { id: 6, time: null },
+]);
+ok('messageOrder: time, then stored value, then import order; untimed last', mo.map(r => r.id).join() === '5,3,2,1,6,4', mo.map(r => r.id));
+
 // ─── activity, columns, insights ────────────────────────────────────────
 console.log('activity + insights');
 const act = A.activityByDay({ message: recs.message });
@@ -182,7 +214,11 @@ for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js']) {
 }
 const uiSrc = fs.readFileSync(path.join(MP, 'mp-ui.js'), 'utf8');
 ok('dock footer states the software does not flag', uiSrc.includes('Annotations only. Nothing is flagged by the software. You decide what to flag.'));
-ok('empty selection text', uiSrc.includes('Select a row to see the record and its source'));
+ok('empty selection text', uiSrc.includes("Select a ${this._isConvo() ? 'message' : 'row'} to see the record and its source"));
+ok('messages: conversations are the default view, table is the switch', uiSrc.includes("const MSG_MODE_KEY = 'viperMobileParserMsgMode'")
+    && /_msgMode\(\)\s*\{[^}]*=== 'list' \? 'list' : 'convo'/.test(uiSrc));
+ok('messages: every bubble has its own flag and note buttons', /data-mp-act="cflag"/.test(uiSrc) && /data-mp-act="cnote"/.test(uiSrc));
+ok('messages: missing text and direction are said plainly', uiSrc.includes("'<span class=\"mp-novalue\">no text</span>'") && uiSrc.includes("'direction not recorded'"));
 ok('case shell: Settings switch key is shared', uiSrc.includes("'viperMobileParserLegacyTabs'")
     && fs.readFileSync(path.join(ROOT, 'settings.html'), 'utf8').includes("'viperMobileParserLegacyTabs'")
     && fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8').includes("'viperMobileParserLegacyTabs'"));
@@ -222,6 +258,9 @@ ok('every mp-* class used in markup has a style', missing.length === 0, missing)
     const dpMsgs = await mod.loadRecords(exts[1], 'message');
     ok('DP locator from the engine citation', dpMsgs.records[0].provenance.locator === 'Messages.csv · DataPilot record no. 7' && dpMsgs.records[0].provenance.citeValues[0][1] === 'dp hi');
     ok('isFlagged reads the engine flags', mod.isFlagged(ext, r.records[1]) === true && mod.isFlagged(ext, r.records[0]) === false);
+    const fs1 = mod.flagSet(ext, 'sms');
+    ok('flagSet agrees with isFlagged (for painting conversations)', fs1.has('m2') && !fs1.has('m1') && r.records.every(x => fs1.has(x.flag.key) === mod.isFlagged(ext, x)));
+    ok('flagSet of a section with no flags is empty', mod.flagSet(ext, 'calls').size === 0 && mod.flagSet(exts[1], 'messages').size === 0);
     let localEvents = 0;
     mod.onChange((why) => { if (why === 'local') localEvents++; });
     const on = mod.toggleFlag(ext, r.records[0]);

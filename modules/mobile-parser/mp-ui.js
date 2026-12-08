@@ -34,6 +34,9 @@
     };
 
     const LEGACY_KEY = 'viperMobileParserLegacyTabs';
+    const MSG_MODE_KEY = 'viperMobileParserMsgMode';   // 'list' = table; anything else = conversations
+    const TROW_H = 62;      // conversation row height (px)
+    const WIN = 150;        // messages rendered either side of the anchor
 
     class MobileParserUI {
         constructor(module) {
@@ -58,8 +61,10 @@
             let s = {};
             try { s = JSON.parse(sessionStorage.getItem(this._stateKey()) || '{}') || {}; } catch (_) { s = {}; }
             return { extId: s.extId || null, view: s.view || 'overview', kind: s.kind || null, q: '', filter: '',
-                     person: null, day: null, selId: null, showEmpty: false, classic: false };
+                     person: null, day: null, selId: null, showEmpty: false, classic: false, thread: null, dockTab: 'rec' };
         }
+        _msgMode() { try { return localStorage.getItem(MSG_MODE_KEY) === 'list' ? 'list' : 'convo'; } catch (_) { return 'convo'; } }
+        _isConvo() { return this.st.view === 'list' && this.st.kind === 'message' && this._msgMode() === 'convo'; }
         _saveState() {
             try { sessionStorage.setItem(this._stateKey(), JSON.stringify({ extId: this.st.extId, view: this.st.view, kind: this.st.kind })); } catch (_) {}
         }
@@ -137,7 +142,11 @@
             if (this.st.classic) return;
             this._paintNav();
             if (why === 'local') {
-                if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
+                if (this.st.view === 'list' && this._isConvo()) {
+                    this._noteMap = null;
+                    if (this._convoOn) { this._countFlags(); this._paintThreads(); this._paintChat(true); this._paintDock(this._dockCards, this._dockLead); }
+                }
+                else if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
                 else if (this.st.view === 'flagged' || this.st.view === 'notes') this._paintMain();
                 return;
             }
@@ -146,7 +155,7 @@
 
         _resetList(view) {
             this.st.view = view || this.st.view;
-            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false;
+            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false; this.st.thread = null;
             this._saveState();
         }
 
@@ -213,6 +222,9 @@
             this._revoke();
             const ext = this._ext();
             const v = this.st.view;
+            this._convoOn = false;
+            const body = this._q('[data-mp-body]');
+            if (body) body.classList.toggle('is-convo', !!(ext && this._isConvo()));
             if (v === 'flagged') return this._paintFlagged(main, tok);
             if (v === 'notes') return this._paintNotes(main, tok);
             if (!ext) return this._paintEmpty(main);
@@ -239,11 +251,27 @@
                     ${c.how ? `<details class="mp-how"><summary>How computed</summary><div>${esc(c.how)}</div></details>` : ''}
                 </div>`;
             }).join('');
+            this._dockCards = cards; this._dockLead = lead;
+            const insHtml = `${lead ? `<div class="mp-sub mp-dock-lead">${esc(lead)}</div>` : ''}
+                ${body || '<div class="mp-sub mp-dock-lead">Nothing to note for this view.</div>'}`;
+            const foot = '<div class="mp-dock-foot">Annotations only. Nothing is flagged by the software. You decide what to flag.</div>';
+            if (this._isConvo()) {
+                // Conversations: the dock holds the selected message (record + source) and the insights.
+                const tab = this.st.dockTab === 'ins' ? 'ins' : 'rec';
+                dock.innerHTML = `
+                    <div class="mp-docktabs">
+                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">Message</button>
+                        <button class="mp-dtab ${tab === 'ins' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="ins">Insights</button>
+                    </div>
+                    ${tab === 'rec' ? '<div class="mp-detail is-dock" data-mp-detail></div>' : insHtml}
+                    ${foot}`;
+                if (tab === 'rec') this._paintDetail();
+                return;
+            }
             dock.innerHTML = `
                 <div class="mp-dock-h">Insights</div>
-                ${lead ? `<div class="mp-sub mp-dock-lead">${esc(lead)}</div>` : ''}
-                ${body || '<div class="mp-sub mp-dock-lead">Nothing to note for this view.</div>'}
-                <div class="mp-dock-foot">Annotations only. Nothing is flagged by the software. You decide what to flag.</div>`;
+                ${insHtml}
+                ${foot}`;
         }
 
         _chip(v, label) {
@@ -462,17 +490,17 @@
 
         async _paintList(main, ext, kind, tok) {
             const ad = A();
+            if (kind === 'message' && this._msgMode() === 'convo') return this._paintConvo(main, ext, tok);
             const K = ad.KINDS[kind];
-            const chips = [];
-            if (this.st.person) chips.push(`<span class="mp-fchip">Person: ${esc(this.st.person.label || this.st.person.key)} <button data-mp-act="clear-person" title="Remove">×</button></span>`);
-            if (this.st.day) chips.push(`<span class="mp-fchip">Day: ${esc(this.st.day)} <button data-mp-act="clear-day" title="Remove">×</button></span>`);
+            const chips = this._chipsHtml();
             main.innerHTML = `
                 <div class="mp-listwrap">
                     <div class="mp-listhead">
                         <h2>${KIND_ICON[kind]} ${esc(K.label)}</h2>
                         <span class="mp-sub" data-mp-listcount>Loading…</span>
+                        ${kind === 'message' ? this._segHtml() : ''}
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter this list" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
-                        ${chips.join('')}
+                        ${chips}
                         <span class="mp-sub" data-mp-hiddencols></span>
                     </div>
                     <div class="mp-split">
@@ -509,7 +537,274 @@
             this._paintDock(ad.insightsFor(kind, this._all, ext, res.notes));
         }
 
+        _chipsHtml() {
+            const chips = [];
+            if (this.st.person) chips.push(`<span class="mp-fchip">Person: ${esc(this.st.person.label || this.st.person.key)} <button data-mp-act="clear-person" title="Remove">×</button></span>`);
+            if (this.st.day) chips.push(`<span class="mp-fchip">Day: ${esc(this.st.day)} <button data-mp-act="clear-day" title="Remove">×</button></span>`);
+            return chips.join('');
+        }
+
+        _segHtml() {
+            const c = this._msgMode() === 'convo';
+            return `<span class="mp-seg" title="How messages are shown">
+                <button class="${c ? 'is-on' : ''}" data-mp-act="msgmode" data-mode="convo">💬 Conversations</button><button class="${c ? '' : 'is-on'}" data-mp-act="msgmode" data-mode="list">☰ Table</button></span>`;
+        }
+
+        // ─── messages as conversations ──────────────────────────────────
+
+        async _paintConvo(main, ext, tok) {
+            const ad = A();
+            main.innerHTML = `
+                <div class="mp-listwrap">
+                    <div class="mp-listhead">
+                        <h2>💬 Messages</h2>
+                        <span class="mp-sub" data-mp-listcount>Loading…</span>
+                        ${this._segHtml()}
+                        <input type="text" class="mp-filter" data-mp-filter placeholder="Filter messages" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
+                        ${this._chipsHtml()}
+                    </div>
+                    <div class="mp-convo">
+                        <div class="mp-threads" data-mp-threads tabindex="-1"><div class="mp-trows" data-mp-trows></div></div>
+                        <div class="mp-chat" data-mp-chat></div>
+                    </div>
+                </div>`;
+            this._threads = [];
+            this._threadsAll = [];
+            this._paintDock([], 'Reading…');
+            const res = await this.m.loadRecords(ext, 'message');
+            if (tok !== this._paintTok) return;
+            this._res = res;
+            this._all = res.records || [];
+            this._rows = this._all;
+            this._listExt = ext;
+            this._listKind = 'message';
+            this._noteMap = null;
+            this._threadsAll = ad.threadsOf(this._all);
+            this._threadOf = new Map();
+            this._threadByKey = new Map();
+            this._byRid = new Map();
+            for (const t of this._threadsAll) {
+                this._threadByKey.set(t.key, t);
+                for (const r of t.records) { this._threadOf.set(r.recordId, t.key); this._byRid.set(r.recordId, r); }
+            }
+            const sc = main.querySelector('[data-mp-threads]');
+            if (sc) sc.addEventListener('scroll', () => {
+                if (this._traf) return;
+                this._traf = requestAnimationFrame(() => { this._traf = null; this._paintThreads(); });
+            });
+            if (res.state !== 'imported') {
+                const text = res.state === 'error' ? (res.error || 'The list could not be read.') : ad.emptyStateText('message', res.state);
+                main.querySelector('[data-mp-listcount]').textContent = res.state === 'not-parsed' ? 'not parsed' : res.state === 'zero' ? '0 returned' : '';
+                main.querySelector('[data-mp-trows]').innerHTML = `<div class="mp-emptylist">${esc(text)}</div>`;
+                this._insCards = ad.insightsFor('message', [], ext, res.notes);
+                this._paintDock(this._insCards);
+                return;
+            }
+            this._insCards = ad.insightsFor('message', this._all, ext, res.notes);
+            this._convoOn = true;
+            this._applyFilter();
+        }
+
+        _applyConvoFilter(keepScroll) {
+            if (!this._convoOn) return;
+            const ad = A();
+            const q = this.st.filter.trim().toLowerCase();
+            const pk = this.st.person && this.st.person.key;
+            const day = this.st.day;
+            const filtering = !!(q || pk || day);
+            const hit = (r) => (!q || r.search.indexOf(q) >= 0) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day);
+            this._hits = filtering ? new Set() : null;
+            const threads = [];
+            let msgs = 0;
+            for (const t of this._threadsAll) {
+                let n = t.count;
+                if (filtering) {
+                    n = 0;
+                    for (const r of t.records) if (hit(r)) { n++; this._hits.add(r.recordId); }
+                    if (!n) continue;
+                }
+                threads.push({ t, hits: n });
+                msgs += n;
+            }
+            this._threads = threads;
+            this._rows = filtering ? this._all.filter(r => this._hits.has(r.recordId)) : this._all;
+            const all = this._threadsAll.length;
+            const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+            const cnt = this._q('[data-mp-listcount]');
+            if (cnt) cnt.textContent = filtering
+                ? `${threads.length.toLocaleString()} of ${plural(all, 'conversation', 'conversations')} · ${msgs.toLocaleString()} of ${plural(this._all.length, 'message', 'messages')}`
+                : `${plural(all, 'conversation', 'conversations')} · ${plural(this._all.length, 'message', 'messages')}`;
+            // Which conversation is open: the selected message's, else the current one, else the newest.
+            let key = this.st.selId ? this._threadOf.get(this.st.selId) : null;
+            if (!key || !threads.some(x => x.t.key === key)) {
+                key = threads.some(x => x.t.key === this.st.thread) ? this.st.thread : (threads[0] ? threads[0].t.key : null);
+            }
+            if (key !== this.st.thread) { this.st.thread = key; this._win = null; }
+            if (this.st.selId && this._threadOf.get(this.st.selId) !== key) this.st.selId = null;
+            if (!keepScroll) this._win = null;
+            this._countFlags();
+            const sc = this._q('[data-mp-threads]');
+            if (sc && !keepScroll) {
+                const i = threads.findIndex(x => x.t.key === key);
+                sc.scrollTop = i > 3 ? (i - 2) * TROW_H : 0;
+            }
+            this._paintThreads();
+            this._paintChat();
+            this._paintDock(this._insCards);
+        }
+
+        _countFlags() {
+            const ext = this._listExt;
+            const first = this._all[0];
+            this._fset = ext && first && first.flag ? this.m.flagSet(ext, first.flag.section) : new Set();
+            this._tflags = new Map();
+            for (const t of (this._threadsAll || [])) {
+                let n = 0;
+                for (const r of t.records) if (this._isFl(r)) n++;
+                if (n) this._tflags.set(t.key, n);
+            }
+        }
+
+        _isFl(r) { return !!(r && r.flag && this._fset && this._fset.has(String(r.flag.key))); }
+
+        _curThread() { return (this._threadByKey && this.st.thread != null && this._threadByKey.get(this.st.thread)) || null; }
+
+        _paintThreads() {
+            const sc = this._q('[data-mp-threads]');
+            const el = this._q('[data-mp-trows]');
+            if (!sc || !el || !this._convoOn) return;
+            const ad = A();
+            const list = this._threads || [];
+            if (!list.length) {
+                el.style.height = '';
+                el.innerHTML = '<div class="mp-emptylist">No message matches the filter.</div>';
+                return;
+            }
+            el.style.height = (list.length * TROW_H) + 'px';
+            const start = Math.max(0, Math.floor(sc.scrollTop / TROW_H) - 6);
+            const end = Math.min(list.length, start + Math.ceil((sc.clientHeight || 600) / TROW_H) + 12);
+            let h = '';
+            for (let i = start; i < end; i++) {
+                const x = list[i];
+                const t = x.t;
+                const last = t.last || {};
+                const arrow = last.dir === 'out' ? '→ ' : last.dir === 'in' ? '← ' : '';
+                const prev = last.text ? String(last.text).replace(/\s+/g, ' ').slice(0, 140)
+                    : last.attachments ? '📎 attachment' : 'no text';
+                const day = ad.dayOf(last) || 'no usable time';
+                const fl = (this._tflags && this._tflags.get(t.key)) || 0;
+                const cnt = this._hits ? `${x.hits.toLocaleString()} of ${t.count.toLocaleString()}` : t.count.toLocaleString();
+                h += `<button class="mp-trow ${t.key === this.st.thread ? 'is-sel' : ''}" data-mp-act="thread" data-n="${i}" style="top:${i * TROW_H}px" title="${esc(t.people.join(', ') || t.label)}">
+                    <div class="mp-trow-1"><span class="mp-trow-name">${esc(t.label)}</span><span class="mp-trow-time">${esc(day)}</span></div>
+                    <div class="mp-trow-2"><span class="mp-trow-prev">${esc(arrow + prev)}</span>${fl ? `<span class="mp-trow-flag" title="You flagged ${fl} in this conversation">🚩 ${fl}</span>` : ''}<span class="mp-count" title="${this._hits ? 'Messages matching the filter, of all in this conversation' : 'Messages in this conversation'}">${esc(cnt)}</span></div>
+                </button>`;
+            }
+            el.innerHTML = h;
+        }
+
+        _shortTime(r, day) {
+            const s = r.time ? String(r.time.display || '') : '';
+            if (!s) return 'no time recorded';
+            return day && s.indexOf(day) === 0 ? (s.slice(day.length).replace(/^[\sT,]+/, '') || s) : s;
+        }
+
+        _paintChat(keep) {
+            const el = this._q('[data-mp-chat]');
+            if (!el || !this._convoOn) return;
+            const ad = A();
+            const t = this._curThread();
+            if (!t) {
+                el.innerHTML = `<div class="mp-detail-empty">${this._threads && this._threads.length ? 'Select a conversation' : 'No conversation to show'}</div>`;
+                return;
+            }
+            const recs = t.records;
+            const N = recs.length;
+            let w = this._win && this._win.key === t.key ? this._win : null;
+            if (!w) {
+                let anchor = this.st.selId ? recs.findIndex(r => r.recordId === this.st.selId) : -1;
+                if (anchor < 0 && this._hits) anchor = recs.findIndex(r => this._hits.has(r.recordId));
+                w = anchor >= 0 ? { key: t.key, from: Math.max(0, anchor - WIN), to: Math.min(N, anchor + WIN + 1), anchored: true }
+                    : { key: t.key, from: Math.max(0, N - 2 * WIN), to: N, anchored: false };
+                this._win = w;
+                keep = false;
+            }
+            const old = el.querySelector('[data-mp-chatscroll]');
+            const oldTop = old ? old.scrollTop : 0;
+            const oldFromBottom = old ? old.scrollHeight - old.scrollTop : 0;
+            const notes = this._notesFor(this._listExt);
+            const group = t.people.length > 1;
+            const days = recs.map(r => ad.dayOf(r)).filter(Boolean);
+            const range = days.length ? (days[0] === days[days.length - 1] ? days[0] : `${days[0]} – ${days[days.length - 1]}`) : 'no usable time';
+            const services = Array.from(new Set(recs.map(r => r.cells.service).filter(Boolean))).slice(0, 4);
+            const fl = (this._tflags && this._tflags.get(t.key)) || 0;
+            const prov = (t.last && t.last.provenance) || {};
+            let h = '';
+            if (w.from > 0) h += `<button class="mp-btn mp-loadmore" data-mp-act="cmore" data-dir="up">Load earlier messages (${w.from.toLocaleString()} more)</button>`;
+            let prevDay = null;
+            for (let i = w.from; i < w.to; i++) {
+                const r = recs[i];
+                const dd = ad.dayOf(r) || '';
+                if (dd !== prevDay) { h += `<div class="mp-dsep"><span>${esc(dd || 'no usable time')}</span></div>`; prevDay = dd; }
+                const side = r.dir === 'out' ? 'is-out' : r.dir === 'in' ? 'is-in' : 'is-other';
+                const f = this._isFl(r);
+                const nt = notes.has(r.recordId);
+                const meta = [this._shortTime(r, dd)];
+                if (r.dir !== 'out' && r.dir !== 'in') meta.push(r.dir ? `direction as stored: ${r.dir}` : 'direction not recorded');
+                if (r.cells.service) meta.push(r.cells.service);
+                h += `<div class="mp-msg ${side} ${r.recordId === this.st.selId ? 'is-sel' : ''} ${f ? 'is-flag' : ''} ${this._hits && this._hits.has(r.recordId) ? 'is-hit' : ''}" data-mp-act="csel" data-rid="${esc(r.recordId)}">
+                    <div class="mp-msg-b">
+                        ${group && r.dir !== 'out' && r.person ? `<div class="mp-msg-who">${esc(r.person)}</div>` : ''}
+                        <div class="mp-msg-text">${r.text ? esc(r.text) : '<span class="mp-novalue">no text</span>'}</div>
+                        ${r.attachments ? `<div class="mp-msg-att">📎 ${r.attachments} attachment${r.attachments === 1 ? '' : 's'}</div>` : ''}
+                        <div class="mp-msg-meta" title="${esc(r.time ? r.time.basisLabel : 'The tool stored no time for this message')}">${esc(meta.join(' · '))}</div>
+                    </div>
+                    <div class="mp-msg-acts">
+                        <button class="mp-ico" data-mp-act="cflag" data-rid="${esc(r.recordId)}" title="${f ? 'Unflag' : 'Flag'} this message (F)">${f ? '🚩' : '⚐'}</button>
+                        <button class="mp-ico" data-mp-act="cnote" data-rid="${esc(r.recordId)}" title="${nt ? 'Edit your note' : 'Add a note'} (N)">${nt ? '📝' : '✎'}</button>
+                    </div>
+                </div>`;
+            }
+            if (w.to < N) h += `<button class="mp-btn mp-loadmore" data-mp-act="cmore" data-dir="down">Load later messages (${(N - w.to).toLocaleString()} more)</button>`;
+            el.innerHTML = `
+                <div class="mp-chat-h">
+                    <div class="mp-chat-h1"><b class="mp-grow mp-break">${esc(t.label)}</b>${prov.vendor ? this._chip(prov.vendor, prov.vendorLabel) : ''}</div>
+                    <div class="mp-sub mp-break">${group || t.people.length > 3 ? esc(t.people.join(', ')) + ' · ' : ''}${N.toLocaleString()} message${N === 1 ? '' : 's'}${services.length ? ' · ' + esc(services.join(', ')) : ''} · ${esc(range)}${fl ? ` · 🚩 ${fl} flagged` : ''}${w.to - w.from < N ? ` · showing ${(w.to - w.from).toLocaleString()}` : ''}</div>
+                </div>
+                <div class="mp-chat-scroll" data-mp-chatscroll tabindex="-1">${h}</div>`;
+            const sc = el.querySelector('[data-mp-chatscroll]');
+            if (!sc) return;
+            if (keep === 'up') sc.scrollTop = sc.scrollHeight - oldFromBottom;
+            else if (keep) sc.scrollTop = oldTop;
+            else {
+                const s = sc.querySelector('.mp-msg.is-sel') || (w.anchored ? sc.querySelector('.mp-msg.is-hit') : null);
+                if (s && s.scrollIntoView) s.scrollIntoView({ block: 'center' });
+                else sc.scrollTop = sc.scrollHeight;
+            }
+        }
+
+        _cselect(rid, focusNote) {
+            const t = this._curThread();
+            if (!t || !rid) return;
+            const i = t.records.findIndex(r => r.recordId === rid);
+            if (i < 0) return;
+            this.st.selId = rid;
+            this.st.dockTab = 'rec';
+            const w = this._win;
+            let keep = true;
+            if (w && (i < w.from || i >= w.to)) {
+                if (i === w.from - 1) { w.from = Math.max(0, w.from - 2 * WIN); keep = 'up'; }
+                else if (i === w.to) w.to = Math.min(t.count, w.to + 2 * WIN);
+                else { this._win = null; keep = false; }
+            }
+            this._paintChat(keep);
+            const s = this._q('.mp-msg.is-sel');
+            if (s && s.scrollIntoView) s.scrollIntoView({ block: 'nearest' });
+            this._paintDock(this._dockCards, this._dockLead);
+            if (focusNote) { const ta = this._q('[data-mp-note-text]'); if (ta) ta.focus(); }
+        }
+
         _applyFilter(keepScroll) {
+            if (this._isConvo()) return this._applyConvoFilter(keepScroll);
             const ad = A();
             const q = this.st.filter.trim().toLowerCase();
             const pk = this.st.person && this.st.person.key;
@@ -612,7 +907,7 @@
             const rec = this._sel();
             const ext = this._listExt;
             if (!rec || !ext) {
-                d.innerHTML = `<div class="mp-detail-empty">Select a row to see the record and its source</div>`;
+                d.innerHTML = `<div class="mp-detail-empty">Select a ${this._isConvo() ? 'message' : 'row'} to see the record and its source</div>`;
                 return;
             }
             const ad = A();
@@ -637,7 +932,7 @@
                     </div>
                     ${timeHtml}
                     ${mediaHtml}
-                    ${rec.kind === 'message' ? this._threadHtml(rec) : ''}
+                    ${rec.kind === 'message' && !this._isConvo() ? this._threadHtml(rec) : ''}
                     ${this._kv(rec.fields.map(f => [f[0], f[1], '', f[2]]))}
                     <div class="mp-notebox">
                         <label class="mp-sub" for="mpNoteText">Your note (N)</label>
@@ -676,7 +971,8 @@
                     <span class="mp-bubble-t">${esc(r.cells.preview || '(no text)')}</span><span class="mp-bubble-w">${esc(r.cells.when)}</span></button>`;
             }).join('');
             return `<details class="mp-thread" open><summary>Conversation · ${same.length} message${same.length === 1 ? '' : 's'}${same.length > to - from ? ` (showing ${to - from} around this one)` : ''}</summary>
-                <div class="mp-bubbles">${items}</div></details>`;
+                <div class="mp-bubbles">${items}</div>
+                <button class="mp-link" data-mp-act="to-convo">Open this conversation full size</button></details>`;
         }
 
         async _revealMedia() {
@@ -942,6 +1238,40 @@
                     this.st.filter = q;
                     return this._paintMain();
                 }
+                case 'msgmode': case 'to-convo': {
+                    const mode = act === 'to-convo' ? 'convo' : (b.getAttribute('data-mode') === 'list' ? 'list' : 'convo');
+                    try { localStorage.setItem(MSG_MODE_KEY, mode); } catch (_) {}
+                    this._win = null;
+                    if (mode === 'convo' && this.st.selId) this.st.dockTab = 'rec';
+                    return this._paintMain();
+                }
+                case 'thread': {
+                    const x = (this._threads || [])[n];
+                    if (!x) return;
+                    this.st.thread = x.t.key; this.st.selId = null; this._win = null;
+                    this._paintThreads(); this._paintChat();
+                    return this._paintDock(this._dockCards, this._dockLead);
+                }
+                case 'csel': return this._cselect(b.getAttribute('data-rid'));
+                case 'cnote': return this._cselect(b.getAttribute('data-rid'), true);
+                case 'cflag': {
+                    const r = this._byRid && this._byRid.get(b.getAttribute('data-rid'));
+                    if (!r) return;
+                    this.st.selId = r.recordId; this.st.dockTab = 'rec';
+                    this.m.toggleFlag(this._listExt, r);
+                    return;
+                }
+                case 'cmore': {
+                    const t = this._curThread();
+                    const w = this._win;
+                    if (!t || !w) return;
+                    if (b.getAttribute('data-dir') === 'up') { w.from = Math.max(0, w.from - 2 * WIN); return this._paintChat('up'); }
+                    w.to = Math.min(t.count, w.to + 2 * WIN);
+                    return this._paintChat(true);
+                }
+                case 'dtab':
+                    this.st.dockTab = b.getAttribute('data-tab') === 'ins' ? 'ins' : 'rec';
+                    return this._paintDock(this._dockCards, this._dockLead);
                 default: return;
             }
         }
@@ -990,6 +1320,22 @@
                 if (s && !s.disabled) { e.preventDefault(); s.focus(); s.select(); }
                 return;
             }
+            if (this.st.view === 'list' && this._isConvo()) {
+                const t = this._curThread();
+                if (!t || !this._convoOn) return;
+                const recs = t.records;
+                const i = this.st.selId ? recs.findIndex(r => r.recordId === this.st.selId) : -1;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const next = i < 0 ? recs.length - 1 : e.key === 'ArrowDown' ? Math.min(recs.length - 1, i + 1) : Math.max(0, i - 1);
+                    return this._cselect(recs[next].recordId);
+                }
+                if (i < 0) return;
+                if (e.key === 'f' || e.key === 'F') { e.preventDefault(); this.m.toggleFlag(this._listExt, recs[i]); return; }
+                if (e.key === 'n' || e.key === 'N') { e.preventDefault(); return this._cselect(recs[i].recordId, true); }
+                if (e.key === 'Escape') { this.st.selId = null; this._paintChat(true); this._paintDock(this._dockCards, this._dockLead); }
+                return;
+            }
             if (this.st.view !== 'list' || !this._rows.length) return;
             const i = this.st.selId ? this._rows.findIndex(r => r.recordId === this.st.selId) : -1;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1005,6 +1351,7 @@
     }
 
     MobileParserUI.LEGACY_KEY = LEGACY_KEY;
+    MobileParserUI.MSG_MODE_KEY = MSG_MODE_KEY;
     root.MobileParserUI = MobileParserUI;
     if (typeof module === 'object' && module && module.exports) module.exports = MobileParserUI;
 }(typeof window !== 'undefined' ? window : globalThis));

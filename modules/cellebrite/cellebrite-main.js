@@ -235,12 +235,44 @@ function _loadMediaItem(caseNumber, importId, mediaId) {
         return { ok: false, error: 'caseNumber + importId + mediaId required' };
     }
     const p = path.join(_importDir(caseNumber, importId), 'parsed', 'media.json');
-    if (!fs.existsSync(p)) return { ok: false, error: 'media.json not found for this import' };
-    const r = _secureReadJson(p);
-    if (!r.ok) return { ok: false, error: r.error, locked: !!r.locked };
-    const item = ((r.data && r.data.items) || []).find(x => x && x.id === mediaId);
+    let st;
+    try { st = fs.statSync(p); } catch (_) { return { ok: false, error: 'media.json not found for this import' }; }
+    const key = `${st.size}|${st.mtimeMs}`;
+    let ent = _mediaIndexCache.get(p);
+    if (ent && ent.key !== key) { _mediaIndexCache.delete(p); ent = null; }
+    if (ent) {
+        // An encrypted index stays behind the lock even when cached.
+        if (ent.enc && (!_security || !_security.isUnlocked())) {
+            return { ok: false, locked: true, error: 'Field Security is locked — unlock to view this Cellebrite import.' };
+        }
+        _mediaIndexCache.delete(p); _mediaIndexCache.set(p, ent);   // most recent last
+    } else {
+        const r = _secureReadJson(p);
+        if (!r.ok) return { ok: false, error: r.error, locked: !!r.locked };
+        const byId = new Map();
+        for (const x of ((r.data && r.data.items) || [])) if (x && x.id) byId.set(x.id, x);
+        ent = { key, enc: _fileIsVipenc(p), byId };
+        _mediaIndexCache.set(p, ent);
+        while (_mediaIndexCache.size > MEDIA_INDEX_CACHE_MAX) _mediaIndexCache.delete(_mediaIndexCache.keys().next().value);
+    }
+    const item = ent.byId.get(mediaId);
     if (!item) return { ok: false, error: `media id not found: ${mediaId}` };
     return { ok: true, item };
+}
+
+// Parsed media.json indexes, so opening pictures one after another does not
+// re-read (and re-decrypt) the whole index each time. Checked by size+mtime.
+const _mediaIndexCache = new Map();
+const MEDIA_INDEX_CACHE_MAX = 2;
+function _fileIsVipenc(p) {
+    let fd = null;
+    try {
+        fd = fs.openSync(p, 'r');
+        const b = Buffer.alloc(6);
+        const n = fs.readSync(fd, b, 0, 6, 0);
+        return n === 6 && b.equals(Buffer.from('VIPENC'));
+    } catch (_) { return true; }   // unknown → treat as protected
+    finally { if (fd != null) try { fs.closeSync(fd); } catch (_) {} }
 }
 
 /**
@@ -1729,6 +1761,50 @@ function registerIpc(ipcMain) {
             return { success: false, error: e.message || String(e) };
         }
     });
+
+    // ── media-exif: EXIF tags of one picture, read from the dump as stored ─
+    // Reads at most MediaExif.READ_CAP bytes from the start of the entry.
+    // Nothing is written; the item is looked up by id, never by path.
+    ipcMain.handle('cellebrite-media-exif', async (event, { caseNumber, importId, mediaId } = {}) => {
+        try {
+            const got = _loadMediaItem(caseNumber, importId, mediaId);
+            if (!got.ok) return { success: false, error: got.error, locked: !!got.locked };
+            const item = got.item;
+            const MediaExif = require('./media-exif');
+            if (!MediaExif.canRead(item)) {
+                return { success: true, state: 'not-parsed', reason: 'VIPER reads EXIF tags from pictures only. This file is not a picture type VIPER reads tags from.' };
+            }
+            if (!item.sourceZip || !fs.existsSync(item.sourceZip)) return { success: false, error: 'The phone dump is not on disk at its recorded location.' };
+            const cap = MediaExif.READ_CAP;
+            const size = Number(item.size) || 0;
+            const buf = await _withDumpReader(item.sourceZip, async (reader) => {
+                const stm = await reader.openStream(item.rawEntryName);
+                if (!stm) return null;
+                const parts = [];
+                let n = 0;
+                await new Promise((resolve, reject) => {
+                    let done = false;
+                    const finish = () => { if (!done) { done = true; resolve(); } };
+                    stm.on('data', (b) => {
+                        if (done) return;
+                        parts.push(b); n += b.length;
+                        if (n >= cap) { finish(); try { stm.destroy(); } catch (_) {} }
+                    });
+                    stm.on('error', (e) => { if (!done) { done = true; reject(e); } });
+                    stm.on('end', finish);
+                    stm.on('close', finish);
+                });
+                const all = Buffer.concat(parts);
+                return all.length > cap ? all.subarray(0, cap) : all;
+            });
+            if (!buf) return { success: false, error: 'The file could not be opened inside the phone dump.' };
+            const truncated = size ? buf.length < size : buf.length >= cap;
+            const out = await MediaExif.readTags(buf, { truncated });
+            return Object.assign({ success: true, mediaId }, out);
+        } catch (e) {
+            return { success: false, error: e.message || String(e) };
+        }
+    });
 }
 
 // ─── Internal helpers (used by import handler) ──────────────────────────
@@ -2091,5 +2167,5 @@ module.exports = {
     setSourceFingerprint,
     setCasesDirGetter,
     copyFlaggedMedia,
-    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
+    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, _mediaIndexCache, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
 };

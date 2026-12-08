@@ -694,6 +694,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cellebriteMediaSave: (data) => ipcRenderer.invoke('cellebrite-media-save', data),
   cellebriteCopyFlaggedMedia: (data) => ipcRenderer.invoke('cellebrite-copy-flagged-media', data),
   cellebriteMediaThumb: (data) => ipcRenderer.invoke('cellebrite-media-thumb', data),
+  cellebriteMediaExif: (data) => ipcRenderer.invoke('cellebrite-media-exif', data),
   onCellebriteImportProgress: (callback) => {
     const handler = (_e, data) => callback(data);
     ipcRenderer.on('cellebrite-import-progress', handler);

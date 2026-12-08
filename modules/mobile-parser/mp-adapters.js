@@ -419,6 +419,10 @@
                     provenance: prov(entry ? { locator: `${zip ? zip + ' › ' : ''}${entry}`, member: entry, table: '', rowid: null, hints: [] } : _cbLocator(null)),
                     flag: { section: 'media', key: String(m.id) },
                     media: { engine: 'cellebrite', mediaId: m.id, isImage: /^image\//i.test(str(m.mime)) || /^(image|photo)$/i.test(str(m.type)) },
+                    gallery: galleryOf({ type: m.type, mime: m.mime, name: m.filename,
+                        taken: m.capturedAt, takenLabel: 'Captured (import index)',
+                        takenNote: 'The captured date comes from VIPER\'s import index, converted with the importing computer\'s time zone. The EXIF panel below shows the value stored in the file.',
+                        modified: m.mtime, modifiedLabel: 'File modified (as recorded in the dump)', width: m.width, height: m.height }),
                     search: searchText(cells, entry),
                 });
             }
@@ -567,8 +571,14 @@
                 });
             }
         } else if (kind === 'media') {
+            const exIdx = (imp.photoExifByHash && typeof imp.photoExifByHash === 'object') ? imp.photoExifByHash : {};
+            const exOf = (m) => {
+                for (const h of [m.exifHash, m.sha256, m.sha3]) { const k = trim(h).toLowerCase(); if (k && exIdx[k]) return exIdx[k]; }
+                return null;
+            };
             for (const m of (imp.media || [])) {
                 if (!m) continue;
+                const ex = exOf(m);
                 const created = asStoredTime(m.dateTaken || m.lastModified);
                 const cells = { name: trim(m.fileName), type: trim(m.mediaType || m.kind), created: created ? created.display : '', size: fmtBytes(m.sizeBytes) };
                 const rel = trim(m.previewPath || m.fileSystemPath);
@@ -582,7 +592,13 @@
                     raw: rawOf(m), person: '', personKey: '',
                     provenance: prov('media', m),
                     flag: { section: 'media', key: trim(m.sha256) || String(m.no) },
-                    media: { engine: 'datapilot', relPath: isImage ? rel : '', isImage: isImage && !!rel },
+                    media: { engine: 'datapilot', relPath: isImage ? rel : '', isImage: isImage && !!rel,
+                             thumbPath: isImage ? rel : (/\.(jpe?g|png|gif|webp|bmp)$/i.test(trim(m.previewPath)) ? trim(m.previewPath) : ''),
+                             filePath: trim(m.fileSystemPath) },
+                    gallery: galleryOf({ type: m.mediaType || m.kind, name: m.fileName,
+                        taken: (ex && (ex.imageTakenDate || ex.dateTaken)) || m.dateTaken || '', takenLabel: 'Date taken (as listed by DataPilot)',
+                        modified: m.lastModified, modifiedLabel: 'Last modified (as listed by DataPilot)',
+                        dimension: ex && ex.dimension, exifDp: ex }),
                     search: searchText(cells, m.sha256),
                 });
             }
@@ -818,8 +834,189 @@
         return out;
     }
 
+    // ─── media gallery ──────────────────────────────────────────────────
+
+    /** photo | video | audio | other, from the stored type, MIME type or file name. */
+    function mediaTypeOf(type, mime, name) {
+        const t = trim(type).toLowerCase(), m = trim(mime).toLowerCase();
+        const e = (trim(name).toLowerCase().match(/\.([a-z0-9]{2,5})$/) || [])[1] || '';
+        if (/^(image|photo|picture|thumbnail)$/.test(t) || /^image\//.test(m)) return 'photo';
+        if (/^video$/.test(t) || /^video\//.test(m)) return 'video';
+        if (/^audio$/.test(t) || /^audio\//.test(m)) return 'audio';
+        if (!t && !m) {
+            if (/^(jpe?g|png|gif|webp|bmp|heic|heif|tiff?|dng|avif)$/.test(e)) return 'photo';
+            if (/^(mp4|m4v|mov|avi|mkv|webm|3gp)$/.test(e)) return 'video';
+            if (/^(mp3|m4a|wav|aac|ogg|flac|opus|amr)$/.test(e)) return 'audio';
+        }
+        return 'other';
+    }
+
+    /**
+     * Milliseconds used ONLY to put media in order. A number is an instant; an
+     * ISO value with a zone is read as such; a value with no zone is compared
+     * as written (its clock digits), never shifted. Unreadable → null.
+     */
+    function sortableMs(v) {
+        if (v == null || v === '') return null;
+        if (typeof v === 'number') return isFinite(v) && v > 0 ? v : null;
+        const s = trim(v);
+        let m = /^(\d{4})[-:/](\d{1,2})[-:/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i.exec(s);
+        if (m) {
+            if (m[7]) { const t = Date.parse(s.replace(/^(\d{4}):(\d{2}):(\d{2})/, '$1-$2-$3').replace(' ', 'T')); return isFinite(t) ? t : null; }
+            const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+            return isFinite(t) && +m[2] >= 1 && +m[2] <= 12 ? t : null;
+        }
+        m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(s);
+        if (m) {
+            let h = +(m[4] || 0);
+            if (m[7]) { const pm = /pm/i.test(m[7]); if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
+            const t = Date.UTC(+m[3], +m[1] - 1, +m[2], h, +(m[5] || 0), +(m[6] || 0));
+            return isFinite(t) && +m[1] >= 1 && +m[1] <= 12 ? t : null;
+        }
+        return null;
+    }
+
+    /** Gallery facts for one media record (no new values — only what was stored). */
+    function galleryOf(o) {
+        const tm = sortableMs(o.taken), mm = sortableMs(o.modified);
+        const show = (v) => (v == null || v === '' ? '' : typeof v === 'number' ? fmtUtc(v) : trim(v));
+        return {
+            type: mediaTypeOf(o.type, o.mime, o.name),
+            takenMs: tm, takenText: tm == null ? '' : show(o.taken), takenLabel: o.takenLabel || 'Taken', takenNote: trim(o.takenNote),
+            modifiedMs: mm, modifiedText: mm == null ? '' : show(o.modified), modifiedLabel: o.modifiedLabel || 'Modified',
+            width: Number(o.width) > 0 ? Number(o.width) : null, height: Number(o.height) > 0 ? Number(o.height) : null,
+            dimension: trim(o.dimension),
+            exifDp: o.exifDp || null,
+        };
+    }
+
+    const GALLERY_TYPES = ['all', 'photo', 'video', 'other'];
+    const GALLERY_BY = { best: 'Taken, else file modified', taken: 'Date taken (EXIF)', modified: 'File modified' };
+    const galleryDay = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
+
+    /**
+     * Order media for the gallery.
+     *   opts: { by: best|taken|modified, dir: desc|asc, type: all|photo|video|other, q }
+     * → { groups:[{ key, label, items:[{ r, ms, basis }] }], counts:{all,photo,video,other}, shown, undated }
+     * Items without the chosen date go last in their own group, by name — never guessed.
+     */
+    function galleryOrder(records, opts) {
+        const o = opts || {};
+        const by = GALLERY_BY[o.by] ? o.by : 'best';
+        const dir = o.dir === 'asc' ? 1 : -1;
+        const type = GALLERY_TYPES.includes(o.type) ? o.type : 'all';
+        const q = trim(o.q).toLowerCase();
+        const counts = { all: 0, photo: 0, video: 0, other: 0 };
+        const dated = [], undated = [];
+        const nameOf = (r) => trim(r.cells && r.cells.name).toLowerCase();
+        (records || []).forEach((r, i) => {
+            const g = r && r.gallery;
+            if (!g) return;
+            if (q && str(r.search).indexOf(q) < 0) return;
+            const t = g.type === 'photo' || g.type === 'video' ? g.type : 'other';
+            counts.all++; counts[t]++;
+            if (type !== 'all' && t !== type) return;
+            let ms = null, basis = '';
+            if (by !== 'modified' && g.takenMs != null) { ms = g.takenMs; basis = 'taken'; }
+            else if (by !== 'taken' && g.modifiedMs != null) { ms = g.modifiedMs; basis = 'modified'; }
+            (ms == null ? undated : dated).push({ r, ms, basis, i });
+        });
+        const byName = (a, b) => (nameOf(a.r) < nameOf(b.r) ? -1 : nameOf(a.r) > nameOf(b.r) ? 1 : a.i - b.i);
+        dated.sort((a, b) => ((a.ms - b.ms) * dir) || byName(a, b));
+        undated.sort(byName);
+        const groups = [];
+        for (const it of dated) {
+            const key = galleryDay(it.ms);
+            const last = groups[groups.length - 1];
+            if (last && last.key === key) last.items.push(it);
+            else groups.push({ key, label: key, items: [it] });
+        }
+        if (undated.length) {
+            groups.push({ key: '', items: undated,
+                label: by === 'taken' ? 'No date taken recorded' : by === 'modified' ? 'No modified date recorded' : 'No date taken or modified recorded' });
+        }
+        return { groups, counts, shown: dated.length + undated.length, undated: undated.length, by, dir: dir === 1 ? 'asc' : 'desc', type };
+    }
+
+    // ─── EXIF (shown when the investigator opens a picture) ─────────────
+
+    const EXIF_SUMMARY = [
+        // [label, tag names in order of preference, always shown]
+        ['Date taken (DateTimeOriginal)', ['DateTimeOriginal'], true],
+        ['Time zone offset (OffsetTimeOriginal)', ['OffsetTimeOriginal', 'OffsetTime'], false],
+        ['Digitized (CreateDate)', ['CreateDate', 'DateTimeDigitized'], false],
+        ['Changed in the file (ModifyDate)', ['ModifyDate', 'DateTime'], false],
+        ['Camera make', ['Make'], true],
+        ['Camera model', ['Model'], true],
+        ['Pixel size', null, true],
+        ['Lens', ['LensModel'], false],
+        ['Software', ['Software'], false],
+        ['Orientation (stored code)', ['Orientation'], false],
+        ['Exposure time', ['ExposureTime'], false],
+        ['F-number', ['FNumber'], false],
+        ['ISO', ['ISO', 'ISOSpeedRatings'], false],
+        ['Focal length', ['FocalLength'], false],
+    ];
+
+    /** Read result from the file (main process) → one shape for the UI. */
+    function exifFromFile(res) {
+        if (!res) return { state: 'error', reason: 'No answer from the reader.' };
+        if (res.success === false) return { state: res.locked ? 'locked' : 'error', reason: res.error || 'The file could not be read.' };
+        if (res.state === 'not-parsed') return { state: 'not-parsed', reason: res.reason || 'Not parsed for this file type.' };
+        if (res.state === 'error') return { state: 'error', reason: res.error || 'The EXIF reader could not read this file.' };
+        const groups = Array.isArray(res.groups) ? res.groups : [];
+        const find = (names) => {
+            for (const n of names) for (const g of groups) for (const t of (g.tags || [])) if (t[0] === n && trim(t[1])) return trim(t[1]);
+            return '';
+        };
+        const w = find(['ExifImageWidth', 'ImageWidth', 'PixelXDimension']), h = find(['ExifImageHeight', 'ImageHeight', 'PixelYDimension']);
+        const summary = [];
+        for (const [label, names, always] of EXIF_SUMMARY) {
+            const v = names ? find(names) : (w && h ? `${w} × ${h}` : '');
+            if (v || always) summary.push([label, v]);
+        }
+        const gps = res.gps && isFinite(+res.gps.lat) && isFinite(+res.gps.lon) ? { lat: +res.gps.lat, lon: +res.gps.lon } : null;
+        summary.push(['GPS (decimal degrees)', gps ? `${gps.lat.toFixed(6)}, ${gps.lon.toFixed(6)}` : '',
+            gps ? 'Worked out by VIPER from the degrees, minutes and seconds stored in the file' : '']);
+        const tagCount = groups.reduce((n, g) => n + (g.tags || []).length, 0);
+        return {
+            state: tagCount ? 'read' : 'none', source: 'file',
+            sourceLabel: 'Read from the file inside the extraction (read-only)', summary, groups, gps, tagCount,
+            truncated: !!res.truncated, bytesRead: Number(res.bytesRead) || 0,
+            reason: tagCount ? '' : (res.truncated ? `No EXIF tags were found in the first ${fmtBytes(res.bytesRead)} of the file.` : 'No EXIF tags were found in this file.'),
+        };
+    }
+
+    /** DataPilot's own EXIF listing (PhotoExif CSV, or DPX tables) → the same shape. */
+    function exifFromDataPilot(ex) {
+        if (!ex || typeof ex !== 'object') return { state: 'none', source: 'datapilot', summary: [], groups: [], reason: 'DataPilot did not list EXIF for this file.' };
+        const raw = ex.raw && typeof ex.raw === 'object' ? ex.raw : null;
+        const tags = raw ? Object.keys(raw).map(k => [k, str(raw[k])])
+            : Object.keys(ex).filter(k => k !== 'gps' && ex[k] != null && typeof ex[k] !== 'object').map(k => [k, str(ex[k])]);
+        const gps = ex.gps && isFinite(+ex.gps.lat) && isFinite(+(ex.gps.lon != null ? ex.gps.lon : ex.gps.lng))
+            ? { lat: +ex.gps.lat, lon: +(ex.gps.lon != null ? ex.gps.lon : ex.gps.lng) } : null;
+        const summary = [
+            ['Date taken', trim(ex.imageTakenDate || ex.dateTaken)],
+            ['Camera make', trim(ex.make)],
+            ['Camera model', trim(ex.model)],
+            ['Pixel size', trim(ex.dimension)],
+        ];
+        if (trim(ex.software)) summary.push(['Software', trim(ex.software)]);
+        if (trim(ex.orientation)) summary.push(['Orientation', trim(ex.orientation)]);
+        summary.push(['GPS (decimal degrees)', gps ? `${gps.lat.toFixed(6)}, ${gps.lon.toFixed(6)}` : '',
+            gps ? (raw ? 'Converted to decimal by VIPER from the degrees DataPilot listed' : 'As listed by DataPilot') : '']);
+        return {
+            state: tags.length || gps ? 'read' : 'none', source: 'datapilot',
+            sourceLabel: raw ? 'As listed by DataPilot (PhotoExif report)' : 'As listed by DataPilot (DPX EXIF tables)',
+            summary, gps, tagCount: tags.length,
+            groups: tags.length ? [{ id: 'datapilot', label: 'As listed by DataPilot', tags }] : [],
+            reason: tags.length || gps ? '' : 'DataPilot listed no EXIF values for this file.',
+        };
+    }
+
     return {
         VENDORS, GROUPS, KINDS, KIND_ORDER, TIMED_KINDS, COLUMNS, VERDICT_WORDS,
+        mediaTypeOf, sortableMs, galleryOf, galleryOrder, GALLERY_BY, exifFromFile, exifFromDataPilot,
         fmtUtc, fmtBytes, fmtDuration, utcTime, deviceLocalTime, asStoredTime, normDir, dirLabel, personKeyOf, phoneKey,
         summarizeCellebrite, summarizeDatapilot, coverage, emptyStateText,
         cellebriteRecords, cellebriteNotes, datapilotRecords, deviceFields,

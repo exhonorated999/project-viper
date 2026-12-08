@@ -371,6 +371,142 @@
             return url ? { url } : { note: 'Could not read the picture from the DataPilot folder.' };
         }
 
+        // ─── gallery: thumbnails, EXIF, the large viewer ────────────────
+
+        _galCache(name) {
+            this._gc = this._gc || {};
+            return this._gc[name] || (this._gc[name] = new Map());
+        }
+        _galRemember(map, key, val, cap) {
+            map.set(key, val);
+            while (map.size > cap) map.delete(map.keys().next().value);
+            return val;
+        }
+
+        /** A small picture for a gallery tile: { url } or { note, icon }. Cached. */
+        mediaThumb(ext, rec) {
+            const key = ext.id + '|' + rec.recordId;
+            const map = this._galCache('thumb');
+            if (map.has(key)) { const v = map.get(key); map.delete(key); map.set(key, v); return v; }
+            const p = this._thumbFor(ext, rec).catch(e => ({ note: 'Could not read: ' + ((e && e.message) || e), retry: true }));
+            p.then(v => { if (v && v.retry && map.get(key) === p) map.delete(key); });
+            return this._galRemember(map, key, p, 600);
+        }
+
+        async _thumbFor(ext, rec) {
+            const md = rec.media || {};
+            const g = rec.gallery || {};
+            const it = rec.src || {};
+            const name = String(it.filename || it.fileName || (rec.cells && rec.cells.name) || '');
+            if (g.type === 'video') return { icon: 'video', note: 'Video. Open it to play.' };
+            if (g.type === 'audio') return { icon: 'audio', note: 'Audio file' };
+            if (g.type !== 'photo') return { icon: 'file', note: 'Not a picture' };
+            if (/heic|heif/i.test(String(it.mime || '') + ' ' + name)) return { icon: 'photo', note: 'HEIC picture. VIPER cannot draw this format; its EXIF can still be read.' };
+            if (md.engine === 'cellebrite') {
+                const api = root.electronAPI;
+                const q = { caseNumber: this.caseNumber, importId: ext.engineImportId, mediaId: md.mediaId };
+                if (api && api.cellebriteMediaThumb) {
+                    const r = await api.cellebriteMediaThumb(q);
+                    if (r && r.success && r.dataUri) return { url: r.dataUri };
+                    if (r && r.locked) return { icon: 'photo', note: 'Field Security is locked.', retry: true };
+                    return { icon: 'photo', note: (r && r.error) || 'No preview.' };
+                }
+                if (!api || !api.cellebriteMediaRead) return { icon: 'photo', note: 'Previews need the desktop app.' };
+                if ((Number(it.size) || 0) > 8 * 1024 * 1024) return { icon: 'photo', note: 'Too large for a quick preview. Open it to view.' };
+                const r = await api.cellebriteMediaRead(q);
+                if (!r || !r.success || !r.buffer) return { icon: 'photo', note: (r && r.error) || 'No preview.' };
+                return { url: await this._shrink(`data:${r.mime || it.mime || 'image/jpeg'};base64,${r.buffer}`) };
+            }
+            const dpm = this._activate(ext);
+            const rel = md.thumbPath || md.relPath;
+            if (!dpm || !rel) return { icon: 'photo', note: 'DataPilot did not record a picture file for this record.' };
+            const url = await dpm.readMedia(rel);
+            return url ? { url: await this._shrink(url) } : { icon: 'photo', note: 'Could not read the picture from the DataPilot folder.' };
+        }
+
+        /** Downscale a data URI to a ≤360 px JPEG so the gallery holds small images only. */
+        _shrink(dataUri, max) {
+            const M = max || 360;
+            if (typeof document === 'undefined' || typeof Image === 'undefined') return Promise.resolve(dataUri);
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+                        const s = Math.min(1, M / Math.max(w, h));
+                        if (s >= 1 && dataUri.length < 200000) return resolve(dataUri);
+                        const c = document.createElement('canvas');
+                        c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+                        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                        resolve(c.toDataURL('image/jpeg', 0.82));
+                    } catch (_) { resolve(dataUri); }
+                };
+                img.onerror = () => resolve(null);
+                img.src = dataUri;
+            });
+        }
+
+        /**
+         * EXIF for one media record, in the adapters' shape. Cellebrite/GrayKey:
+         * read from the file inside the dump (main process). DataPilot: its own
+         * EXIF listing. Locked / errors are not cached.
+         */
+        async mediaExif(ext, rec) {
+            const ad = A();
+            const md = (rec && rec.media) || {};
+            if (md.engine === 'datapilot') return ad.exifFromDataPilot(rec.gallery && rec.gallery.exifDp);
+            const api = root.electronAPI;
+            if (!api || !api.cellebriteMediaExif) {
+                return { state: 'unavailable', summary: [], groups: [],
+                         reason: 'EXIF tags are read by a part of VIPER that starts with the app. Restart VIPER to read them from the file.' };
+            }
+            const key = ext.id + '|' + rec.recordId;
+            const map = this._galCache('exif');
+            if (map.has(key)) return map.get(key);
+            const res = await api.cellebriteMediaExif({ caseNumber: this.caseNumber, importId: ext.engineImportId, mediaId: md.mediaId });
+            const out = ad.exifFromFile(res);
+            if (out.state !== 'locked' && out.state !== 'error') this._galRemember(map, key, out, 300);
+            return out;
+        }
+
+        /**
+         * Full-size picture or a playable video for the large viewer:
+         * { url, kind: 'image'|'video', revoke } or { note }. Read-only.
+         */
+        async mediaView(ext, rec) {
+            const md = (rec && rec.media) || {};
+            const g = (rec && rec.gallery) || {};
+            const it = (rec && rec.src) || {};
+            const name = String(it.filename || it.fileName || '');
+            const MB = (n) => (n / 1048576).toFixed(1) + ' MB';
+            if (g.type !== 'photo' && g.type !== 'video') return { note: 'VIPER shows pictures and plays videos here. Use the classic view to save this file.' };
+            if (g.type === 'photo' && /heic|heif/i.test(String(it.mime || '') + ' ' + name)) return { note: 'HEIC picture. VIPER cannot draw this format. Its EXIF is listed on the right.' };
+            if (md.engine === 'cellebrite') {
+                const api = root.electronAPI;
+                if (!api || !api.cellebriteMediaRead) return { note: 'Viewing needs the desktop app.' };
+                const cap = g.type === 'video' ? 64 * 1048576 : 40 * 1048576;
+                const size = Number(it.size) || 0;
+                if (size > cap) return { note: `Too large to open here (${MB(size)}). Use the classic view to save an exact copy.` };
+                const r = await api.cellebriteMediaRead({ caseNumber: this.caseNumber, importId: ext.engineImportId, mediaId: md.mediaId });
+                if (!r || !r.success || !r.buffer) return { note: 'Could not read the file: ' + ((r && r.error) || 'unknown error') };
+                const bin = atob(r.buffer);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const type = r.mime || it.mime || (g.type === 'video' ? 'video/mp4' : 'image/jpeg');
+                return { url: URL.createObjectURL(new Blob([bytes], { type })), kind: g.type === 'video' ? 'video' : 'image', revoke: true };
+            }
+            const dpm = this._activate(ext);
+            if (!dpm) return { note: 'DataPilot is not loaded.' };
+            if (g.type === 'video') {
+                const rel = md.filePath;
+                const url = rel && typeof dpm.getMediaUrl === 'function' ? await dpm.getMediaUrl(rel) : null;
+                return url ? { url, kind: 'video' } : { note: 'DataPilot did not record a playable file for this video.' };
+            }
+            const rel = md.filePath || md.relPath;
+            const url = rel ? await dpm.readMedia(rel) : null;
+            return url ? { url, kind: 'image' } : { note: 'Could not read the picture from the DataPilot folder.' };
+        }
+
         // ─── the engine's own Source Validation button ──────────────────
 
         sourceButtonHtml(ext, rec) {

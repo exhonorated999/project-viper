@@ -121,8 +121,17 @@
             if (this.root && this.root.isConnected) return true;
             document.removeEventListener('keydown', this._onKey);
             this._closeModal();
+            this._closeViewer(true);
             return false;
         }
+
+        // Gallery hooks; mp-gallery.js replaces these.
+        _isGallery() { return false; }
+        _closeViewer() {}
+        _galLocal() {}
+        _onClickExt() {}
+        _onChangeExt() {}
+        _onKeyGallery() { return false; }
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -146,6 +155,7 @@
                     this._noteMap = null;
                     if (this._convoOn) { this._countFlags(); this._paintThreads(); this._paintChat(true); this._paintDock(this._dockCards, this._dockLead); }
                 }
+                else if (this.st.view === 'list' && this._isGallery()) { this._noteMap = null; this._galLocal(); }
                 else if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
                 else if (this.st.view === 'flagged' || this.st.view === 'notes') this._paintMain();
                 return;
@@ -223,8 +233,11 @@
             const ext = this._ext();
             const v = this.st.view;
             this._convoOn = false;
+            this._galOn = false;
+            this._closeViewer(true);
             const body = this._q('[data-mp-body]');
             if (body) body.classList.toggle('is-convo', !!(ext && this._isConvo()));
+            if (body) body.classList.toggle('is-gallery', !!(ext && this._isGallery()));
             if (v === 'flagged') return this._paintFlagged(main, tok);
             if (v === 'notes') return this._paintNotes(main, tok);
             if (!ext) return this._paintEmpty(main);
@@ -255,12 +268,12 @@
             const insHtml = `${lead ? `<div class="mp-sub mp-dock-lead">${esc(lead)}</div>` : ''}
                 ${body || '<div class="mp-sub mp-dock-lead">Nothing to note for this view.</div>'}`;
             const foot = '<div class="mp-dock-foot">Annotations only. Nothing is flagged by the software. You decide what to flag.</div>';
-            if (this._isConvo()) {
-                // Conversations: the dock holds the selected message (record + source) and the insights.
+            if (this._isConvo() || this._isGallery()) {
+                // Conversations / gallery: the dock holds the selected record (with its source) and the insights.
                 const tab = this.st.dockTab === 'ins' ? 'ins' : 'rec';
                 dock.innerHTML = `
                     <div class="mp-docktabs">
-                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">Message</button>
+                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">${this._isGallery() ? 'File' : 'Message'}</button>
                         <button class="mp-dtab ${tab === 'ins' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="ins">Insights</button>
                     </div>
                     ${tab === 'rec' ? '<div class="mp-detail is-dock" data-mp-detail></div>' : insHtml}
@@ -491,6 +504,7 @@
         async _paintList(main, ext, kind, tok) {
             const ad = A();
             if (kind === 'message' && this._msgMode() === 'convo') return this._paintConvo(main, ext, tok);
+            if (kind === 'media' && this._isGallery()) return this._paintGallery(main, ext, tok);
             const K = ad.KINDS[kind];
             const chips = this._chipsHtml();
             main.innerHTML = `
@@ -499,6 +513,7 @@
                         <h2>${KIND_ICON[kind]} ${esc(K.label)}</h2>
                         <span class="mp-sub" data-mp-listcount>Loading…</span>
                         ${kind === 'message' ? this._segHtml() : ''}
+                        ${kind === 'media' && this._galSegHtml ? this._galSegHtml() : ''}
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter this list" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
                         ${chips}
                         <span class="mp-sub" data-mp-hiddencols></span>
@@ -805,6 +820,7 @@
 
         _applyFilter(keepScroll) {
             if (this._isConvo()) return this._applyConvoFilter(keepScroll);
+            if (this._isGallery()) return this._applyGalleryFilter(keepScroll);
             const ad = A();
             const q = this.st.filter.trim().toLowerCase();
             const pk = this.st.person && this.st.person.key;
@@ -907,7 +923,7 @@
             const rec = this._sel();
             const ext = this._listExt;
             if (!rec || !ext) {
-                d.innerHTML = `<div class="mp-detail-empty">Select a ${this._isConvo() ? 'message' : 'row'} to see the record and its source</div>`;
+                d.innerHTML = `<div class="mp-detail-empty">Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : 'row'} to see the record and its source</div>`;
                 return;
             }
             const ad = A();
@@ -917,7 +933,8 @@
             const t = rec.time;
             const timeHtml = t ? `<div class="mp-time"><div class="mp-time-v">${esc(t.display)}</div><div class="mp-sub">${esc(t.basisLabel)}</div>
                 ${t.derivedUtc ? `<details class="mp-how"><summary>UTC (worked out by VIPER)</summary><div>${esc(t.derivedUtc)}</div></details>` : ''}</div>` : '';
-            const mediaHtml = rec.media ? `<div class="mp-media" data-mp-media>
+            const gal = !!(rec.media && this._isGallery());
+            const mediaHtml = gal ? this._galDetailMedia(rec) : rec.media ? `<div class="mp-media" data-mp-media>
                 <button class="mp-btn" data-mp-act="reveal-media">Show this picture</button>
                 <span class="mp-sub">Pictures are shown only when you ask.</span></div>` : '';
             const prov = rec.provenance;
@@ -954,6 +971,7 @@
                     <details class="mp-how"><summary>Fields as stored (${rawKeys.length})</summary>
                         ${this._kv(rawKeys.map(k => [k, rec.raw[k] == null ? '' : rec.raw[k]]))}</details>
                 </div>`;
+            if (gal) this._fillGalDetail(d, rec);
         }
 
         _threadHtml(rec) {
@@ -1272,7 +1290,7 @@
                 case 'dtab':
                     this.st.dockTab = b.getAttribute('data-tab') === 'ins' ? 'ins' : 'rec';
                     return this._paintDock(this._dockCards, this._dockLead);
-                default: return;
+                default: return this._onClickExt(act, b, e);
             }
         }
 
@@ -1288,6 +1306,7 @@
         _onChange(e) {
             const t = e.target;
             if (t.matches && t.matches('[data-mp-ext]')) this._selectExt(t.value);
+            else if (t.matches) this._onChangeExt(e);
         }
 
         _onFieldKey(e) {
@@ -1315,11 +1334,13 @@
             const t = e.target;
             if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
             if (document.querySelector('.modal.active, #manageTabsModal, #exportCaseModal, .sv-overlay, [role="dialog"]:not([data-mp-modal] *)')) return;
+            if (this._viewer) { this._onKeyGallery(e); return; }
             if (e.key === '/') {
                 const s = this._q('[data-mp-search]');
                 if (s && !s.disabled) { e.preventDefault(); s.focus(); s.select(); }
                 return;
             }
+            if (this.st.view === 'list' && this._isGallery()) { this._onKeyGallery(e); return; }
             if (this.st.view === 'list' && this._isConvo()) {
                 const t = this._curThread();
                 if (!t || !this._convoOn) return;

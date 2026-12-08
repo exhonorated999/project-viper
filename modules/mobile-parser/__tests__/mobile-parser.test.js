@@ -180,6 +180,57 @@ const mo = A.messageOrder([
 ]);
 ok('messageOrder: time, then stored value, then import order; untimed last', mo.map(r => r.id).join() === '5,3,2,1,6,4', mo.map(r => r.id));
 
+// ─── media gallery + EXIF ───────────────────────────────────────────────
+console.log('gallery');
+ok('mediaTypeOf: type, MIME, then file name', A.mediaTypeOf('image', '', '') === 'photo' && A.mediaTypeOf('', 'video/mp4', '') === 'video'
+    && A.mediaTypeOf('thumbnail', '', '') === 'photo' && A.mediaTypeOf('', '', 'a.HEIC') === 'photo' && A.mediaTypeOf('', '', 'b.mov') === 'video'
+    && A.mediaTypeOf('', '', 'c.m4a') === 'audio' && A.mediaTypeOf('', '', 'd.pdf') === 'other' && A.mediaTypeOf('document', 'application/pdf', 'x.jpg') === 'other');
+ok('sortableMs: instants, ISO with zone, zone-less read as written, never guessed',
+    A.sortableMs(T0) === T0 && A.sortableMs('2026-01-02T03:04:05.000Z') === T0 && A.sortableMs('2026:01:02 03:04:05') === T0
+    && A.sortableMs('2026-01-02 03:04:05') === T0 && A.sortableMs('01/02/2026 3:04:05 AM') === T0 && A.sortableMs('01/02/2026 3:04 PM') === Date.UTC(2026, 0, 2, 15, 4)
+    && A.sortableMs('12/02/2026 12:00 AM') === Date.UTC(2026, 11, 2, 0, 0) && A.sortableMs('2026-01-02T03:04:05+02:00') === T0 - 2 * 3600000
+    && A.sortableMs('yesterday') === null && A.sortableMs('') === null && A.sortableMs(0) === null && A.sortableMs('2026-13-01') === null);
+const g0 = recs.media[0].gallery;
+ok('CB media: gallery facts from the index (taken = EXIF date kept at import)', g0.type === 'photo' && g0.takenMs === T0 && g0.takenText === '2026-01-02 03:04:05 UTC' && /import index/.test(g0.takenLabel) && g0.modifiedMs === null);
+const dpEx = Object.assign({}, dpImp, {
+    media: dpImp.media.concat([{ no: 9, sha256: 'cd'.repeat(32), fileName: 'v.mp4', mediaType: 'video', sizeBytes: 5, lastModified: '01/05/2026 1:00 PM' }]),
+    photoExifByHash: { ['ab'.repeat(32)]: { imageTakenDate: '2026:01:03 10:00:00', make: 'Samsung', model: 'SM-X', dimension: '4000 x 3000', gps: { lat: 39.5, lng: -104.25 }, raw: { 'Image Taken Date': '2026:01:03 10:00:00', 'Latitude': '39° 30\' 0"' } } },
+});
+const dpm = A.datapilotRecords('media', dpEx, { summary: sDp });
+ok('DP media: EXIF found by sha256; taken from DataPilot\'s EXIF listing', dpm[0].gallery.exifDp && dpm[0].gallery.takenMs === Date.UTC(2026, 0, 3, 10) && dpm[0].gallery.takenText === '2026:01:03 10:00:00' && dpm[0].gallery.dimension === '4000 x 3000');
+ok('DP media: video with only a modified date', dpm[1].gallery.type === 'video' && dpm[1].gallery.takenMs === null && dpm[1].gallery.modifiedMs === Date.UTC(2026, 0, 5, 13));
+const mk = (id, type, taken, modified, name) => ({ recordId: id, cells: { name: name || id }, search: (name || id).toLowerCase(), gallery: A.galleryOf({ type, taken, modified }) });
+const pool = [
+    mk('a', 'image', '2026:01:02 10:00:00', null), mk('b', 'image', '2026:01:02 09:00:00', null), mk('c', 'video', null, Date.UTC(2026, 0, 4)),
+    mk('d', 'image', null, null, 'zz.jpg'), mk('e', 'audio', '2026:01:01 08:00:00', null), mk('f', 'image', null, null, 'aa.jpg'),
+];
+const go = A.galleryOrder(pool, {});
+ok('galleryOrder default: taken else modified, newest first, grouped by day', go.groups.map(g => g.key + ':' + g.items.map(x => x.r.recordId).join('')).join(' ') === '2026-01-04:c 2026-01-02:ab 2026-01-01:e :fd', go.groups.map(g => g.key + ':' + g.items.map(x => x.r.recordId).join('')));
+ok('galleryOrder: each item says which date placed it', go.groups[0].items[0].basis === 'modified' && go.groups[1].items[0].basis === 'taken');
+ok('galleryOrder: undated last, by name, in a group that says so', go.undated === 2 && go.groups[3].label === 'No date taken or modified recorded');
+ok('galleryOrder: counts per type', go.counts.all === 6 && go.counts.photo === 4 && go.counts.video === 1 && go.counts.other === 1);
+const asc = A.galleryOrder(pool, { dir: 'asc', type: 'photo', by: 'taken' });
+ok('galleryOrder: oldest first, photos only, taken only (modified is not used)', asc.groups.map(g => g.items.map(x => x.r.recordId).join('')).join('|') === 'ba|fd' && asc.counts.all === 6 && asc.groups[1].label === 'No date taken recorded');
+ok('galleryOrder: videos only by modified', A.galleryOrder(pool, { type: 'video', by: 'modified' }).groups.map(g => g.key).join() === '2026-01-04');
+ok('galleryOrder: text filter narrows counts too', A.galleryOrder(pool, { q: 'zz' }).counts.all === 1);
+
+console.log('exif');
+const ef = A.exifFromFile({ success: true, state: 'read', bytesRead: 5000, truncated: false, gps: { lat: 39.5, lon: -104.25 },
+    groups: [{ id: 'ifd0', label: 'Image', tags: [['Make', 'Apple'], ['Model', 'iPhone'], ['Software', '17.1']] },
+             { id: 'exif', label: 'Camera', tags: [['DateTimeOriginal', '2026:01:02 03:04:05'], ['OffsetTimeOriginal', '-07:00'], ['ExifImageWidth', '4032'], ['ExifImageHeight', '3024']] }] });
+const sv = (r, l) => (r.summary.find(x => x[0] === l) || [])[1];
+ok('EXIF from file: values as stored, labelled by tag', ef.state === 'read' && sv(ef, 'Date taken (DateTimeOriginal)') === '2026:01:02 03:04:05'
+    && sv(ef, 'Time zone offset (OffsetTimeOriginal)') === '-07:00' && sv(ef, 'Camera make') === 'Apple' && sv(ef, 'Pixel size') === '4032 × 3024' && ef.tagCount === 7);
+ok('EXIF: GPS decimal says VIPER worked it out', /^39\.500000, -104\.250000$/.test(sv(ef, 'GPS (decimal degrees)')) && /Worked out by VIPER/.test(ef.summary.find(x => x[0].startsWith('GPS'))[2]));
+const en = A.exifFromFile({ success: true, state: 'read', groups: [], bytesRead: 4194304, truncated: true });
+ok('EXIF: none found says how much was read; core rows stay (shown as no value)', en.state === 'none' && /first 4\.0 MB/.test(en.reason) && sv(en, 'Camera make') === '' && sv(en, 'Lens') === undefined);
+ok('EXIF: video is not parsed; lock and errors pass through', A.exifFromFile({ success: true, state: 'not-parsed', reason: 'r' }).state === 'not-parsed'
+    && A.exifFromFile({ success: false, locked: true, error: 'x' }).state === 'locked' && A.exifFromFile({ success: true, state: 'error', error: 'bad' }).reason === 'bad');
+const ed = A.exifFromDataPilot(dpEx.photoExifByHash['ab'.repeat(32)]);
+ok('EXIF from DataPilot: its own listing, labelled', ed.state === 'read' && ed.source === 'datapilot' && /DataPilot/.test(ed.sourceLabel) && ed.groups[0].tags.length === 2
+    && sv(ed, 'Date taken') === '2026:01:03 10:00:00' && /^39\.500000, -104\.250000$/.test(sv(ed, 'GPS (decimal degrees)')));
+ok('EXIF from DataPilot: missing listing said plainly', A.exifFromDataPilot(null).state === 'none' && /did not list EXIF/.test(A.exifFromDataPilot(null).reason));
+
 // ─── activity, columns, insights ────────────────────────────────────────
 console.log('activity + insights');
 const act = A.activityByDay({ message: recs.message });
@@ -205,7 +256,7 @@ ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
 
 // ─── wording guards over the source ─────────────────────────────────────
 console.log('wording guards');
-for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js']) {
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js']) {
     const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
         .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
     const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
@@ -214,7 +265,7 @@ for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js']) {
 }
 const uiSrc = fs.readFileSync(path.join(MP, 'mp-ui.js'), 'utf8');
 ok('dock footer states the software does not flag', uiSrc.includes('Annotations only. Nothing is flagged by the software. You decide what to flag.'));
-ok('empty selection text', uiSrc.includes("Select a ${this._isConvo() ? 'message' : 'row'} to see the record and its source"));
+ok('empty selection text', uiSrc.includes("Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : 'row'} to see the record and its source"));
 ok('messages: conversations are the default view, table is the switch', uiSrc.includes("const MSG_MODE_KEY = 'viperMobileParserMsgMode'")
     && /_msgMode\(\)\s*\{[^}]*=== 'list' \? 'list' : 'convo'/.test(uiSrc));
 ok('messages: every bubble has its own flag and note buttons', /data-mp-act="cflag"/.test(uiSrc) && /data-mp-act="cnote"/.test(uiSrc));
@@ -223,13 +274,97 @@ ok('case shell: Settings switch key is shared', uiSrc.includes("'viperMobilePars
     && fs.readFileSync(path.join(ROOT, 'settings.html'), 'utf8').includes("'viperMobileParserLegacyTabs'")
     && fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8').includes("'viperMobileParserLegacyTabs'"));
 const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
-const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
+const galSrc = fs.readFileSync(path.join(MP, 'mp-gallery.js'), 'utf8');
+const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [])
+    .join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
 const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-chip-$/.test(c));
 ok('every mp-* class used in markup has a style', missing.length === 0, missing);
 ok('dock cards never shrink under the footer (text drawn over text)', /\.mp-dock > \* \{ flex-shrink: 0; \}/.test(css));
+ok('gallery: media opens as a gallery by default; table is the switch', galSrc.includes("const MODE_KEY = 'viperMobileParserMediaMode'")
+    && /_mediaMode\(\)\s*\{[^}]*=== 'table' \? 'table' : 'gallery'/.test(galSrc));
+ok('gallery: thumbnails blurred by default (only "0" turns it off); reveal-all lasts this session only',
+    /_blurOn\(\)\s*\{[^}]*!== '0'/.test(galSrc) && /sessionStorage\.getItem\(REVEAL_ALL_KEY\)/.test(galSrc) && !/localStorage\.setItem\(REVEAL_ALL_KEY/.test(galSrc));
+ok('gallery: the viewer is not a role=dialog (keys stay live) and is read-only', !/role="dialog"/.test(galSrc) && /Read-only view of the file/.test(galSrc));
+ok('gallery: html loads mp-gallery.js after mp-ui.js', (() => {
+    const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+    const a = h.indexOf('mobile-parser/mp-ui.js'), b = h.indexOf('mobile-parser/mp-gallery.js'), c = h.indexOf('mobile-parser/mp-module.js');
+    return a > 0 && b > a && c > b;
+})());
+
+async function galleryUiTests() {
+    console.log('gallery UI (mixin, no DOM)');
+    const ssn = new Map();
+    globalThis.sessionStorage = { getItem: (k) => (ssn.has(k) ? ssn.get(k) : null), setItem: (k, v) => ssn.set(k, String(v)), removeItem: (k) => ssn.delete(k) };
+    require(path.join(MP, 'mp-ui.js'));
+    require(path.join(MP, 'mp-gallery.js'));
+    const UI = globalThis.MobileParserUI;
+    ok('mixin installed on MobileParserUI', typeof UI.prototype._paintGallery === 'function' && UI.MEDIA_MODE_KEY === 'viperMobileParserMediaMode');
+    const prov = { vendor: 'graykey', vendorLabel: 'GrayKey' };
+    const gp = pool.map(r => Object.assign({}, r, { provenance: prov }));
+    const els = { '[data-mp-gscroll]': { clientWidth: 512, clientHeight: 1000, scrollTop: 0 }, '[data-mp-gcanvas]': { style: {}, innerHTML: '' } };
+    const asked = [], flagged = [];
+    const u = Object.create(UI.prototype);
+    Object.assign(u, {
+        st: { view: 'list', kind: 'media', filter: '', person: null, day: null, selId: null, dockTab: 'rec' },
+        m: { isFlagged: (e, r) => r.recordId === 'b', toggleFlag: (e, r) => flagged.push(r.recordId), allNotes: () => [],
+             mediaThumb: (e, r) => { asked.push(r.recordId); return Promise.resolve(r.gallery.type === 'photo' ? { url: 'data:image/jpeg;base64,AA' } : { icon: r.gallery.type }); } },
+        _q: (s) => els[s] || null, _listExt: { id: 'x1', noteKey: 'k' },
+        _all: gp, _gByRid: new Map(gp.map(r => [r.recordId, r])), _galOn: true, _gThumb: new Map(), _gQ: [], _gPending: new Set(),
+        _gActive: 0, _gVis: new Set(), _gRevealed: new Set(), _insCards: [],
+    });
+    store.delete('viperMobileParserBlur'); store.delete('viperMobileParserGallery');
+    u._applyGalleryFilter();
+    const cv = els['[data-mp-gcanvas]'];
+    ok('gallery: 3 columns of 160 px tiles fit in 512 px', u._gl.cols === 3);
+    ok('gallery: rows follow galleryOrder (newest first, undated last)', u._rows.map(r => r.recordId).join('') === 'cabefd', u._rows.map(r => r.recordId).join(''));
+    ok('gallery: day headers with counts', /2026-01-02 <span class="mp-sub">· 2 files/.test(cv.innerHTML) && /No date taken or modified recorded/.test(cv.innerHTML));
+    ok('gallery: every tile carries its source chip and a flag button', (cv.innerHTML.match(/data-mp-gt="/g) || []).length === 6
+        && (cv.innerHTML.match(/mp-chip-graykey/g) || []).length === 6 && (cv.innerHTML.match(/data-mp-act="gflag"/g) || []).length === 6);
+    ok('gallery: flagged tile is marked', /class="mp-gt\s+is-flag" data-mp-act="gsel" data-mp-gt="b"/.test(cv.innerHTML));
+    ok('gallery: undated tile says "no date"', /no date/.test(cv.innerHTML));
+    ok('gallery: at most 4 thumbnails read at once', asked.length === 4, asked);
+    await new Promise(r => setTimeout(r, 20));
+    ok('gallery: the rest are read as the first finish', asked.length === 6, asked);
+    u._paintGalleryRows(true);
+    ok('gallery: thumbnails blurred until revealed, with a reveal button', /mp-gt-img is-blur/.test(cv.innerHTML) && /data-mp-act="greveal" data-rid="a"/.test(cv.innerHTML));
+    u._onClickExt('greveal', { getAttribute: (k) => (k === 'data-rid' ? 'a' : null) });
+    ok('gallery: reveal one tile', !/data-mp-act="greveal" data-rid="a"/.test(cv.innerHTML) && /data-mp-act="greveal" data-rid="b"/.test(cv.innerHTML));
+    store.set('viperMobileParserBlur', '0');
+    u._paintGalleryRows(true);
+    ok('gallery: Blur thumbnails off shows every picture', !/is-blur/.test(cv.innerHTML) && !/greveal/.test(cv.innerHTML));
+    store.delete('viperMobileParserBlur');
+    ssn.set('viperMobileParserRevealAll', '1');
+    u._paintGalleryRows(true);
+    ok('gallery: Reveal all (this session)', !/is-blur/.test(cv.innerHTML));
+    ssn.delete('viperMobileParserRevealAll');
+    const key = (k) => ({ key: k, preventDefault() {} });
+    const seq = [];
+    for (const k of ['ArrowRight', 'ArrowDown', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'ArrowLeft']) { u._onKeyGallery(key(k)); seq.push(u.st.selId); }
+    ok('gallery keys: → selects first, ↓ next row (same column or last), ← → step', seq.join('') === 'cabeac', seq.join(''));
+    u._onKeyGallery(key('f'));
+    ok('gallery keys: F flags the selected file', flagged.join() === 'c');
+    u._gst().dir = 'asc'; u._gst().type = 'photo';
+    u._applyGalleryFilter();
+    ok('gallery: oldest first, photos only', u._rows.map(r => r.recordId).join('') === 'bafd', u._rows.map(r => r.recordId).join(''));
+    ok('gallery: selection outside the filter is cleared', u.st.selId === null);
+    u._gst().size = 'l';
+    u._galLayout();
+    ok('gallery: large tiles → 2 columns', u._gl.cols === 2);
+    els['[data-mp-gscroll]'].clientHeight = 50;
+    u._paintGalleryRows(true);
+    ok('gallery: only tiles near the screen are drawn', (cv.innerHTML.match(/data-mp-gt="/g) || []).length === 2, (cv.innerHTML.match(/data-mp-gt="/g) || []).length);
+    const html = u._exifHtml(ef);
+    ok('EXIF panel: summary, copy coordinates, all tags count', /Date taken \(DateTimeOriginal\)/.test(html) && /data-mp-act="gcopy" data-v="39\.500000, -104\.250000"/.test(html) && /All tags as stored \(7\)/.test(html));
+    ok('EXIF panel: honest states', /Locked\./.test(u._exifHtml({ state: 'locked', reason: 'r' })) && /Try again/.test(u._exifHtml({ state: 'error', reason: 'r' }))
+        && /Not parsed\./.test(u._exifHtml({ state: 'not-parsed', reason: 'r' })) && /No EXIF tags\./.test(u._exifHtml({ state: 'none', reason: 'r' })));
+    ok('EXIF panel: cut-off read is said', /read the first 4\.0 MB/.test(u._exifHtml(Object.assign({}, ef, { truncated: true, bytesRead: 4194304 }))));
+    ok('EXIF panel: empty value shown as "no value"', /mp-novalue">no value/.test(u._exifHtml(Object.assign({}, ef, { summary: [['Lens', '']] }))));
+    delete globalThis.MobileParserUI;   // the module tests below run without a UI
+}
 
 // ─── module with fake engines ───────────────────────────────────────────
 (async () => {
+    await galleryUiTests();
     console.log('module (fake engines)');
     const toggled = [];
     globalThis.cellebriteModule = {

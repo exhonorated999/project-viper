@@ -26,6 +26,28 @@ function _daysBetween(a, b) {
   return Math.floor((b - a) / 86400000);
 }
 
+/**
+ * fetch() to the licensing server. A browser fetch that never connects
+ * (firewall, proxy, web filter, no internet, DNS) rejects with a bare
+ * "Failed to fetch" TypeError, which tells the officer nothing. Replace
+ * that with what is actually known: the server could not be reached.
+ */
+const NET_ERROR_MESSAGE =
+  "VIPER could not reach the licensing server (" + new URL(API_BASE).host + "). " +
+  "This is usually an agency firewall, proxy or web filter blocking it, or no internet connection. " +
+  "Ask your IT staff to allow HTTPS to that address, or try a different network, then try again.";
+
+async function _licFetch(url, opts) {
+  try {
+    return await fetch(url, opts);
+  } catch (e) {
+    const err = new Error(NET_ERROR_MESSAGE);
+    err.network = true;
+    err.cause = e;
+    throw err;
+  }
+}
+
 // Dev-build detection (cached synchronously at module load).  Unpackaged
 // builds launched via `npm start` (electron .) unlock ALL features so the
 // team can test without a demo/license — production packaged builds are
@@ -94,7 +116,7 @@ async function registerDemo(data) {
     address: data.address || "",
   };
 
-  const res = await fetch(`${API_BASE}/api/register`, {
+  const res = await _licFetch(`${API_BASE}/api/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -120,7 +142,7 @@ async function activateLicense(licenseKey) {
   const apiKey = _get("api_key");
   if (!apiKey) throw new Error("Not registered — register first.");
 
-  const res = await fetch(`${API_BASE}/api/license/activate`, {
+  const res = await _licFetch(`${API_BASE}/api/license/activate`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -225,7 +247,7 @@ async function refreshApiKey() {
     agency: _get("agency") || "",
     address: _get("address") || "",
   };
-  const res = await fetch(`${API_BASE}/api/register`, {
+  const res = await _licFetch(`${API_BASE}/api/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

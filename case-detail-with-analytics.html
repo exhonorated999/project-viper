@@ -19957,6 +19957,7 @@
                     role: person.rmsRole || person.role || '',
                     relationship: person.relationship || '',
                     notes: person.notes || person.statement || '',
+                    vehicles: person.vehicles || [],
                     rmsSource: person.rmsSource || '',
                     rmsRole: person.rmsRole || ''
                 };
@@ -20958,6 +20959,7 @@
         const CO_VEH_FORMS = {
             vehicleForm:          { plate: 'plateNumber' },
             victimVehicleForm:    { plate: 'plateNumber' },
+            involvedVehicleForm:  { plate: 'plateNumber' },
             recoveredVehicleForm: { plate: 'licensePlate' }
         };
 
@@ -27638,6 +27640,7 @@
                         ${person.dob ? `<p>DOB: ${formatDate(person.dob)}</p>` : ''}
                         ${person.phone ? `<p class="text-viper-green">Phone: ${person.phone}</p>` : ''}
                         ${person.relationship ? `<p>Relationship: ${person.relationship}</p>` : ''}
+                        ${Array.isArray(person.vehicles) && person.vehicles.length > 0 ? `<p class="text-viper-cyan">Vehicles: ${person.vehicles.length}</p>` : ''}
                     </div>
                 </div>
             `;
@@ -27778,6 +27781,11 @@
                             </div>
                         </div>
 
+                        <!-- Vehicles - same fields as a suspect's Registered Vehicles.
+                             An involved person is often the owner of the car someone
+                             else in the case drives, so this is where it is recorded. -->
+                        ${renderInvolvedPersonVehiclesSection(person, index)}
+
                         <!-- Physical Description -->
                         <div class="glass-card rounded-xl p-6">
                             <h3 class="text-2xl font-bold text-viper-green mb-6">Scars, Marks & Tattoos</h3>
@@ -27903,6 +27911,137 @@
                         <p class="text-base text-white font-medium">${displayValue || 'N/A'}</p>
                     </div>
                 `;
+            }
+        }
+
+        // ── Involved person vehicles ─────────────────────────────────
+        // Same record shape as a suspect's vehicles ({makeModel, color,
+        // plateNumber, plateState, photo}) so a person moved between the
+        // Suspects / Victims / Involved Persons tabs keeps their cars.
+        function renderInvolvedPersonVehiclesSection(person, index) {
+            const list = Array.isArray(person && person.vehicles) ? person.vehicles : [];
+            return `
+                <div class="glass-card rounded-xl p-6" data-ip-vehicles="${index}">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-2xl font-bold text-viper-green">Registered Vehicles</h3>
+                        <button onclick="addInvolvedPersonVehicle(${index})" class="px-3 py-1 bg-viper-green/20 hover:bg-viper-green/30 border border-viper-green rounded-lg text-viper-green text-sm transition">
+                            + Add Vehicle
+                        </button>
+                    </div>
+                    ${list.length > 0 ? `
+                        <div class="space-y-2">
+                            ${list.map((vehicle, vIndex) => `
+                                <div class="bg-gradient-to-r from-viper-green/10 to-viper-cyan/10 border border-viper-green/20 rounded-lg p-3 flex gap-3 items-start">
+                                    ${vehicle.photo ? `
+                                        <div class="shrink-0 w-32 h-24 rounded-lg overflow-hidden bg-viper-dark">
+                                            <img ${_S}="${_esc(vehicle.photo)}" alt="Vehicle" class="w-full h-full object-cover">
+                                        </div>
+                                    ` : ''}
+                                    <div class="flex-1 grid grid-cols-3 gap-3">
+                                        <div>
+                                            <p class="text-xs text-gray-500">Make/Model</p>
+                                            <p class="text-white text-sm">${_esc(vehicle.makeModel) || 'N/A'}</p>
+                                        </div>
+                                        <div>
+                                            <p class="text-xs text-gray-500">Color</p>
+                                            <p class="text-white text-sm">${_esc(vehicle.color) || 'N/A'}</p>
+                                        </div>
+                                        <div>
+                                            <p class="text-xs text-gray-500">Plate Number</p>
+                                            <div class="flex items-center gap-2">
+                                                <p class="text-white text-sm">${_esc(_plateDisplay(vehicle))}</p>
+                                                ${renderFlockButton(_plateNum(vehicle), vehicle.plateState, true)}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <button onclick="removeInvolvedPersonVehicle(${index}, ${vIndex})" class="text-red-500 hover:text-red-400 shrink-0" title="Remove vehicle">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                                        </svg>
+                                    </button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    ` : '<p class="text-gray-400 text-base">No registered vehicles</p>'}
+                </div>
+            `;
+        }
+
+        function addInvolvedPersonVehicle(personIndex) {
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4';
+            modal.onclick = (e) => {
+                if (e.target === modal) modal.remove();
+            };
+
+            modal.innerHTML = `
+                <div class="glass-card rounded-xl p-6 max-w-md w-full" onclick="event.stopPropagation()">
+                    <h3 class="text-xl font-bold text-white mb-4">Add Vehicle</h3>
+                    <!-- Reads a Colorado "RESPONSE FROM DMV" vehicle query page into the
+                         blanks below and copies the page itself into Evidence. -->
+                    <button type="button" onclick="importCoVehiclePrintout('involvedVehicleForm')" class="w-full mb-3 px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500 rounded-lg text-amber-400 text-sm transition flex items-center justify-center gap-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                        Import DMV Printout
+                    </button>
+                    <p class="text-xs text-gray-500 -mt-2 mb-4 text-center">Colorado vehicle query PDF. Fills blank boxes only, and saves the page to Evidence.</p>
+                    <form id="involvedVehicleForm" class="space-y-4">
+                        <input type="text" name="makeModel" placeholder="Make/Model" required class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-green focus:outline-none">
+                        <input type="text" name="color" placeholder="Color" required class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-green focus:outline-none">
+                        <input type="text" name="plateNumber" placeholder="Plate Number" required class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-green focus:outline-none">
+                        ${_jurisdictionFormSelect('plateState', '', 'viper-green', '\u2014 Plate State \u2014', 'w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-green focus:outline-none')}
+                        <div>
+                            <label class="block text-sm text-gray-400 mb-1">Vehicle Photo (URL or Data URL)</label>
+                            <input type="text" name="photo" class="w-full bg-viper-dark border border-gray-600 rounded-lg px-4 py-2 text-white focus:border-viper-green focus:outline-none">
+                            <input type="file" accept="image/*" data-ip-veh-photo class="mt-2 text-sm text-gray-400">
+                        </div>
+                        <div class="flex justify-end gap-3 pt-4">
+                            <button type="button" onclick="this.closest('.fixed').remove()" class="px-4 py-2 border border-gray-600 rounded-lg text-gray-400 hover:text-white transition">Cancel</button>
+                            <button type="submit" class="px-4 py-2 bg-viper-green hover:bg-viper-green/80 rounded-lg text-black font-semibold transition">Add</button>
+                        </div>
+                    </form>
+                </div>
+            `;
+
+            document.body.appendChild(modal);
+            const form = modal.querySelector('#involvedVehicleForm');
+
+            // Photo picker writes into THIS form's photo box only - the
+            // suspect version looks up the first name="photo" on the page.
+            const picker = form.querySelector('[data-ip-veh-photo]');
+            if (picker) picker.onchange = (event) => {
+                const file = event.target.files && event.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (ev) => { form.querySelector('input[name="photo"]').value = ev.target.result; };
+                reader.readAsDataURL(file);
+            };
+
+            form.onsubmit = (e) => {
+                e.preventDefault();
+                const person = involvedPersons[personIndex];
+                if (!person) { modal.remove(); return; }
+                const formData = new FormData(e.target);
+                if (!Array.isArray(person.vehicles)) person.vehicles = [];
+                person.vehicles.push({
+                    makeModel: formData.get('makeModel'),
+                    color: formData.get('color'),
+                    plateNumber: formData.get('plateNumber'),
+                    plateState: formData.get('plateState') || '',
+                    photo: formData.get('photo')
+                });
+                saveInvolvedPersons();
+                modal.remove();
+                renderTabContent('involvedPersons');
+            };
+        }
+
+        async function removeInvolvedPersonVehicle(personIndex, vehicleIndex) {
+            const person = involvedPersons[personIndex];
+            if (!person || !Array.isArray(person.vehicles)) return;
+            if (await viperConfirm('Remove this vehicle?', {danger:true, okText:'Delete'})) {
+                person.vehicles.splice(vehicleIndex, 1);
+                saveInvolvedPersons();
+                renderTabContent('involvedPersons');
             }
         }
 
@@ -28227,6 +28366,17 @@
                                 ${p.rmsSource ? `<div class="field"><span class="label">RMS Source:</span> <span class="value">${p.rmsSource}</span></div>` : ''}
                             </div>
                             ${p.scarsMarksTattoos ? `<div class="section-title">Scars, Marks & Tattoos</div><div class="notes">${p.scarsMarksTattoos}</div>` : ''}
+                            ${Array.isArray(p.vehicles) && p.vehicles.length > 0 ? `
+                                <div class="section-title">Registered Vehicles</div>
+                                ${p.vehicles.map(v => `
+                                    <div class="person-grid" style="margin-top:6px;">
+                                        <div class="field"><span class="label">Make/Model:</span> <span class="value">${_esc(v.makeModel) || 'N/A'}</span></div>
+                                        <div class="field"><span class="label">Color:</span> <span class="value">${_esc(v.color) || 'N/A'}</span></div>
+                                        <div class="field"><span class="label">Plate:</span> <span class="value">${_esc(_plateDisplay(v))}</span></div>
+                                        ${v.photo ? `<div style="grid-column: span 2;"><img src="${_esc(v.photo)}" class="photo" alt="Vehicle Photo"></div>` : ''}
+                                    </div>
+                                `).join('')}
+                            ` : ''}
                             ${p.notes ? `<div class="section-title">Notes</div><div class="notes">${p.notes}</div>` : ''}
                         </div>
                     `).join('')}

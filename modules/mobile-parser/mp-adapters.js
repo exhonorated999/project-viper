@@ -1014,7 +1014,231 @@
         };
     }
 
+    // ─── connections (hub graph over calls and messages) ────────────────
+
+    const CHANNELS = ['calls', 'sms_mms', 'chat'];
+    const CHANNEL_LABEL = { calls: 'Calls', sms_mms: 'SMS / MMS', chat: 'Chat apps' };
+    const DAY_MS = 86400000;
+    const emptyCounts = () => ({ calls: { in: 0, out: 0, other: 0 }, sms_mms: { in: 0, out: 0, other: 0 }, chat: { in: 0, out: 0, other: 0 } });
+    const chTotal = (c) => (c ? c.in + c.out + c.other : 0);
+
+    /** calls | sms_mms | chat. A message whose service is not SMS or MMS is chat; no service recorded → SMS / MMS. */
+    function channelOf(rec) {
+        if (!rec) return '';
+        if (rec.kind === 'call') return 'calls';
+        const s = trim(rec.cells && rec.cells.service).toLowerCase();
+        return !s || /^(sms|mms|sms\s*\/\s*mms|text)$/.test(s) ? 'sms_mms' : 'chat';
+    }
+
+    /** The number or address as the tool stored it on the record. */
+    function identifierOf(rec) {
+        const s = (rec && rec.src) || {};
+        const v = rec && rec.kind === 'call' ? s.number : s.address;
+        return trim(v) || trim(rec && rec.person);
+    }
+
+    /** Saved contacts by identifier key: every phone number and e-mail of every contact record. */
+    function contactIndex(contacts) {
+        const map = new Map();
+        for (const c of (contacts || [])) {
+            if (!c) continue;
+            const s = c.src || {};
+            const ids = [];
+            for (const p of (s.phones || [])) ids.push(trim(p && p.number != null ? p.number : p));
+            for (const e of (s.emails || [])) ids.push(trim(e && e.address != null ? e.address : e));
+            const name = trim(c.cells && c.cells.name);
+            for (const id of ids) {
+                const k = personKeyOf(id);
+                if (!k) continue;
+                const hit = map.get(k);
+                if (hit) { if (!hit.rids.includes(c.recordId)) hit.rids.push(c.recordId); if (!hit.name && name) hit.name = name; }
+                else map.set(k, { name, rid: c.recordId, rids: [c.recordId] });
+            }
+        }
+        return map;
+    }
+
+    function histogramOf(nodes, minMs, maxMs) {
+        if (minMs == null) return { bin: 0, start: null, bins: [], unit: '' };
+        const d0 = Math.floor(minMs / DAY_MS), d1 = Math.floor(maxMs / DAY_MS);
+        const span = d1 - d0 + 1;
+        const bin = span <= 400 ? 1 : span <= 2800 ? 7 : 30;
+        const bins = new Array(Math.floor((d1 - d0) / bin) + 1).fill(0);
+        for (const n of nodes) for (const e of n.events) if (e.ms != null) bins[Math.floor((Math.floor(e.ms / DAY_MS) - d0) / bin)]++;
+        return { bin, start: d0 * DAY_MS, bins, unit: bin === 1 ? 'day' : `${bin} days` };
+    }
+
+    /**
+     * One node per identifier (BUILD-SPEC ConnectionNode) from call and message
+     * records; saved = an identifier of a contact record has the same key.
+     *   by: { call:[], message:[], contact:[] | undefined (contacts not parsed) }
+     * Keys are the list's person keys: the last 10 digits of a number, else the
+     * address as stored (lower case). Nothing else is merged.
+     */
+    function connectionsModel(by) {
+        by = by || {};
+        const contactsParsed = Array.isArray(by.contact);
+        const idx = contactIndex(by.contact);
+        const nodes = new Map();
+        const records = new Map();
+        let noId = 0, untimed = 0, timed = 0, minMs = null, maxMs = null;
+        const bases = new Set();
+        for (const kind of ['call', 'message']) {
+            for (const r of (by[kind] || [])) {
+                if (!r) continue;
+                const key = r.personKey;
+                if (!key) { noId++; continue; }
+                const ident = identifierOf(r);
+                let n = nodes.get(key);
+                if (!n) {
+                    const c = idx.get(key) || null;
+                    n = { key, identifier: ident, identifiers: [], toolNames: [], saved: contactsParsed ? !!c : null,
+                          contactName: c ? c.name : '', contactRid: c ? c.rid : '', contactRids: c ? c.rids.slice() : [],
+                          events: [], whole: emptyCounts(), wholeTotal: 0, timed: 0, untimed: 0, firstMs: null, lastMs: null };
+                    nodes.set(key, n);
+                }
+                if (ident && !n.identifiers.includes(ident) && n.identifiers.length < 8) n.identifiers.push(ident);
+                const tn = trim(r.person) && trim(r.person) !== ident ? trim(r.person) : '';
+                if (tn && !n.toolNames.includes(tn) && n.toolNames.length < 4) n.toolNames.push(tn);
+                const ms = r.time && typeof r.time.ms === 'number' && isFinite(r.time.ms) && r.time.ms > 0 ? r.time.ms : null;
+                const ch = channelOf(r);
+                const dir = r.dir === 'in' || r.dir === 'out' ? r.dir : 'other';
+                n.events.push({ ms, ch, dir, rid: r.recordId, kind });
+                records.set(r.recordId, r);
+                n.whole[ch][dir]++; n.wholeTotal++;
+                if (ms == null) { n.untimed++; untimed++; continue; }
+                timed++;
+                if (r.time.basis) bases.add(r.time.basis);
+                if (n.firstMs == null || ms < n.firstMs) n.firstMs = ms;
+                if (n.lastMs == null || ms > n.lastMs) n.lastMs = ms;
+                if (minMs == null || ms < minMs) minMs = ms;
+                if (maxMs == null || ms > maxMs) maxMs = ms;
+            }
+        }
+        const list = Array.from(nodes.values());
+        for (const n of list) {
+            n.events.sort((a, b) => (a.ms == null ? (b.ms == null ? 0 : 1) : b.ms == null ? -1 : a.ms - b.ms));
+            n.timed = n.events.length - n.untimed;
+            n.channels = CHANNELS.filter(c => chTotal(n.whole[c]) > 0);
+            n.label = n.saved && n.contactName ? n.contactName : (n.identifier || n.key.replace(/^(tel|id):/, ''));
+        }
+        list.sort((a, b) => b.wholeTotal - a.wholeTotal || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        list.forEach((n, i) => { n.rank = i; });
+        return { nodes: list, byKey: nodes, records, timed, untimed, noId, minMs, maxMs, bases: Array.from(bases),
+                 contactsParsed, savedCount: list.filter(n => n.saved).length, hist: histogramOf(list, minMs, maxMs) };
+    }
+
+    /** Count of timed events with ms <= x (events sorted, timed first). */
+    function _upTo(evs, nTimed, x) {
+        let lo = 0, hi = nTimed;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (evs[m].ms <= x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+
+    /**
+     * Counts per identifier through an as-of instant.
+     *   opts: { asOf: ms | null (= whole extraction), windowDays: 0 (cumulative) | n (trailing), includeUntimed }
+     * → { rows:[{ n, counts, total, mix, first, last, later, quiet }], shown, possible, asOf, from }
+     *   later = first timed contact is after the as-of instant; quiet = earlier contact but none in the window.
+     */
+    function connectionsAt(model, opts) {
+        const o = opts || {};
+        const asOf = o.asOf == null ? Infinity : o.asOf;
+        const from = o.windowDays > 0 && isFinite(asOf) ? asOf - o.windowDays * DAY_MS : -Infinity;
+        const rows = [];
+        let shown = 0;
+        for (const n of (model ? model.nodes : [])) {
+            const hi = _upTo(n.events, n.timed, asOf);
+            const lo = from === -Infinity ? 0 : _upTo(n.events, n.timed, from);
+            const counts = emptyCounts();
+            let total = 0;
+            for (let i = lo; i < hi; i++) { const e = n.events[i]; counts[e.ch][e.dir]++; total++; }
+            const first = hi > lo ? n.events[lo].ms : null, last = hi > lo ? n.events[hi - 1].ms : null;
+            if (o.includeUntimed) for (let i = n.timed; i < n.events.length; i++) { const e = n.events[i]; counts[e.ch][e.dir]++; total++; }
+            shown += total;
+            rows.push({ n, counts, total, first, last,
+                        mix: { calls: chTotal(counts.calls), sms_mms: chTotal(counts.sms_mms), chat: chTotal(counts.chat) },
+                        later: n.firstMs != null && n.firstMs > asOf, quiet: total === 0 && n.firstMs != null && n.firstMs <= asOf });
+        }
+        const possible = model ? model.timed + (o.includeUntimed ? model.untimed : 0) : 0;
+        return { rows, shown, possible, asOf: isFinite(asOf) ? asOf : null, from: isFinite(from) ? from : null };
+    }
+
+    /** Graph and table filters. They hide; they never remove data. Pinned rows always pass. */
+    function connectionsFilter(rows, f) {
+        f = f || {};
+        const q = trim(f.q).toLowerCase();
+        const pins = f.pinned || new Set();
+        const min = Math.max(1, Number(f.minVolume) || 1);
+        const visible = [];
+        let hidden = 0;
+        for (const r of (rows || [])) {
+            const n = r.n;
+            const pass = pins.has(n.key) || (n.wholeTotal >= min && (!f.savedOnly || n.saved === true) && (!f.multi || n.channels.length >= 2)
+                && (!q || n.label.toLowerCase().includes(q) || n.identifiers.some(i => i.toLowerCase().includes(q)) || n.toolNames.some(t => t.toLowerCase().includes(q))));
+            if (pass) visible.push(r); else hidden++;
+        }
+        return { visible, hidden };
+    }
+
+    /** Monday-start UTC week index of an instant. */
+    const weekOf = (ms) => Math.floor((Math.floor(ms / DAY_MS) + 3) / 7);
+    const weekStartMs = (w) => (w * 7 - 3) * DAY_MS;
+
+    /** Weekly event counts for one node from week(fromMs) to week(toMs) (at most maxWeeks, the latest kept). */
+    function weeklyOf(node, fromMs, toMs, maxWeeks) {
+        if (!node || fromMs == null || toMs == null || toMs < fromMs) return { weeks: [], cut: 0 };
+        let w0 = weekOf(fromMs);
+        const w1 = weekOf(toMs);
+        let cut = 0;
+        if (maxWeeks && w1 - w0 + 1 > maxWeeks) { cut = w1 - w0 + 1 - maxWeeks; w0 = w1 - maxWeeks + 1; }
+        const weeks = [];
+        for (let w = w0; w <= w1; w++) weeks.push({ weekStart: fmtUtc(weekStartMs(w)).slice(0, 10), startMs: weekStartMs(w), count: 0 });
+        for (let i = 0; i < node.timed; i++) {
+            const w = weekOf(node.events[i].ms);
+            if (w >= w0 && w <= w1) weeks[w - w0].count++;
+        }
+        return { weeks, cut };
+    }
+
+    /** Time basis words for the play bar. */
+    function connectionsBasis(bases) {
+        const b = bases || [];
+        if (!b.length) return 'time basis unknown';
+        if (b.length === 1 && b[0] === 'utc') return 'UTC, as stored by VIPER\'s reader';
+        if (b.length === 1 && b[0] === 'device-local') return 'placed by the UTC instant VIPER worked out from DataPilot\'s device-local time';
+        return 'mixed: UTC, and UTC worked out from device-local time';
+    }
+
+    /** Neutral annotations for the Connections screen (BUILD-SPEC §7 style: count + link). */
+    function connectionsInsights(model) {
+        const out = [];
+        if (!model) return out;
+        const n = model.nodes.length;
+        if (!n) return out;
+        const events = model.timed + model.untimed;
+        out.push({ id: 'ids', title: 'Identifiers', action: null,
+            text: `${n.toLocaleString()} identifier${n === 1 ? '' : 's'} across ${events.toLocaleString()} call and message record${events === 1 ? '' : 's'}.`
+                + (model.contactsParsed ? ` ${model.savedCount.toLocaleString()} match a saved contact.` : ' Contacts were not parsed, so saved or not is unknown.'),
+            how: 'One identifier per number (last 10 digits) or address as stored. A saved contact matches when one of its numbers or e-mail addresses has the same key. Nothing else is merged.' });
+        const top = model.nodes[0];
+        if (top && top.wholeTotal > 1) {
+            const parts = CHANNELS.filter(c => chTotal(top.whole[c])).map(c => `${CHANNEL_LABEL[c]} ${chTotal(top.whole[c])}`);
+            out.push({ id: 'top', title: 'Most records', text: `${top.label}: ${top.wholeTotal} records (${parts.join(', ')}).`,
+                how: 'Count of call and message records per identifier over the whole extraction.',
+                action: { type: 'cx-node', key: top.key, label: 'Select in the graph' } });
+        }
+        if (model.untimed) out.push({ id: 'untimed', title: 'No usable time', action: null,
+            text: `${model.untimed.toLocaleString()} record${model.untimed === 1 ? ' has' : 's have'} no usable time and ${model.untimed === 1 ? 'is' : 'are'} not placed on the play bar.`,
+            how: 'Records whose stored time VIPER could not read as an instant. They can be included with "Always include them".' });
+        if (model.noId) out.push({ id: 'noid', title: 'No identifier', action: null,
+            text: `${model.noId.toLocaleString()} record${model.noId === 1 ? ' has' : 's have'} no number or address and ${model.noId === 1 ? 'is' : 'are'} not drawn.`,
+            how: 'Calls and messages with an empty number or address field.' });
+        return out;
+    }
+
     return {
+        CHANNELS, CHANNEL_LABEL, channelOf, contactIndex, connectionsModel, connectionsAt, connectionsFilter, weeklyOf, connectionsBasis, connectionsInsights,
         VENDORS, GROUPS, KINDS, KIND_ORDER, TIMED_KINDS, COLUMNS, VERDICT_WORDS,
         mediaTypeOf, sortableMs, galleryOf, galleryOrder, GALLERY_BY, exifFromFile, exifFromDataPilot,
         fmtUtc, fmtBytes, fmtDuration, utcTime, deviceLocalTime, asStoredTime, normDir, dirLabel, personKeyOf, phoneKey,

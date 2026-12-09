@@ -893,6 +893,7 @@
     <script src="modules/mobile-parser/mp-adapters.js"></script>
     <script src="modules/mobile-parser/mp-ui.js"></script>
     <script src="modules/mobile-parser/mp-gallery.js"></script>
+    <script src="modules/mobile-parser/mp-connections.js"></script>
     <script src="modules/mobile-parser/mp-module.js"></script>
     <!-- Warrant Author renderer modules (P6) -->
     <script src="modules/warrant-author/agency-profile.js"></script>
@@ -6659,6 +6660,8 @@
             });
             
             const contentDiv = document.getElementById('tabContent');
+            // Mobile Parser fills the tab area (its own panels carry the padding).
+            contentDiv.classList.toggle('mp-tabhost', tabId === 'mobileParser');
             
             if (tabId === 'overview') {
                 contentDiv.innerHTML = renderOverviewTab();

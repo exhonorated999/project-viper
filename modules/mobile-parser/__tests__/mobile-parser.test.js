@@ -256,7 +256,7 @@ ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
 
 // ─── wording guards over the source ─────────────────────────────────────
 console.log('wording guards');
-for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js']) {
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js']) {
     const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
         .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
     const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
@@ -275,9 +275,10 @@ ok('case shell: Settings switch key is shared', uiSrc.includes("'viperMobilePars
     && fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8').includes("'viperMobileParserLegacyTabs'"));
 const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
 const galSrc = fs.readFileSync(path.join(MP, 'mp-gallery.js'), 'utf8');
-const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [])
+const cnSrc = fs.readFileSync(path.join(MP, 'mp-connections.js'), 'utf8');
+const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [])
     .join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
-const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-chip-$/.test(c));
+const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-(chip|cnsw|cne)-$/.test(c));
 ok('every mp-* class used in markup has a style', missing.length === 0, missing);
 ok('dock cards never shrink under the footer (text drawn over text)', /\.mp-dock > \* \{ flex-shrink: 0; \}/.test(css));
 ok('gallery: media opens as a gallery by default; table is the switch', galSrc.includes("const MODE_KEY = 'viperMobileParserMediaMode'")
@@ -290,6 +291,146 @@ ok('gallery: html loads mp-gallery.js after mp-ui.js', (() => {
     const a = h.indexOf('mobile-parser/mp-ui.js'), b = h.indexOf('mobile-parser/mp-gallery.js'), c = h.indexOf('mobile-parser/mp-module.js');
     return a > 0 && b > a && c > b;
 })());
+ok('connections: html loads mp-connections.js after mp-gallery.js, before mp-module.js', (() => {
+    const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+    const a = h.indexOf('mobile-parser/mp-gallery.js'), b = h.indexOf('mobile-parser/mp-connections.js'), c = h.indexOf('mobile-parser/mp-module.js');
+    return a > 0 && b > a && c > b;
+})());
+ok('layout: the parser fills the tab area (host class, no p-8 around it)', /#tabContent\.mp-tabhost \{ padding:/.test(css)
+    && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))
+    && /window\.removeEventListener\('resize', this\._onResize\)/.test(uiSrc));
+
+// ─── adapters: connections ──────────────────────────────────────────────
+console.log('connections model');
+const cxMsgs = recs.message.concat(A.cellebriteRecords('message', { messages: [
+    { id: 'm4', timestamp: null, direction: 'incoming', address: '5550100002', body: 'no time' },
+    { id: 'm5', timestamp: T0 + 2000, direction: 'incoming', address: '', body: 'no address' },
+] }, { summary: sCb }));
+const cm = A.connectionsModel({ call: [], message: cxMsgs, contact: recs.contact });
+const n1 = cm.byKey.get('tel:5550100001'), n2 = cm.byKey.get('tel:5550100002');
+ok('connections: one node per identifier; two number formats are one', cm.nodes.length === 2 && n1 && n2 && n1.wholeTotal === 2, cm.nodes.map(n => n.key));
+ok('connections: saved contact matched on a phone number; label is the contact name', n1.saved === true && n1.contactName === 'Alex Sample' && n1.label === 'Alex Sample' && n1.contactRid === recs.contact[0].recordId);
+ok('connections: not in contacts is false (contacts parsed)', n2.saved === false && cm.contactsParsed === true && cm.savedCount === 1);
+ok('connections: ranked by records', n1.rank === 0 && n2.rank === 1);
+ok('connections: record with no identifier counted, not drawn', cm.noId === 1);
+ok('connections: record with no usable time counted apart', cm.untimed === 1 && n2.untimed === 1 && n2.timed === 1 && cm.timed === 3);
+ok('connections: identifiers kept as stored', n1.identifiers.join('|') === '5550100001|+15550100001', n1.identifiers);
+ok('connections: first/last are timed records only', n1.firstMs === T0 && n1.lastMs === T0 + 60000 && n2.firstMs === T0 + 86400000);
+ok('connections: daily histogram', cm.hist.bin === 1 && cm.hist.bins.join() === '2,1', cm.hist);
+const cmNp = A.connectionsModel({ message: cxMsgs });
+ok('connections: contacts not parsed → saved unknown (null), never false', cmNp.contactsParsed === false && cmNp.nodes.every(n => n.saved === null));
+ok('connections: channel from the service field (none → SMS / MMS)', A.channelOf({ kind: 'call' }) === 'calls' && A.channelOf({ kind: 'message', cells: {} }) === 'sms_mms'
+    && A.channelOf({ kind: 'message', cells: { service: 'MMS' } }) === 'sms_mms' && A.channelOf({ kind: 'message', cells: { service: 'WhatsApp' } }) === 'chat');
+const at1 = A.connectionsAt(cm, { asOf: T0 + 30000 });
+const r1 = at1.rows.find(r => r.n === n1), r2 = at1.rows.find(r => r.n === n2);
+ok('connectionsAt: counts through the as-of instant', r1.total === 1 && r1.counts.sms_mms.in === 1 && at1.shown === 1 && at1.possible === 3);
+ok('connectionsAt: first contact after the date is "later"', r2.later === true && r2.total === 0 && r2.quiet === false);
+const at2 = A.connectionsAt(cm, { asOf: T0 + 86400000 + 1, windowDays: 1 });
+ok('connectionsAt: trailing window', at2.rows.find(r => r.n === n1).total === 1 && at2.rows.find(r => r.n === n2).total === 1 && at2.from === T0 + 1);
+const at3 = A.connectionsAt(cm, { asOf: T0 + 86400000 * 10, windowDays: 1 });
+ok('connectionsAt: earlier contact but none in the window is "quiet"', at3.rows.every(r => r.quiet && !r.later));
+const atAll = A.connectionsAt(cm, { includeUntimed: true });
+ok('connectionsAt: whole extraction + records with no time', atAll.asOf === null && atAll.shown === 4 && atAll.possible === 4);
+ok('connectionsFilter: min records hides, pinned always passes', A.connectionsFilter(atAll.rows, { minVolume: 3 }).visible.length === 0
+    && A.connectionsFilter(atAll.rows, { minVolume: 3, pinned: new Set(['tel:5550100002']) }).visible.length === 1);
+ok('connections: iMessage counts as a chat app; 2+ channels', n2.channels.join() === 'sms_mms,chat' && n1.channels.join() === 'sms_mms');
+ok('connectionsFilter: saved only, text, 2+ channels', A.connectionsFilter(atAll.rows, { savedOnly: true }).visible[0].n === n1
+    && A.connectionsFilter(atAll.rows, { q: '0100002' }).visible[0].n === n2 && (() => { const v = A.connectionsFilter(atAll.rows, { multi: true }).visible; return v.length === 1 && v[0].n === n2; })()
+    && A.connectionsFilter(atAll.rows, { savedOnly: true }).hidden === 1);
+const wk = A.weeklyOf(n1, T0, T0 + 86400000 * 20, 2);
+ok('weeklyOf: Monday weeks, latest kept, cut counted', wk.weeks.length === 2 && wk.cut === 2 && wk.weeks.every(w => new Date(w.startMs).getUTCDay() === 1) && wk.weeks.every(w => w.count === 0), wk);
+ok('weeklyOf: counts', A.weeklyOf(n1, T0, T0, 4).weeks[0].count === 2);
+ok('connectionsBasis: time basis said', A.connectionsBasis(['utc']).includes('UTC') && A.connectionsBasis([]) === 'time basis unknown');
+const cins = A.connectionsInsights(cm);
+ok('connections insights: counts, untimed and no-identifier said', cins.map(x => x.id).join() === 'ids,top,untimed,noid' && /1 match a saved contact/.test(cins[0].text));
+ok('connections insights: contacts not parsed said', /Contacts were not parsed/.test(A.connectionsInsights(cmNp)[0].text));
+ok('connections insights: no verdict words', !cins.concat(A.connectionsInsights(cmNp)).some(x => verdictRe.test(x.title + x.text + x.how)));
+ok('connections: empty input → empty model', A.connectionsModel({}).nodes.length === 0 && A.connectionsModel({}).hist.bins.length === 0 && A.connectionsInsights(A.connectionsModel({})).length === 0);
+
+function fakeEl(extra) {
+    return Object.assign({ innerHTML: '', textContent: '', hidden: false, isConnected: true, style: {}, value: '', attrs: {},
+        setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k] == null ? null : this.attrs[k]; },
+        querySelector: () => null, querySelectorAll: () => [], contains: () => false }, extra || {});
+}
+
+function connectionsUiTests(UI) {
+    console.log('connections UI (mixin, no DOM)');
+    require(path.join(MP, 'mp-connections.js'));
+    ok('connections mixin installed', typeof UI.prototype._paintConnections === 'function' && UI.CONNECTIONS_PREF_KEY === 'viperMobileParserConnections');
+    globalThis.document = { activeElement: null };
+    const els = {};
+    for (const s of ['[data-mp-cnhead]', '[data-mp-cntools]', '[data-mp-cnlegend]', '[data-mp-cnnote]', '[data-mp-cntable]', '[data-mp-cnplay]', '[data-mp-cnbody]', '[data-mp-filter]']) els[s] = fakeEl();
+    els['[data-mp-cnsvg]'] = fakeEl({ clientWidth: 800, clientHeight: 600 });
+    const main = fakeEl({ querySelector: (s) => els[s] || null });
+    const dock = fakeEl();
+    const anns = {};
+    const ext = { id: 'cb:x', noteKey: 'k', label: 'Test iPhone', vendor: 'graykey', vendorLabel: 'GrayKey' };
+    const u = Object.create(UI.prototype);
+    Object.assign(u, {
+        st: { view: 'connections', kind: null, filter: '', person: null, selId: null, dockTab: 'rec' },
+        m: { contactAnns: () => Object.assign({}, anns), setContactAnn: (e, k, p) => { anns[k] = Object.assign({}, anns[k] || {}, p); u._cnLocal(); return true; } },
+        _q: (s) => (s === '[data-mp-dock]' ? dock : null),
+    });
+    store.delete('viperMobileParserConnections');
+    u._cn = { ext, model: cm, notes: [], main, idx: null, sel: null, drag: new Map(), view: null, sort: { k: 'total', dir: -1 }, limit: 300, dockTab: 'contact', timer: null, layoutSig: '', pos: new Map(), outer: 150 };
+    u._cnApply(true);
+    const svg = els['[data-mp-cnsvg]'].innerHTML;
+    ok('graph: hub plus one node per identifier', (svg.match(/data-mp-cnk="/g) || []).length === 2 && /mp-cnhub/.test(svg));
+    ok('graph: saved node solid, unsaved ringed', /class="mp-cnn is-saved" data-mp-cnk="tel:5550100001"/.test(svg) && /class="mp-cnn is-unsaved" data-mp-cnk="tel:5550100002"[\s\S]*?mp-cnn-ring/.test(svg));
+    ok('graph: edges coloured by channel', /mp-cne mp-cne-sms_mms/.test(svg));
+    ok('head: identifier count', els['[data-mp-cnhead]'].textContent === '2 identifiers');
+    ok('play bar: histogram and basis', /data-mp-cnhist/.test(els['[data-mp-cnplay]'].innerHTML) && /UTC, as stored/.test(els['[data-mp-cnplay]'].innerHTML));
+    ok('play bar: records with no usable time offered, not placed', /Always include the 1 record with no usable time/.test(els['[data-mp-cnplay]'].innerHTML));
+    ok('graph mode: table empty, order still kept for keys', els['[data-mp-cntable]'].innerHTML === '' && u._cn.order.join() === 'tel:5550100001,tel:5550100002');
+    ok('dock: insights until a contact is selected', /Select a contact in the graph/.test(dock.innerHTML) && /Nothing is flagged by the software/.test(dock.innerHTML));
+    u._cnSelect('tel:5550100002');
+    ok('select: dock shows the contact, honest "no match", flag and pin', /No match in the parsed contacts/.test(dock.innerHTML) && /data-mp-act="cx-flag"/.test(dock.innerHTML) && /data-mp-act="cx-pin"/.test(dock.innerHTML));
+    ok('select: 1 with no usable time said', /1 with no usable time/.test(dock.innerHTML));
+    u._cnPrefs().mode = 'table';
+    u._cnApply(false);
+    const tb = els['[data-mp-cntable]'].innerHTML;
+    ok('table: one row per identifier, selected marked, with in/out breakdown', (tb.match(/data-mp-act="cx-sel"/g) || []).length === 2 && /class="is-sel/.test(tb) && /1↓ 0↑/.test(tb));
+    u._onClickExt('cx-sort', fakeEl({ attrs: { 'data-s': 'label' } }));
+    ok('table: sort by person (A→Z)', u._cn.order[0] === 'tel:5550100002' && u._cn.sort.dir === 1, u._cn.order);
+    u._onClickExt('cx-sort', fakeEl({ attrs: { 'data-s': 'first' } }));
+    ok('table: sort by first contact (oldest first)', u._cn.order.join() === 'tel:5550100001,tel:5550100002');
+    u._onKeyConnections({ key: 'Home', preventDefault() {} });
+    ok('Home: as of the first day; later identifier faded', u._cn.idx === 0 && /class="mp-cnn is-unsaved is-later/.test(els['[data-mp-cnsvg]'].innerHTML));
+    u._onKeyConnections({ key: ']', preventDefault() {} });
+    ok('step forward to the last bar = whole extraction', u._cn.idx === null);
+    u._onKeyConnections({ key: 'f', preventDefault() {} });
+    ok('F flags the selected contact (investigator layer)', anns['tel:5550100002'] && anns['tel:5550100002'].flagged === true && /🚩/.test(els['[data-mp-cnsvg]'].innerHTML));
+    u._cnPrefs().minVol = 3;
+    u._cnApply(false);
+    const drawnKeys = () => (els['[data-mp-cnsvg]'].innerHTML.match(/data-mp-cnk="[^"]*"/g) || []).join();
+    ok('min records hides, but the selected contact stays', drawnKeys() === 'data-mp-cnk="tel:5550100002"', drawnKeys());
+    u._onKeyConnections({ key: 'Escape', preventDefault() {} });
+    ok('Esc clears the selection; filter then hides it, with a note and Clear filters', u._cn.sel === null && drawnKeys() === ''
+        && /2 identifiers hidden by the filters/.test(els['[data-mp-cnnote]'].innerHTML) && /cx-clear/.test(els['[data-mp-cnnote]'].innerHTML));
+    u._cnToggle('tel:5550100001', 'pinned');
+    ok('pinned contact always shows', anns['tel:5550100001'].pinned === true && drawnKeys() === 'data-mp-cnk="tel:5550100001"' && /📌/.test(els['[data-mp-cnsvg]'].innerHTML), drawnKeys());
+    u._onClickExt('cx-clear', fakeEl());
+    ok('Clear filters resets the filter prefs', u._cnPrefs().minVol === 1 && (els['[data-mp-cnsvg]'].innerHTML.match(/data-mp-cnk="/g) || []).length === 2);
+    u._onKeyConnections({ key: 'ArrowDown', preventDefault() {} });
+    u._onKeyConnections({ key: 'ArrowDown', preventDefault() {} });
+    ok('↓ walks the table order', u._cn.sel === u._cn.order[1]);
+    const z0 = u._cnView().k;
+    u._onClickExt('cx-zoom', fakeEl({ attrs: { 'data-z': 'in' } }));
+    ok('zoom in', u._cnView().k > z0);
+    u._onClickExt('cx-zoom', fakeEl({ attrs: { 'data-z': 'fit' } }));
+    ok('fit resets the view', u._cn.view === null && Math.abs(u._cnView().k - z0) < 1e-9);
+    let passed2 = false;
+    const prevSave = u._saveState;
+    u._saveState = () => {}; u.refresh = (why) => { passed2 = why === 'open'; };
+    u._onClickExt('cx-open', fakeEl({ attrs: { 'data-ext': 'cb:x', 'data-k': 'tel:5550100002' } }));
+    ok('Flagged view → open in Connections keeps the selection', passed2 && u.st.view === 'connections' && u._cnKeep.get('cb:x').sel === 'tel:5550100002');
+    u._saveState = prevSave;
+    u._cnStop();
+    ok('stop keeps the view state for this extraction', u._cn === null && u._cnKeep.get('cb:x').sort.k === 'first');
+    const csrc = fs.readFileSync(path.join(MP, 'mp-connections.js'), 'utf8');
+    ok('connections: non cx- actions go to the gallery/base handlers', /if \(!act \|\| act\.indexOf\('cx-'\) !== 0\) return prevClick\.call/.test(csrc));
+    delete globalThis.document;
+}
 
 async function galleryUiTests() {
     console.log('gallery UI (mixin, no DOM)');
@@ -359,6 +500,7 @@ async function galleryUiTests() {
         && /Not parsed\./.test(u._exifHtml({ state: 'not-parsed', reason: 'r' })) && /No EXIF tags\./.test(u._exifHtml({ state: 'none', reason: 'r' })));
     ok('EXIF panel: cut-off read is said', /read the first 4\.0 MB/.test(u._exifHtml(Object.assign({}, ef, { truncated: true, bytesRead: 4194304 }))));
     ok('EXIF panel: empty value shown as "no value"', /mp-novalue">no value/.test(u._exifHtml(Object.assign({}, ef, { summary: [['Lens', '']] }))));
+    connectionsUiTests(UI);
     delete globalThis.MobileParserUI;   // the module tests below run without a UI
 }
 
@@ -410,6 +552,21 @@ async function galleryUiTests() {
     const fd = await mod.flaggedFor(exts[1]);
     ok('flagged: sections this tab does not list are counted, not dropped', fd.otherSections.length === 1 && fd.otherSections[0].section === 'calendar' && fd.found.length === 1);
     ok('engine Source button for a record', mod.sourceButtonHtml(ext, r.records[0]).includes('data-src="sms:m1"'));
+
+    // contact annotations (Connections): separate layer, delete when empty
+    const evBefore = JSON.stringify(cbImp);
+    const le0 = localEvents;
+    mod.setContactAnn(ext, 'tel:5550100001', { flagged: true, tag: '  family ' }, 'Alex Sample');
+    const ca = mod.contactAnn(ext, 'tel:5550100001');
+    ok('contact annotation saved under the case key, trimmed, outside the evidence', store.has('mobileParserContacts_case1') && ca.flagged === true && ca.tag === 'family'
+        && ca.label === 'Alex Sample' && ca.flaggedAt && JSON.stringify(cbImp) === evBefore);
+    ok('contact annotation tells the UI', localEvents === le0 + 1);
+    ok('flaggedContacts lists it with its extraction', mod.flaggedContacts().length === 1 && mod.flaggedContacts()[0].ext.id === ext.id && mod.flaggedContacts()[0].key === 'tel:5550100001');
+    mod.setContactAnn(ext, 'tel:5550100001', { flagged: false });
+    ok('unflag keeps the tag', mod.flaggedContacts().length === 0 && mod.contactAnn(ext, 'tel:5550100001').tag === 'family');
+    mod.setContactAnn(ext, 'tel:5550100001', { tag: '' });
+    ok('empty annotation is deleted', mod.contactAnn(ext, 'tel:5550100001') === null && Object.keys(JSON.parse(store.get('mobileParserContacts_case1')).ann).length === 0);
+    ok('contact annotation needs an extraction and a key', mod.setContactAnn(null, 'x', { pinned: true }) === false && mod.setContactAnn(ext, '', { pinned: true }) === false);
 
     // notes: separate layer, survives re-import, orphans kept
     const before = JSON.stringify(cbImp);

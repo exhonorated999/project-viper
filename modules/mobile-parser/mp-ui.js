@@ -113,13 +113,40 @@
             el.addEventListener('change', (e) => this._onChange(e));
             el.addEventListener('keydown', (e) => this._onFieldKey(e));
             document.addEventListener('keydown', this._onKey);
+            this._onResize = () => { if (this._alive()) this._fit(); };
+            window.addEventListener('resize', this._onResize);
             this.m.onChange((why) => this.refresh(why));
             this.refresh('mount');
+            this._fit(true);
+        }
+
+        /**
+         * Fill the tab area: the shell is as tall as the scroll area below the
+         * case tab bar, and opening the tab scrolls the case header out of view
+         * (scroll up to see it again). Classic view keeps its own height.
+         */
+        _fit(scroll) {
+            const sh = this._q('[data-mp-shell]');
+            if (!sh || !sh.isConnected) return;
+            if (this.st.classic) { sh.style.height = ''; return; }
+            const tabs = document.getElementById('caseTabs');
+            const bar = tabs && tabs.closest('.border-b');
+            const sc = this.root.closest('.overflow-y-auto');
+            if (!bar || !sc) return;
+            const host = this.root.parentElement;
+            const cs = host && root.getComputedStyle ? root.getComputedStyle(host) : null;
+            const pad = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
+            sh.style.height = Math.max(520, Math.floor(sc.clientHeight - bar.offsetHeight - pad)) + 'px';
+            if (scroll) {
+                const d = bar.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+                if (d > 0) sc.scrollTop += d;
+            }
         }
 
         _alive() {
             if (this.root && this.root.isConnected) return true;
             document.removeEventListener('keydown', this._onKey);
+            if (this._onResize) window.removeEventListener('resize', this._onResize);
             this._closeModal();
             this._closeViewer(true);
             return false;
@@ -132,6 +159,13 @@
         _onClickExt() {}
         _onChangeExt() {}
         _onKeyGallery() { return false; }
+        // Connections hooks; mp-connections.js replaces these.
+        _paintConnections(main, ext, tok) { this.st.view = 'overview'; return this._paintOverview(main, ext, tok); }
+        _cnStop() {}
+        _cnLocal() {}
+        _cnApply() {}
+        _onKeyConnections() {}
+        _onInsExt() {}
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -156,6 +190,7 @@
                     if (this._convoOn) { this._countFlags(); this._paintThreads(); this._paintChat(true); this._paintDock(this._dockCards, this._dockLead); }
                 }
                 else if (this.st.view === 'list' && this._isGallery()) { this._noteMap = null; this._galLocal(); }
+                else if (this.st.view === 'connections') this._cnLocal();
                 else if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
                 else if (this.st.view === 'flagged' || this.st.view === 'notes') this._paintMain();
                 return;
@@ -211,6 +246,9 @@
             let h = item('data-mp-act="view" data-view="overview"', 'Overview', null, '', v === 'overview', !ext);
             for (const g of ad.GROUPS) {
                 h += `<div class="mp-nav-group"><div class="mp-nav-glabel">${esc(g.label)}</div><div class="mp-nav-hint">${esc(g.hint)}</div>`;
+                if (g.id === 'communications') {
+                    h += item('data-mp-act="view" data-view="connections"', '🕸️ Connections', null, 'Who this phone was in contact with, how much, on which channels, over time', v === 'connections', !ext);
+                }
                 for (const k of g.kinds) {
                     const c = ext ? this._countText(ext, k) : { t: '', title: '' };
                     h += item(`data-mp-act="kind" data-kind="${k}"`, `${KIND_ICON[k]} ${esc(ad.KINDS[k].label)}`, ext ? c.t : null, c.title, v === 'list' && this.st.kind === k, !ext);
@@ -235,12 +273,15 @@
             this._convoOn = false;
             this._galOn = false;
             this._closeViewer(true);
+            this._cnStop();
             const body = this._q('[data-mp-body]');
             if (body) body.classList.toggle('is-convo', !!(ext && this._isConvo()));
             if (body) body.classList.toggle('is-gallery', !!(ext && this._isGallery()));
+            if (body) body.classList.toggle('is-cn', !!(ext && v === 'connections'));
             if (v === 'flagged') return this._paintFlagged(main, tok);
             if (v === 'notes') return this._paintNotes(main, tok);
             if (!ext) return this._paintEmpty(main);
+            if (v === 'connections') return this._paintConnections(main, ext, tok);
             if (v === 'list' && this.st.kind && A().KINDS[this.st.kind]) return this._paintList(main, ext, this.st.kind, tok);
             if (v === 'search' && this.st.q) return this._paintSearch(main, ext, tok);
             this.st.view = 'overview';
@@ -819,6 +860,7 @@
         }
 
         _applyFilter(keepScroll) {
+            if (this.st.view === 'connections') return this._cnApply();
             if (this._isConvo()) return this._applyConvoFilter(keepScroll);
             if (this._isGallery()) return this._applyGalleryFilter(keepScroll);
             const ad = A();
@@ -1037,6 +1079,15 @@
                 out.push(`<div class="mp-card"><div class="mp-card-h">${this._chip(ext.vendor, ext.vendorLabel)} ${esc(ext.label)} · ${n} flagged
                     <span class="mp-grow"></span><button class="mp-btn" data-mp-act="push-ext" data-ext="${esc(ext.id)}">Push to Evidence</button></div>${rows}${orph}${other}</div>`);
             }
+            const fc = typeof this.m.flaggedContacts === 'function' ? this.m.flaggedContacts() : [];
+            if (fc.length) {
+                const rows = fc.map(c => `<div class="mp-frow">🕸️ <span class="mp-sub">contact</span>
+                    <span class="mp-grow mp-break">${esc(c.label || c.key.replace(/^(tel|id):/, ''))}${c.tag ? ' · ' + esc(c.tag) : ''}${c.comment ? ' — ' + esc(c.comment) : ''}</span>${this._chip(c.ext.vendor, c.ext.vendorLabel)}
+                    <button class="mp-btn" data-mp-act="cx-open" data-ext="${esc(c.ext.id)}" data-k="${esc(c.key)}">Open</button>
+                    <button class="mp-link" data-mp-act="cx-unflag" data-ext="${esc(c.ext.id)}" data-k="${esc(c.key)}">Unflag</button></div>`).join('');
+                out.push(`<div class="mp-card"><div class="mp-card-h">🕸️ Contacts you flagged in Connections · ${fc.length}</div>
+                    <div class="mp-sub">Kept in VIPER's investigator layer for this case. Push to Evidence sends record flags only.</div>${rows}</div>`);
+            }
             const slot = main.querySelector('[data-mp-fl]');
             if (slot) slot.innerHTML = out.join('') || '<div class="mp-sub">Nothing is flagged yet. Select a record and press F.</div>';
         }
@@ -1131,10 +1182,12 @@
                 const lab = this._q('[data-mp-classic-label]');
                 if (lab) lab.textContent = `${ext.engine === 'cellebrite' ? 'Phone Extractions (Cellebrite / GrayKey)' : 'DataPilot'} — the original screens for ${ext.label}`;
                 try { if (typeof m.setActiveImport === 'function') m.setActiveImport(ext.engineImportId); } catch (_) {}
+                this._fit();
             } else {
                 this.st.classic = false;
                 body.hidden = false;
                 wrap.hidden = true;
+                this._fit();
                 this.refresh('classic-off');
             }
         }
@@ -1204,6 +1257,7 @@
                 case 'ins': {
                     const a = this._insActions[n];
                     if (!a) return;
+                    if (a.type && a.type.indexOf('cx-') === 0) return this._onInsExt(a);
                     if (a.type === 'person') { this.st.person = { key: a.personKey, label: (this._all.find(r => r.personKey === a.personKey) || {}).person || '' }; }
                     else { this.st.person = null; this.st.day = null; this.st.filter = ''; }
                     this.st.selId = null;
@@ -1341,6 +1395,7 @@
                 return;
             }
             if (this.st.view === 'list' && this._isGallery()) { this._onKeyGallery(e); return; }
+            if (this.st.view === 'connections') { this._onKeyConnections(e); return; }
             if (this.st.view === 'list' && this._isConvo()) {
                 const t = this._curThread();
                 if (!t || !this._convoOn) return;

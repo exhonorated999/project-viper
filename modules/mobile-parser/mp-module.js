@@ -342,6 +342,61 @@
         }
         noteCount() { return this.allNotes().length; }
 
+        // ─── contact annotations (Connections: pin, tag, comment, flag) ─
+        // Investigator layer, apart from the evidence; keyed by the extraction's
+        // noteKey + identifier key, so it survives a re-import.
+
+        _annKey() { return `mobileParserContacts_${this.caseId}`; }
+        _readAnn() {
+            try {
+                const v = JSON.parse(localStorage.getItem(this._annKey()) || 'null');
+                if (v && typeof v === 'object' && v.ann && typeof v.ann === 'object') return v;
+            } catch (_) {}
+            return { version: 1, ann: {} };
+        }
+        contactAnns(ext) {
+            if (!ext) return {};
+            return Object.assign({}, this._readAnn().ann[ext.noteKey] || {});
+        }
+        contactAnn(ext, key) { return (ext && key && this.contactAnns(ext)[key]) || null; }
+        /** patch: { pinned?, flagged?, tag?, comment? } plus label (kept so the entry reads on its own). */
+        setContactAnn(ext, key, patch, label) {
+            if (!ext || !key) return false;
+            const v = this._readAnn();
+            const bucket = v.ann[ext.noteKey] || (v.ann[ext.noteKey] = {});
+            const cur = Object.assign({ pinned: false, flagged: false, tag: '', comment: '' }, bucket[key] || {});
+            const p = patch || {};
+            if ('pinned' in p) cur.pinned = !!p.pinned;
+            if ('flagged' in p) { cur.flagged = !!p.flagged; cur.flaggedAt = cur.flagged ? new Date().toISOString() : ''; }
+            if ('tag' in p) cur.tag = String(p.tag == null ? '' : p.tag).trim().slice(0, 80);
+            if ('comment' in p) cur.comment = String(p.comment == null ? '' : p.comment).trim().slice(0, 2000);
+            if (label) cur.label = String(label).slice(0, 200);
+            cur.extractionLabel = ext.label;
+            cur.updatedAt = new Date().toISOString();
+            if (!cur.pinned && !cur.flagged && !cur.tag && !cur.comment) delete bucket[key];
+            else bucket[key] = cur;
+            if (!Object.keys(bucket).length) delete v.ann[ext.noteKey];
+            let ok = true;
+            try { localStorage.setItem(this._annKey(), JSON.stringify(v)); }
+            catch (e) {
+                ok = false;
+                console.error('[MobileParser] contact annotation save failed:', e);
+                if (typeof root.viperToast === 'function') root.viperToast('Could not save: ' + e.message, 'error');
+            }
+            this._emitLocal();
+            return ok;
+        }
+        /** [{ ext, key, ...annotation }] for contacts the investigator flagged, on every loaded extraction. */
+        flaggedContacts() {
+            const v = this._readAnn();
+            const out = [];
+            for (const ext of this.extractions()) {
+                const b = v.ann[ext.noteKey] || {};
+                for (const k of Object.keys(b)) if (b[k] && b[k].flagged) out.push(Object.assign({ ext, key: k }, b[k]));
+            }
+            return out;
+        }
+
         _emitLocal() { for (const fn of this._listeners) { try { fn('local'); } catch (e) { console.error(e); } } }
 
         // ─── media (shown only when the investigator asks) ──────────────

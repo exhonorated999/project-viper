@@ -440,10 +440,30 @@ class CellebriteModule {
 
     async _resolveFlagged(imp) {
         const f = (imp && imp.flagged) || {};
-        const out = { contacts: [], calls: [], sms: [], accounts: [], wifi: [], apps: [], locations: [], media: [] };
+        const out = { contacts: [], calls: [], sms: [], accounts: [], wifi: [], apps: [], locations: [], media: [], appdata: [] };
 
         // Preload device for sync subject-info builder downstream.
         try { await this.loadSurface(imp.id, 'device'); } catch (_) {}
+
+        if ((f.appdata || []).length) {
+            const data = await this.loadSurface(imp.id, 'appdata');
+            const set = new Set((f.appdata || []).map(String));
+            const iso = (ms) => (typeof ms === 'number' && isFinite(ms) ? new Date(ms).toISOString() : '');
+            for (const r of ((data && data.records) || [])) {
+                if (!r || !set.has(String(r.id))) continue;
+                out.appdata.push({
+                    id: r.id,
+                    app: r.app || '',
+                    category: r.category || '',
+                    title: r.title || '',
+                    url: r.url || '',
+                    time: iso(r.timestamp),
+                    timeLabel: r.timeLabel || '',
+                    location: r.member ? `${r.member} › ${r.table || 'table'} › row ${r.rowid}` : '',
+                    member: r.member || '', table: r.table || '', rowid: r.rowid,
+                });
+            }
+        }
 
         if ((f.apps || []).length) {
             const data = await this.loadSurface(imp.id, 'apps');
@@ -821,6 +841,23 @@ class CellebriteModule {
                 emptyText: 'No locations flagged.',
             },
             {
+                id: 'appdata',
+                title: 'App Records',
+                icon: '🧩',
+                renderHint: 'table',
+                columns: [
+                    { label: 'App',       field: 'app' },
+                    { label: 'Category',  field: 'category' },
+                    { label: 'Title or value', field: 'title' },
+                    { label: 'Address',   field: 'url',   type: 'mono' },
+                    { label: 'Time (UTC)', field: 'time', type: 'date' },
+                    { label: 'Time is',   field: 'timeLabel' },
+                    { label: 'Recorded in', field: 'location', type: 'mono' },
+                ],
+                items: resolved.appdata || [],
+                emptyText: 'No app records flagged.',
+            },
+            {
                 id: 'media',
                 title: 'Media',
                 icon: '🖼️',
@@ -944,6 +981,14 @@ class CellebriteModule {
         const emailsOf = (v) => Array.isArray(v)
             ? v.map(e => s(e && (e.address != null ? e.address : e)))
             : s(v).split(';').map(x => x.replace(/^[^:]*:\s*/, '').trim());
+
+        if (sectionId === 'appdata') {
+            const member = s(it.member);
+            const base = member ? member.split('/').pop() : '';
+            const rowid = it.rowid != null && isFinite(Number(it.rowid)) ? Number(it.rowid) : null;
+            return pack([['Title or value', it.title], ['Address', it.url]], base ? [base] : [],
+                (base && rowid != null) ? { member: base, table: s(it.table), rowid } : null);
+        }
 
         if (this._platformOf(imp) === 'ios') return this._iosCitationFor(sectionId, it, { s, pack, rowOf, phonesOf, emailsOf });
 

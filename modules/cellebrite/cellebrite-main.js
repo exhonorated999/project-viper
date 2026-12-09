@@ -39,6 +39,7 @@ const Parser    = require('./cellebrite-parser');
 const MediaIndexer = require('./cellebrite-media-indexer');
 const GrayKey   = require('./graykey-source');
 const GkPipe    = require('./graykey-pipeline');
+const AppData   = require('./appdata-parser');
 
 // ─── Cancel-flag map: importId → boolean ────────────────────────────────
 const _cancelFlags = new Map();
@@ -1426,6 +1427,24 @@ function registerIpc(ipcMain) {
             counts.wifi = wifiData.networks?.length || 0;
             log(`Parsed wifi: ${counts.wifi}`);
             } // end Android surfaces
+
+            // ── parse: app data (browser history / searches / bookmarks) ──
+            sendProgress(event, importId, { stage: 'parsing-appdata', current: 0, total: 1, label: 'Parsing app data (browser history, searches)...' });
+            try {
+                const appNames = {};
+                for (const a of (appsData.apps || [])) {
+                    const id = a && (a.packageName || a.bundleId);
+                    const nm = a && (a.displayName || a.name);
+                    if (id && nm && nm !== id) appNames[id] = nm;
+                }
+                const ad = AppData.parseAppData(extractedFiles, { appNames });
+                await writeParsed(parsedDir, 'appdata', ad);
+                counts.appdata = ad.records.length;
+                log(`Parsed app data: ${counts.appdata} record(s) from ${ad.sources.length} database(s)${ad.errors.length ? `, ${ad.errors.length} error(s)` : ''}`);
+            } catch (e) {
+                errors.push({ stage: 'parsing-appdata', error: e.message || String(e) });
+                log(`App data parse error: ${e.message}`);
+            }
 
             // ── index: media (Phase 1.4 — additive, NO extraction) ────────
             sendProgress(event, importId, { stage: 'indexing-media', current: 0, total: 1, label: 'Indexing media...' });

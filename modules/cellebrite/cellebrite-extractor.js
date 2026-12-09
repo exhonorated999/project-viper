@@ -101,6 +101,12 @@ const TARGET_FILES = [
         'data/misc/wifi/softap.conf',
     ] },
 
+    // Chromium-based browsers (Chrome, Samsung Internet, Edge, Brave …):
+    // History database + journals, one per app and profile.
+    { kind: 'browser-history', match: 'regex', multi: true,
+      re: /^data\/data\/([^/]+)\/(app_chrome|app_sbrowser)\/(Default|Profile \d+)\/History(-wal|-shm|-journal)?$/,
+      dest: (m) => path.join('appdata', 'android', m[1], m[3].replace(/\s+/g, '_'), 'History' + (m[4] || '')) },
+
     { kind: 'mms-parts',     match: 'prefix', paths: [
         'data/user_de/0/com.android.providers.telephony/app_parts/',
         'data/data/com.android.providers.telephony/app_parts/',
@@ -117,6 +123,11 @@ const TARGET_FILES = [
     ...iosDb('ios-appstate',     'private/var/mobile/Library/FrontBoard/applicationState.db'),
     ...iosDb('ios-routined-local', 'private/var/mobile/Library/Caches/com.apple.routined/Local.sqlite'),
     ...iosDb('ios-routined-cache', 'private/var/mobile/Library/Caches/com.apple.routined/Cache.sqlite'),
+    ...iosDb('ios-safari-history',   'private/var/mobile/Library/Safari/History.db'),
+    ...iosDb('ios-safari-bookmarks', 'private/var/mobile/Library/Safari/Bookmarks.db'),
+    { kind: 'ios-chrome-history', match: 'regex', multi: true,
+      re: /^private\/var\/mobile\/Containers\/Data\/Application\/([0-9A-Fa-f-]{36})\/Library\/Application Support\/Google\/Chrome\/(Default|Profile \d+)\/History(-wal|-shm|-journal)?$/,
+      dest: (m) => path.join('appdata', 'ios', m[1], m[2].replace(/\s+/g, '_'), 'History' + (m[3] || '')) },
     { kind: 'ios-wifi-known',    match: 'exact', paths: ['private/var/preferences/com.apple.wifi.known-networks.plist'] },
     { kind: 'ios-wifi-legacy',   match: 'exact', paths: ['private/var/preferences/SystemConfiguration/com.apple.wifi.plist'] },
     { kind: 'ios-sysversion',    match: 'exact', paths: ['System/Library/CoreServices/SystemVersion.plist'] },
@@ -137,7 +148,7 @@ function iosDb(kind, p) {
 }
 
 // Kinds that can match MANY entries (kept as a list, never deduped).
-const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta']);
+const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta', 'browser-history', 'ios-chrome-history']);
 
 // Filename used inside extracted/ for each kind. For 'mms-parts' prefix
 // matches we preserve the relative path under 'mms_parts/'.
@@ -191,6 +202,7 @@ const PHASE_1_2_KINDS = new Set([
     'bugle', 'bugle-wal', 'bugle-shm',
     'accounts-ce', 'accounts-de',
     'wifi-store', 'wifi-soft',
+    'browser-history',
     // MMS parts deferred — those are binary blobs and Phase 1.2 doesn't
     // render SMS yet. Toggleable via opts.includeMmsParts.
 ]);

@@ -63,10 +63,13 @@ function fnSource(name) {
     const add = fnSource('addInvolvedPersonVehicle');
     check('add modal offers the DMV printout import',
         add.includes("importCoVehiclePrintout('involvedVehicleForm')") && add.includes('id="involvedVehicleForm"'));
-    for (const f of ['makeModel', 'color', 'plateNumber', 'photo']) {
-        check('add modal has the suspect field ' + f, add.includes('name="' + f + '"'));
+    const fields = fnSource('_vehFormFields');
+    check('add modal uses the shared vehicle fields', add.includes("_vehFormFields(existing, 'viper-green')"));
+    for (const f of ['makeModel', 'color', 'plateNumber']) {
+        check('shared vehicle fields include ' + f, fields.includes('name="' + f + '"'));
     }
-    check('add modal has plate state picker', add.includes("_jurisdictionFormSelect('plateState'"));
+    check('add modal has the photo box', add.includes('name="photo"'));
+    check('shared vehicle fields have plate state picker', fields.includes("_jurisdictionFormSelect('plateState'"));
     check('add saves through saveInvolvedPersons and repaints the tab',
         add.includes('saveInvolvedPersons()') && add.includes("renderTabContent('involvedPersons')"));
     check('photo picker is scoped to its own form (no page-wide name="photo" lookup)',
@@ -94,6 +97,7 @@ function fnSource(name) {
     };
     vm.createContext(sandbox);
     vm.runInContext(fnSource('_esc') + '\n' + fnSource('_plateDisplay') + '\n' + fnSource('_plateNum') + '\n' +
+        fnSource('_vehEditButton') + '\n' +
         fnSource('renderInvolvedPersonVehiclesSection') +
         '\nthis._esc=_esc;this._plateDisplay=_plateDisplay;this._plateNum=_plateNum;' +
         'this.render=renderInvolvedPersonVehiclesSection;', sandbox);
@@ -110,6 +114,7 @@ function fnSource(name) {
     check('plate with state shown', html.includes('ABC123 (CO)'));
     check('plate lookup button offered', html.includes('<flock ABC123>'));
     check('remove targets person and vehicle', html.includes('removeInvolvedPersonVehicle(4, 1)'));
+    check('edit targets person and vehicle', html.includes('addInvolvedPersonVehicle(4, 1)') && html.includes('title="Edit vehicle"'));
     check('typed text is escaped', html.includes('&lt;img onerror=x&gt;') && !html.includes('<img onerror'));
 
     section('remove');
@@ -134,6 +139,48 @@ function fnSource(name) {
         check('remove saves and repaints', box.saves === 1 && box.renders[0] === 'involvedPersons');
         await box.remove(5, 0);
         check('missing person index is a no-op', box.saves === 1);
+    }
+
+    section('edit (suspects, victims, involved persons)');
+    {
+        const sus = fnSource('addVehicle'), vic = fnSource('addVictimVehicle');
+        check('suspect add/edit takes a vehicle index', sus.includes('function addVehicle(suspectIndex, vIndex)'));
+        check('victim add/edit takes a vehicle index', vic.includes('function addVictimVehicle(victimIndex, vIndex)'));
+        check('IP add/edit takes a vehicle index', add.includes('function addInvolvedPersonVehicle(personIndex, vIndex)'));
+        for (const [n, src] of [['suspect', sus], ['victim', vic], ['IP', add]]) {
+            check(n + ' modal prefills from the existing vehicle', src.includes('_vehFormFields(existing,'));
+            check(n + ' modal saves through _vehSaveInto', src.includes('_vehSaveInto(') && !src.includes('.push({'));
+            check(n + ' modal titles Edit vs Add', src.includes("existing ? 'Edit Vehicle' : 'Add Vehicle'"));
+        }
+        check('suspect list has an edit button', PAGE.includes('_vehEditButton(`addVehicle(${index}, ${vIndex})`)'));
+        check('victim list has an edit button', PAGE.includes('_vehEditButton(`addVictimVehicle(${index}, ${vIndex})`)'));
+
+        const box = {};
+        vm.createContext(box);
+        vm.runInContext(fnSource('_esc') + '\n' + fnSource('_plateNum') + '\n' +
+            'function _jurisdictionFormSelect(n, v){ return "<sel " + n + "=" + v + ">"; }\n' +
+            fnSource('_vehFormFields') + '\n' + fnSource('_vehSaveInto') +
+            '\nthis.fields=_vehFormFields;this.save=_vehSaveInto;', box);
+        const fd = (o) => ({ get: (k) => (k in o ? o[k] : null) });
+
+        const pre = box.fields({ makeModel: 'Old "Car"', color: 'Grey', licensePlate: 'LP1', plateState: 'WY' }, 'viper-cyan');
+        check('edit form prefills make/model (escaped)', pre.includes('value="Old &quot;Car&quot;"'));
+        check('edit form prefills plate from older licensePlate field', pre.includes('value="LP1"'));
+        check('edit form prefills plate state', pre.includes('<sel plateState=WY>'));
+        const blank = box.fields(null, 'viper-green');
+        check('add form starts blank', blank.includes('name="makeModel" placeholder="Make/Model" required value=""'));
+
+        const list = [{ makeModel: 'A', color: 'Red', plate: 'OLD1', licensePlate: 'OLD1', vin: 'VIN123', year: '2010' },
+                      { makeModel: 'B' }];
+        box.save(list, 0, fd({ makeModel: 'A2', color: 'Blue', plateNumber: 'NEW1', plateState: 'CO', photo: '' }));
+        check('edit replaces in place (no new row)', list.length === 2 && list[0].makeModel === 'A2' && list[1].makeModel === 'B');
+        check('edit updates plate and state', list[0].plateNumber === 'NEW1' && list[0].plateState === 'CO');
+        check('edit drops old plate aliases', !('plate' in list[0]) && !('licensePlate' in list[0]));
+        check('edit keeps fields the form does not show (VIN, year)', list[0].vin === 'VIN123' && list[0].year === '2010');
+        box.save(list, null, fd({ makeModel: 'C', color: 'Black', plateNumber: 'P3', photo: '' }));
+        check('add appends', list.length === 3 && list[2].makeModel === 'C' && list[2].plateState === '');
+        box.save(list, 9, fd({ makeModel: 'D', color: 'W', plateNumber: 'P4', photo: '' }));
+        check('stale index appends instead of writing a hole', list.length === 4 && list[3].makeModel === 'D');
     }
 
     console.log('\n' + pass + ' passed, ' + fail + ' failed');

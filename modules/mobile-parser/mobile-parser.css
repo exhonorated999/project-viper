@@ -405,6 +405,13 @@ body.light-mode .mp-modal {
     backdrop-filter: blur(6px);
 }
 .mp-cell { padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* App icons (Installed apps) */
+.mp-cell.mp-appicon { padding: 0 4px; display: flex; align-items: center; justify-content: center; }
+.mp-appicon img { width: 24px; height: 24px; object-fit: contain; border-radius: 6px; display: block; }
+.mp-noicon { font-size: 9px; color: var(--mp-text3); font-style: italic; white-space: nowrap; }
+.mp-iconrow { display: flex; align-items: center; gap: 10px; margin: 6px 0 8px; min-width: 0; }
+.mp-iconrow .mp-sub { overflow-wrap: anywhere; }
+img.mp-appicon-big { width: 48px; height: 48px; object-fit: contain; border-radius: 11px; flex: 0 0 auto; }
 .mp-actions { display: flex; gap: 2px; padding: 0 4px; }
 .mp-ico {
     width: 24px;

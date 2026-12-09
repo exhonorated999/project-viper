@@ -900,10 +900,11 @@
                     ? `<button class="mp-link" data-mp-act="cols">Hide ${all} empty column${all === 1 ? '' : 's'}</button>`
                     : `${all} empty column${all === 1 ? '' : 's'} hidden <button class="mp-link" data-mp-act="cols">Show</button>`) : '';
             }
-            this._grid = this._cols.map(c => WIDTHS[this._listKind + '.' + c[0]] || WIDTHS[c[0]] || 'minmax(100px,1fr)').concat(['48px', '64px']).join(' ');
+            const iconCol = this._listKind === 'app';
+            this._grid = (iconCol ? ['40px'] : []).concat(this._cols.map(c => WIDTHS[this._listKind + '.' + c[0]] || WIDTHS[c[0]] || 'minmax(100px,1fr)')).concat(['48px', '64px']).join(' ');
             const th = this._q('[data-mp-thead]');
             if (th) th.innerHTML = `<div class="mp-row mp-row-h" style="grid-template-columns:${this._grid}">
-                ${this._cols.map(c => `<div class="mp-cell">${esc(c[1])}</div>`).join('')}<div class="mp-cell">Source</div><div class="mp-cell" title="F flag · N note">Mark</div></div>`;
+                ${iconCol ? '<div class="mp-cell" title="App icon, where the extraction holds one">Icon</div>' : ''}${this._cols.map(c => `<div class="mp-cell">${esc(c[1])}</div>`).join('')}<div class="mp-cell">Source</div><div class="mp-cell" title="F flag · N note">Mark</div></div>`;
             const rowsEl = this._q('[data-mp-rows]');
             if (rowsEl) rowsEl.style.height = (this._rows.length * ROW_H) + 'px';
             if (!this._rows.length) {
@@ -937,12 +938,14 @@
             const top = Math.max(0, sc.scrollTop - headH);
             const start = Math.max(0, Math.floor(top / ROW_H) - 10);
             const end = Math.min(this._rows.length, start + Math.ceil((sc.clientHeight || 600) / ROW_H) + 20);
+            const iconCol = this._listKind === 'app';
             let h = '';
             for (let i = start; i < end; i++) {
                 const r = this._rows[i];
                 const fl = this.m.isFlagged(ext, r);
                 const nt = notes.has(r.recordId);
                 h += `<div class="mp-row ${r.recordId === this.st.selId ? 'is-sel' : ''} ${fl ? 'is-flag' : ''}" data-mp-row="${i}" style="top:${i * ROW_H}px;grid-template-columns:${this._grid}">
+                    ${iconCol ? `<div class="mp-cell mp-appicon" data-mp-icon="${i}">${this._iconHtml(ext ? this.m.appIconNow(ext, r) : null)}</div>` : ''}
                     ${this._cols.map(c => { const v = r.cells[c[0]]; return `<div class="mp-cell" title="${esc(v)}">${v ? esc(v) : '<span class="mp-novalue" title="no value">—</span>'}</div>`; }).join('')}
                     <div class="mp-cell">${this._chip(r.provenance.vendor, r.provenance.vendorLabel)}</div>
                     <div class="mp-cell mp-actions">
@@ -952,6 +955,44 @@
                 </div>`;
             }
             rowsEl.innerHTML = h;
+            if (iconCol && ext) this._fillIcons(ext, start, end);
+        }
+
+        /** Icon cell content: picture, "no icon" (with the reason), or a placeholder while reading. */
+        _iconHtml(v, big) {
+            if (v === undefined || v === null) return `<span class="mp-noicon" title="Reading…">…</span>`;
+            if (v.url) return `<img class="${big ? 'mp-appicon-big' : ''}" src="${esc(v.url)}" alt="" title="${esc(v.note || 'App icon')}" data-mp-iconimg>`;
+            return `<span class="mp-noicon" title="${esc(v.none || 'not available')}">no icon</span>`;
+        }
+
+        _fillIcons(ext, start, end) {
+            const rowsEl = this._q('[data-mp-rows]');
+            for (let i = start; i < end; i++) {
+                const r = this._rows[i];
+                if (!r || this.m.appIconNow(ext, r) !== undefined) continue;
+                this.m.appIcon(ext, r).then((v) => {
+                    if (this._listExt !== ext || this._rows[i] !== r) return;
+                    const cell = rowsEl && rowsEl.querySelector(`[data-mp-icon="${i}"]`);
+                    if (cell && cell.isConnected) { cell.innerHTML = this._iconHtml(v); this._iconErrors(cell); }
+                });
+            }
+            this._iconErrors(rowsEl);
+        }
+
+        /** A picture the renderer cannot draw becomes "no icon" with the reason. */
+        _iconErrors(scope) {
+            if (!scope) return;
+            scope.querySelectorAll('img[data-mp-iconimg]').forEach((img) => {
+                if (img._mpErr) return;
+                img._mpErr = true;
+                img.addEventListener('error', () => {
+                    const s = document.createElement('span');
+                    s.className = 'mp-noicon';
+                    s.title = 'The icon file is in the extraction but could not be drawn';
+                    s.textContent = 'no icon';
+                    img.replaceWith(s);
+                });
+            });
         }
 
         _sel() {
@@ -1008,6 +1049,7 @@
                         <button class="mp-btn ${fl ? 'is-on' : ''}" data-mp-act="flag-sel" title="F">${fl ? '🚩 Flagged' : '⚐ Flag'}</button>
                     </div>
                     ${timeHtml}
+                    ${rec.kind === 'app' ? `<div class="mp-iconrow" data-mp-iconbig>${this._iconHtml(this.m.appIconNow(ext, rec), true)}</div>` : ''}
                     ${mediaHtml}
                     ${rec.kind === 'message' && !this._isConvo() ? this._threadHtml(rec) : ''}
                     ${this._kv(rec.fields.map(f => [f[0], f[1], '', f[2]]))}
@@ -1032,6 +1074,16 @@
                         ${this._kv(rawKeys.map(k => [k, rec.raw[k] == null ? '' : rec.raw[k]]))}</details>
                 </div>`;
             if (gal) this._fillGalDetail(d, rec);
+            if (rec.kind === 'app') {
+                this.m.appIcon(ext, rec).then((v) => {
+                    if (this._sel() !== rec) return;
+                    const slot = d.querySelector('[data-mp-iconbig]');
+                    if (!slot) return;
+                    slot.innerHTML = this._iconHtml(v, true)
+                        + `<span class="mp-sub">${esc(v && v.url ? 'Icon: ' + (v.note || 'from the extraction') : 'No icon: ' + ((v && v.none) || 'not available'))}</span>`;
+                    this._iconErrors(slot);
+                });
+            }
         }
 
         _threadHtml(rec) {

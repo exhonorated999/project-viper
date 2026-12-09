@@ -438,6 +438,48 @@
             return val;
         }
 
+        /**
+         * Icon for an Installed apps row: { url, note } or { none } (reason, never invented). Cached.
+         * appIconNow() returns the value once it has been read (sync), else undefined.
+         */
+        appIcon(ext, rec) {
+            const key = ext.id + '|' + rec.recordId;
+            const map = this._galCache('icon');
+            if (map.has(key)) return map.get(key);
+            const done = this._galCache('iconDone');
+            const p = this._iconFor(ext, rec)
+                .catch(e => ({ none: 'Could not read the icon: ' + ((e && e.message) || e), retry: true }))
+                .then(v => { if (v && v.retry) map.delete(key); else this._galRemember(done, key, v, 3000); return v; });
+            return this._galRemember(map, key, p, 3000);
+        }
+        appIconNow(ext, rec) {
+            const done = this._galCache('iconDone');
+            return done.get(ext.id + '|' + rec.recordId);
+        }
+
+        async _iconFor(ext, rec) {
+            const it = rec.src || {};
+            if (ext.engine === 'cellebrite') {
+                const cbm = this.cb();
+                if (!cbm) return { none: 'not available' };
+                const data = await cbm.loadSurface(ext.engineImportId, 'appicons');
+                if (data == null) {
+                    const le = cbm._lastLoadError;
+                    if (le && le.locked) return { none: 'Field Security is locked.', retry: true };
+                    if (le && le.error) return { none: 'Could not read the icons: ' + le.error, retry: true };
+                    return { none: 'Icons were not read for this import (it was imported before VIPER read app icons; import it again to read them)' };
+                }
+                const id = String(it.packageName || it.bundleId || (rec.cells && rec.cells.pkg) || '');
+                const ic = data.icons && Object.prototype.hasOwnProperty.call(data.icons, id) ? data.icons[id] : null;
+                return ic && ic.dataUri ? { url: ic.dataUri, note: ic.note || '' } : { none: 'No icon for this app in the extraction' };
+            }
+            const rel = String(it.iconPath || '').trim();
+            if (!rel) return { none: 'DataPilot did not record an icon for this app' };
+            const dpm = this._activate(ext);
+            const url = dpm ? await dpm.readMedia(rel) : null;
+            return url ? { url, note: 'DataPilot icon file ' + rel } : { none: 'The DataPilot icon file could not be read (' + rel + ')' };
+        }
+
         /** A small picture for a gallery tile: { url } or { note, icon }. Cached. */
         mediaThumb(ext, rec) {
             const key = ext.id + '|' + rec.recordId;

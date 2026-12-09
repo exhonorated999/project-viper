@@ -562,6 +562,10 @@ async function galleryUiTests() {
         && /Not parsed\./.test(u._exifHtml({ state: 'not-parsed', reason: 'r' })) && /No EXIF tags\./.test(u._exifHtml({ state: 'none', reason: 'r' })));
     ok('EXIF panel: cut-off read is said', /read the first 4\.0 MB/.test(u._exifHtml(Object.assign({}, ef, { truncated: true, bytesRead: 4194304 }))));
     ok('EXIF panel: empty value shown as "no value"', /mp-novalue">no value/.test(u._exifHtml(Object.assign({}, ef, { summary: [['Lens', '']] }))));
+    ok('app icon cell: reading / no icon with reason / picture with its source', /…/.test(u._iconHtml(undefined))
+        && /class="mp-noicon" title="No icon for this app in the extraction">no icon</.test(u._iconHtml({ none: 'No icon for this app in the extraction' }))
+        && /<img class="" src="data:image\/png;base64,AA" alt="" title="Icon\.db › icon › row 3 &quot;x&quot;"/.test(u._iconHtml({ url: 'data:image/png;base64,AA', note: 'Icon.db › icon › row 3 "x"' })));
+    ok('app icon: large version in the record view', /class="mp-appicon-big"/.test(u._iconHtml({ url: 'data:image/png;base64,AA' }, true)));
     connectionsUiTests(UI);
     delete globalThis.MobileParserUI;   // the module tests below run without a UI
 }
@@ -614,6 +618,33 @@ async function galleryUiTests() {
     const fd = await mod.flaggedFor(exts[1]);
     ok('flagged: sections this tab does not list are counted, not dropped', fd.otherSections.length === 1 && fd.otherSections[0].section === 'calendar' && fd.found.length === 1);
     ok('engine Source button for a record', mod.sourceButtonHtml(ext, r.records[0]).includes('data-src="sms:m1"'));
+
+    // app icons: from the engine's stored icons, honest when absent
+    {
+        const app = (pkg, extra) => ({ recordId: 'app:' + pkg, kind: 'app', cells: { pkg }, src: Object.assign({ packageName: pkg }, extra || {}) });
+        const hadIcons = Object.prototype.hasOwnProperty.call(cbSurfaces, 'appicons');
+        const old = cbSurfaces.appicons;
+        delete cbSurfaces.appicons;
+        const n0 = await mod.appIcon(ext, app('com.example.old'));
+        ok('icons: import made before icons were read → says so', !n0.url && /import it again/.test(n0.none), n0);
+        cbSurfaces.appicons = { version: 1, icons: { 'com.example.a': { dataUri: 'data:image/png;base64,AA', note: 'Launcher icon cache (Icon.db › icon › row 3)' } } };
+        const a = app('com.example.a');
+        const v = await mod.appIcon(ext, a);
+        ok('icons: icon found by package, with its source', v.url === 'data:image/png;base64,AA' && /row 3/.test(v.note));
+        ok('icons: cached, and readable synchronously once read', mod.appIcon(ext, a) === mod.appIcon(ext, a) && mod.appIconNow(ext, a) === v);
+        ok('icons: not read yet → undefined (cell shows a placeholder)', mod.appIconNow(ext, app('com.example.unread')) === undefined);
+        const nb = await mod.appIcon(ext, app('com.example.b'));
+        ok('icons: no icon for this app → "no icon", never a stand-in', !nb.url && nb.none === 'No icon for this app in the extraction');
+        const np = await mod.appIcon(ext, app('constructor'));
+        ok('icons: object keys are not icons', !np.url);
+        globalThis.datapilotModule.readMedia = async (p) => (p === 'icons/a.png' ? 'data:image/png;base64,BB' : null);
+        const d1 = await mod.appIcon(exts[1], app('dp.a', { iconPath: 'icons/a.png' }));
+        ok('icons: DataPilot icon file read through the engine', d1.url === 'data:image/png;base64,BB' && /icons\/a\.png/.test(d1.note));
+        const d2 = await mod.appIcon(exts[1], app('dp.b', { iconPath: '' }));
+        const d3 = await mod.appIcon(exts[1], app('dp.c', { iconPath: 'icons/missing.png' }));
+        ok('icons: DataPilot without / with an unreadable icon file says so', /did not record an icon/.test(d2.none) && /could not be read/.test(d3.none));
+        if (hadIcons) cbSurfaces.appicons = old; else delete cbSurfaces.appicons;
+    }
 
     // contact annotations (Connections): separate layer, delete when empty
     const evBefore = JSON.stringify(cbImp);

@@ -111,6 +111,12 @@ const TARGET_FILES = [
     ...['', '-wal', '-shm', '-journal'].map(sfx => ({ kind: 'instagram-direct' + sfx, match: 'exact',
         paths: ['data/data/com.instagram.android/databases/direct.db' + sfx] })),
 
+    // Launcher icon cache (app icons for the Installed apps list):
+    // Samsung One UI Icon.db, Launcher3 / Pixel app_icons.db.
+    { kind: 'launcher-icons', match: 'regex', multi: true,
+      re: /^data\/data\/([^/]*launcher[^/]*)\/databases\/(Icon\.db|app_icons\.db)(-wal|-shm|-journal)?$/i,
+      dest: (m) => path.join('appdata', 'android', 'launcher', m[1], m[2] + (m[3] || '')) },
+
     { kind: 'mms-parts',     match: 'prefix', paths: [
         'data/user_de/0/com.android.providers.telephony/app_parts/',
         'data/data/com.android.providers.telephony/app_parts/',
@@ -145,6 +151,9 @@ const TARGET_FILES = [
       dest: (m) => path.join('ios', 'apps', m[1], 'Info.plist') },
     { kind: 'ios-app-meta',      match: 'regex', multi: true, re: /^private\/var\/containers\/Bundle\/Application\/([0-9A-Fa-f-]{36})\/iTunesMetadata\.plist$/,
       dest: (m) => path.join('ios', 'apps', m[1], 'iTunesMetadata.plist') },
+    // App icons inside each bundle (Xcode-generated AppIcon*.png).
+    { kind: 'ios-app-icon',      match: 'regex', multi: true, re: /^private\/var\/containers\/Bundle\/Application\/([0-9A-Fa-f-]{36})\/[^/]+\.app\/(AppIcon[^/]*\.png)$/,
+      dest: (m) => path.join('ios', 'apps', m[1], 'icons', m[2]) },
 ];
 
 function iosDb(kind, p) {
@@ -152,7 +161,7 @@ function iosDb(kind, p) {
 }
 
 // Kinds that can match MANY entries (kept as a list, never deduped).
-const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta', 'browser-history', 'ios-chrome-history']);
+const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta', 'browser-history', 'ios-chrome-history', 'launcher-icons', 'ios-app-icon']);
 
 // Filename used inside extracted/ for each kind. For 'mms-parts' prefix
 // matches we preserve the relative path under 'mms_parts/'.
@@ -211,6 +220,7 @@ const PHASE_1_2_KINDS = new Set([
     'accounts-ce', 'accounts-de',
     'wifi-store', 'wifi-soft',
     'browser-history',
+    'launcher-icons',
     'instagram-direct', 'instagram-direct-wal', 'instagram-direct-shm', 'instagram-direct-journal',
     // MMS parts deferred — those are binary blobs and Phase 1.2 doesn't
     // render SMS yet. Toggleable via opts.includeMmsParts.

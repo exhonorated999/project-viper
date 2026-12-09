@@ -40,6 +40,7 @@ const MediaIndexer = require('./cellebrite-media-indexer');
 const GrayKey   = require('./graykey-source');
 const GkPipe    = require('./graykey-pipeline');
 const AppData   = require('./appdata-parser');
+const AppIcons  = require('./app-icons');
 
 // ─── Cancel-flag map: importId → boolean ────────────────────────────────
 const _cancelFlags = new Map();
@@ -1461,6 +1462,17 @@ function registerIpc(ipcMain) {
                 log(`App data parse error: ${e.message}`);
             }
 
+            // ── parse: app icons (launcher cache / bundle AppIcon files) ──
+            try {
+                const ic = AppIcons.parseAppIcons(extractedFiles, { shrink: _iconShrink });
+                await writeParsed(parsedDir, 'appicons', ic);
+                counts.appicons = Object.keys(ic.icons).length;
+                log(`App icons: ${counts.appicons}${ic.errors.length ? `, ${ic.errors.length} note(s)` : ''}`);
+            } catch (e) {
+                errors.push({ stage: 'parsing-appicons', error: e.message || String(e) });
+                log(`App icon read error: ${e.message}`);
+            }
+
             // ── index: media (Phase 1.4 — additive, NO extraction) ────────
             sendProgress(event, importId, { stage: 'indexing-media', current: 0, total: 1, label: 'Indexing media...' });
             let mediaResult = { totalCount: 0, totalBytes: 0, byCategory: {}, byType: {}, items: [], errors: [] };
@@ -2085,6 +2097,16 @@ function findFirstByExt(dir, ext) {
 const ENC_COPY_CAP = 512 * 1024 * 1024;
 const THUMB_SRC_CAP = 40 * 1024 * 1024;
 const THUMB_MIME_RE = /^image\/(jpe?g|png|gif|webp|bmp)$/i;
+
+/** App icon → ≤96 px PNG for display (keeps transparency). null when Electron cannot draw it. */
+function _iconShrink(buf) {
+    const { nativeImage } = require('electron');
+    if (!nativeImage || !buf || !buf.length) return null;
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img || img.isEmpty()) return null;
+    const sz = img.getSize();
+    return sz.width > 96 ? img.resize({ width: 96, quality: 'best' }).toPNG() : null;
+}
 
 function _thumbDataUri(buf) {
     try {

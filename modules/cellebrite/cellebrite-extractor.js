@@ -107,6 +107,10 @@ const TARGET_FILES = [
       re: /^data\/data\/([^/]+)\/(app_chrome|app_sbrowser)\/(Default|Profile \d+)\/History(-wal|-shm|-journal)?$/,
       dest: (m) => path.join('appdata', 'android', m[1], m[3].replace(/\s+/g, '_'), 'History' + (m[4] || '')) },
 
+    // Instagram direct messages.
+    ...['', '-wal', '-shm', '-journal'].map(sfx => ({ kind: 'instagram-direct' + sfx, match: 'exact',
+        paths: ['data/data/com.instagram.android/databases/direct.db' + sfx] })),
+
     { kind: 'mms-parts',     match: 'prefix', paths: [
         'data/user_de/0/com.android.providers.telephony/app_parts/',
         'data/data/com.android.providers.telephony/app_parts/',
@@ -177,6 +181,10 @@ const KIND_TO_DEST = {
     'mmssms-ce-wal': path.join('ce', 'mmssms.db-wal'),
     'mmssms-ce-shm': path.join('ce', 'mmssms.db-shm'),
     'packagesXml':   'packages.xml',
+    'instagram-direct':         path.join('appdata', 'android', 'com.instagram.android', 'direct.db'),
+    'instagram-direct-wal':     path.join('appdata', 'android', 'com.instagram.android', 'direct.db-wal'),
+    'instagram-direct-shm':     path.join('appdata', 'android', 'com.instagram.android', 'direct.db-shm'),
+    'instagram-direct-journal': path.join('appdata', 'android', 'com.instagram.android', 'direct.db-journal'),
     // 'mms-parts' → handled specially in destForEntry()
     // iOS kinds → ios/<basename of the matched path> (see _destFor)
 };
@@ -203,6 +211,7 @@ const PHASE_1_2_KINDS = new Set([
     'accounts-ce', 'accounts-de',
     'wifi-store', 'wifi-soft',
     'browser-history',
+    'instagram-direct', 'instagram-direct-wal', 'instagram-direct-shm', 'instagram-direct-journal',
     // MMS parts deferred — those are binary blobs and Phase 1.2 doesn't
     // render SMS yet. Toggleable via opts.includeMmsParts.
 ]);

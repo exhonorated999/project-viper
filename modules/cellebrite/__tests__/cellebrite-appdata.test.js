@@ -54,6 +54,12 @@ const T2 = Date.UTC(2026, 0, 3, 10, 0, 0);
     ok('iOS Chrome History matched', ic && ic.kind === 'ios-chrome-history' && /appdata[\\/]ios[\\/]0A1B2C3D/.test(ic.destSubpath));
     ok('browser kinds are multi', X.MULTI_KINDS.has('browser-history') && X.MULTI_KINDS.has('ios-chrome-history'));
     ok('browser kinds are extracted', X.isExtractKind('browser-history') && X.isExtractKind('ios-chrome-history') && X.isExtractKind('ios-safari-history'));
+    const ig = X.matchTarget('Dump/data/data/com.instagram.android/databases/direct.db');
+    ok('Instagram direct.db matched', ig && ig.kind === 'instagram-direct' && /appdata[\\/]android[\\/]com\.instagram\.android[\\/]direct\.db$/.test(ig.destSubpath), ig);
+    const igw = X.matchTarget('data/data/com.instagram.android/databases/direct.db-wal');
+    ok('Instagram direct.db-wal rides along (same folder)', igw && igw.kind === 'instagram-direct-wal' && path.dirname(igw.destSubpath) === path.dirname(ig.destSubpath));
+    ok('Instagram kinds are extracted', X.isExtractKind('instagram-direct') && X.isExtractKind('instagram-direct-wal') && X.isExtractKind('instagram-direct-journal'));
+    ok('other Instagram databases not matched', X.matchTarget('data/data/com.instagram.android/databases/other.db') === null);
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────
@@ -184,6 +190,53 @@ ok('ids unique', new Set(res.records.map(r => r.id)).size === res.records.length
 const VERDICT = /\b(suspicious|unusual|abnormal|anomal\w*|alert\w*|red flag)\b/i;
 ok('no verdict words in any label or note', !res.records.some(r => r.fields.some(f => VERDICT.test(String(f[0]) + ' ' + String(f[2] || ''))) || VERDICT.test(r.category + ' ' + (r.timeNote || ''))));
 
+// ── Instagram direct.db (synthetic) ─────────────────────────────────────
+const IGT = Date.UTC(2026, 1, 4, 5, 6, 7);
+let ig = null;
+{
+    ok('igMs: µs / ms / s', AD.igMs(IGT * 1000) === IGT && AD.igMs(IGT) === IGT && AD.igMs(IGT / 1000) === IGT);
+    ok('igMs: 0 / null → null', AD.igMs(0) === null && AD.igMs(null) === null && AD.igMs('x') === null);
+    const IGD = path.join(TMP, 'extracted', 'appdata', 'android', 'com.instagram.android'); fs.mkdirSync(IGD, { recursive: true });
+    const igDb = path.join(IGD, 'direct.db');
+    const db = new Sqlite(igDb);
+    db.exec(`CREATE TABLE threads (_id INTEGER PRIMARY KEY, user_id TEXT, thread_id TEXT, recipient_ids TEXT, last_activity_time INTEGER, thread_info TEXT);
+             CREATE TABLE messages (_id INTEGER PRIMARY KEY, user_id TEXT, server_item_id TEXT, client_item_id TEXT, thread_id TEXT, recipient_ids TEXT, timestamp INTEGER, message_type TEXT, text TEXT, message TEXT);`);
+    const it = db.prepare('INSERT INTO threads (user_id, thread_id, recipient_ids, last_activity_time, thread_info) VALUES (?,?,?,?,?)');
+    it.run('1000', 'TA', '2000', IGT * 1000, JSON.stringify({ users: [{ pk: 2000, username: 'synthetic_friend', full_name: 'Synthetic Friend' }] }));
+    it.run('1000', 'TB', '2000,3000', IGT * 1000, JSON.stringify({ thread_title: 'Synthetic Group', users: [{ pk: '2000', username: 'synthetic_friend' }, { id: '3000' }] }));
+    const im = db.prepare('INSERT INTO messages (_id, user_id, server_item_id, thread_id, timestamp, message_type, text, message) VALUES (?,?,?,?,?,?,?,?)');
+    im.run(1, '1000', 'S1', 'TA', IGT * 1000, 'text', 'hello synthetic', JSON.stringify({ user_id: 1000 }));
+    im.run(2, '1000', 'S2', 'TA', IGT + 1000, 'text', null, JSON.stringify({ user_id: '2000', text: 'reply from json' }));
+    im.run(3, '1000', null, 'TA', IGT * 1000 + 2000000, 'link', null, JSON.stringify({ user_id: 2000, link: { text: 'see this', link_context: { link_url: 'https://example.invalid/x' } } }));
+    im.run(4, '1000', 'S4', 'TB', IGT * 1000 + 3000000, 'media_share', null, JSON.stringify({ user_id: 3000 }));
+    im.run(5, '1000', 'S5', 'TB', IGT * 1000 + 4000000, 'text', 'no sender stored', JSON.stringify({}));
+    db.close();
+    const igFiles = [{ kind: 'instagram-direct', srcPath: 'data/data/com.instagram.android/databases/direct.db', destPath: igDb }];
+    const igBefore = stat(igDb);
+    ig = AD.parseInstagramFiles(igFiles);
+    ok('Instagram read, 5 messages, 2 threads', ig.read && ig.found && ig.messages.length === 5 && ig.threads.length === 2, { read: ig.read, n: ig.messages.length, t: ig.threads.length, e: ig.errors });
+    ok('Instagram file unchanged', stat(igDb) === igBefore && !fs.existsSync(igDb + '-journal'));
+    const m = (n) => ig.messages.find(x => x.id === 'ig-' + n) || {};
+    ok('sent: direction out, to the other user by username', m(1).direction === 'out' && m(1).address === 'synthetic_friend' && m(1).toAddresses[0] === 'synthetic_friend' && m(1).body === 'hello synthetic');
+    ok('received: direction in, text from message JSON, ms time tolerated', m(2).direction === 'in' && m(2).body === 'reply from json' && m(2).timestamp === IGT + 1000 && m(2).senderName === 'Synthetic Friend');
+    ok('time in µs converted', m(1).timestamp === IGT);
+    ok('link: text + url from stored JSON', m(3).body === 'see this https://example.invalid/x' && m(3).contentType === 'link');
+    ok('person key uses the stored user id', m(1).personKey === 'instagram:2000' && m(2).personKey === 'instagram:2000');
+    ok('no username → id label, never invented', m(4).address === 'Instagram user id 3000' && m(4).body === '' && m(4).contentType === 'media_share');
+    ok('group thread title kept', m(4).threadName === 'Synthetic Group' && m(4).threadId === 'ig:TB');
+    ok('missing sender id → direction not available', m(5).direction === '' && m(5).fields.some(f => /^Direction basis/.test(f[0]) && /not available/.test(f[1])));
+    ok('missing server id → "no value"', m(3).fields.some(f => /^Server item id/.test(f[0]) && f[1] === 'no value'));
+    ok('stored time kept with its unit', m(1).fields.some(f => /^Time \(messages\.timestamp\)/.test(f[0]) && f[1] === String(IGT * 1000) && /microseconds/.test(f[2])));
+    ok('locator fields', m(4).table === 'messages' && m(4).rowid === 4 && /direct\.db$/.test(m(4).member));
+    const ta = ig.threads.find(t => t.threadId === 'ig:TA') || {};
+    ok('thread: count + latest + address', ta.messageCount === 3 && ta.latestTimestamp === IGT + 2000 && ta.addresses.includes('synthetic_friend'));
+    ok('Instagram: no verdict words', !ig.messages.some(x => x.fields.some(f => VERDICT.test(String(f[0]) + ' ' + String(f[1]) + ' ' + String(f[2] || '')))));
+    ok('no direct.db in list → not found', AD.parseInstagramFiles([]).found === false);
+    const junk = path.join(IGD, 'junk.db'); fs.writeFileSync(junk, 'not sqlite at all');
+    const jr = AD.parseInstagramFiles([{ kind: 'instagram-direct', srcPath: 'x/direct.db', destPath: junk }]);
+    ok('non-SQLite direct.db: not read, error recorded', jr.found && !jr.read && jr.messages.length === 0 && jr.errors.length === 1);
+}
+
 // ── evidence push wiring (CellebriteModule) ─────────────────────────────
 {
     const win = {
@@ -208,6 +261,10 @@ ok('no verdict words in any label or note', !res.records.some(r => r.fields.some
         ok('citation points at the History row', cite.record && cite.record.member === 'History' && cite.record.table === 'visits' && cite.record.rowid === 10 && cite.values[0] === 'Synthetic Article', cite);
         const iosCite = mod._citationFor({ id: 'i', platform: 'ios', sourceTool: 'graykey' }, 'appdata', { title: 't', member: 'private/var/mobile/Library/Safari/History.db', table: 'history_visits', rowid: 7 });
         ok('citation on iOS uses the same path', iosCite.record && iosCite.record.member === 'History.db' && iosCite.record.rowid === 7);
+        const igCite = mod._citationFor(imp, 'sms', ig.messages.find(x => x.id === 'ig-1'));
+        ok('Instagram citation: direct.db › messages › row', igCite.record && igCite.record.member === 'direct.db' && igCite.record.table === 'messages' && igCite.record.rowid === 1 && igCite.values.includes('hello synthetic') && igCite.values.includes('synthetic_friend'), igCite);
+        const igCite4 = mod._citationFor(imp, 'sms', ig.messages.find(x => x.id === 'ig-4'));
+        ok('Instagram citation: VIPER id label not used as a search value', !igCite4.values.some(v => /Instagram user id/.test(v)) && igCite4.record.rowid === 4);
         finish();
     }).catch((e) => { ok('resolveFlagged threw', false, e && e.message); finish(); });
 }

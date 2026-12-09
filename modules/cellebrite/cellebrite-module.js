@@ -1022,6 +1022,13 @@ class CellebriteModule {
                 // MMS / Google Messages text is stored one part per row and
                 // joined with line breaks for display — search by one part.
                 const firstPart = s(it.body).split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+                if (/^ig-\d+$/.test(id)) {
+                    return pack([
+                        ['Message text', firstPart],
+                        // "Instagram user id N" is a VIPER label, not stored text.
+                        ['Instagram user', /^Instagram user id /.test(s(it.address)) ? '' : it.address],
+                    ], ['direct.db'], { member: 'direct.db', table: 'messages', rowid: rowOf(id, 'ig-') });
+                }
                 if (/^(sms|mms|rcs)-bg-\d+$/.test(id)) {
                     // Google Messages keeps the text in a separate parts table,
                     // so it is found by its words rather than by row number.

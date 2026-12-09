@@ -1370,6 +1370,21 @@ function registerIpc(ipcMain) {
                 finalThreads = GkPipe.recountThreads(allThreads, dedupedMessages, (s) => /^mmssms\.db/.test(s));
             }
 
+            // Instagram direct messages (direct.db): a separate app, so they
+            // never collapse with SMS rows.
+            try {
+                const ig = AppData.parseInstagramFiles(extractedFiles);
+                if (ig.found) {
+                    for (const m of ig.messages) dedupedMessages.push(m);
+                    for (const t of ig.threads) finalThreads.push(t);
+                    for (const e of ig.errors) smsErrors.push(e);
+                    if (ig.read) smsSources.push('direct.db (Instagram)');
+                    log(`Parsed Instagram direct.db: ${ig.messages.length} message(s)`);
+                }
+            } catch (e) {
+                smsErrors.push(`direct.db: ${e.message || String(e)}`);
+            }
+
             // Re-sort newest first
             dedupedMessages.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
             finalThreads.sort((a, b) => (b.latestTimestamp || 0) - (a.latestTimestamp || 0));

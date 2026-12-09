@@ -409,6 +409,156 @@ function parseSafariBookmarks(db, src, errors) {
     return { records: out, counts };
 }
 
+// ─── Instagram direct messages (Android direct.db) ──────────────────────
+
+function _json(v) {
+    const s = _text(v);
+    if (!s || (s[0] !== '{' && s[0] !== '[')) return null;
+    try { return JSON.parse(s); } catch (_) { return null; }
+}
+function _idStr(v) {
+    if (v == null || v === '') return '';
+    return String(v).trim();
+}
+/** Instagram times: microseconds since 1970 (direct.db), tolerating ms or s. */
+function igMs(v) {
+    const n = _num(v);
+    if (n == null || n <= 0) return null;
+    if (n > 1e14) return Math.round(n / 1000);
+    if (n > 1e11) return Math.round(n);
+    return Math.round(n * 1000);
+}
+function _igUnit(v) {
+    const n = _num(v);
+    if (n == null || n <= 0) return 'no value';
+    return n > 1e14 ? 'microseconds since 1970-01-01 UTC' : n > 1e11 ? 'milliseconds since 1970-01-01 UTC' : 'seconds since 1970-01-01 UTC';
+}
+/** Stored content that is not plain text: link text / description, never invented. */
+function _igContent(j) {
+    if (!j || typeof j !== 'object') return '';
+    const link = j.link || null;
+    if (link) {
+        const t = _text(link.text);
+        const u = link.link_context && _text(link.link_context.link_url);
+        return [t, u && u !== t ? u : ''].filter(Boolean).join(' ');
+    }
+    for (const k of ['action_log', 'video_call_event', 'placeholder']) {
+        if (j[k] && _text(j[k].description || j[k].message || j[k].title)) return _text(j[k].description || j[k].message || j[k].title);
+    }
+    if (j.reel_share && _text(j.reel_share.text)) return _text(j.reel_share.text);
+    return '';
+}
+
+/**
+ * Messages from Instagram's direct.db, shaped like the other Android
+ * message sources (sms surface). Direction is read from the stored ids:
+ * the sender id in the message JSON equals the account id the row is stored
+ * under → sent by this account.
+ */
+function parseInstagramDirect(db, src, errors) {
+    const t = _tables(db);
+    const messages = [], threads = [];
+    if (!t.has('messages')) { errors.push(`${src.member}: no messages table`); return { messages, threads }; }
+    const users = new Map();           // id → { username, fullName }
+    const threadInfo = new Map();      // thread_id → { title, userIds }
+    if (t.has('threads')) {
+        const tc = _cols(db, 'threads');
+        const rows = db.prepare(`SELECT ${['thread_id', 'recipient_ids', 'thread_info', 'last_activity_time'].map(c => _sel(tc, 'threads', c)).join(', ')} FROM threads`).all();
+        for (const r of rows) {
+            const info = _json(r.thread_info) || {};
+            const list = [].concat(info.users || [], info.recipients || [], info.inviter ? [info.inviter] : []);
+            const ids = [];
+            for (const u of list) {
+                if (!u || typeof u !== 'object') continue;
+                const id = _idStr(u.pk != null ? u.pk : (u.id != null ? u.id : (u.pk_id != null ? u.pk_id : u.user_id)));
+                if (!id) continue;
+                if (!users.has(id) || !users.get(id).username) users.set(id, { username: _text(u.username), fullName: _text(u.full_name) });
+                if (!ids.includes(id)) ids.push(id);
+            }
+            threadInfo.set(_idStr(r.thread_id), { title: _text(info.thread_title), userIds: ids, recipientIds: _text(r.recipient_ids) });
+        }
+    }
+    const mc = _cols(db, 'messages');
+    const rows = _cap(db.prepare(`SELECT m.rowid AS rid, ${['user_id', 'server_item_id', 'client_item_id', 'thread_id', 'recipient_ids',
+        'timestamp', 'message_type', 'text', 'message'].map(c => _sel(mc, 'm', c)).join(', ')} FROM messages m ORDER BY m.rowid`).all(),
+        `${src.member} messages`, errors);
+    const nameOf = (id) => { const u = users.get(id); return u ? (u.username || u.fullName || '') : ''; };
+    const label = (id) => nameOf(id) || (id ? `Instagram user id ${id}` : '');
+    const byThread = new Map();
+    for (const r of rows) {
+        const j = _json(r.message) || {};
+        const owner = _idStr(r.user_id);
+        const sender = _idStr(j.user_id != null ? j.user_id : (j.sender_id != null ? j.sender_id : j.senderId));
+        const direction = sender && owner ? (sender === owner ? 'out' : 'in') : '';
+        const tid = _idStr(r.thread_id) || _idStr(j.thread_id);
+        const ti = threadInfo.get(tid) || { title: '', userIds: [] };
+        const others = ti.userIds.filter(id => id !== owner);
+        const otherId = direction === 'in' ? sender : (others[0] || '');
+        const text = _text(r.text) || _text(j.text);
+        const content = text ? '' : _igContent(j);
+        const type = _text(r.message_type) || _text(j.item_type);
+        const ms = igMs(r.timestamp != null ? r.timestamp : j.timestamp);
+        const rawTs = r.timestamp != null ? r.timestamp : j.timestamp;
+        const msg = {
+            id: `ig-${r.rid}`,
+            kind: 'instagram',
+            source: 'direct.db',
+            app: 'Instagram', appId: 'com.instagram.android',
+            threadId: tid ? 'ig:' + tid : null,
+            threadName: ti.title,
+            address: label(otherId),
+            addresses: (direction === 'in' ? [sender] : others).filter(Boolean).map(label),
+            fromAddress: direction === 'in' ? label(sender) : '',
+            toAddresses: direction === 'out' ? others.map(label) : [],
+            senderName: direction === 'in' ? ((users.get(sender) || {}).fullName || '') : '',
+            contactName: otherId ? ((users.get(otherId) || {}).fullName || '') : '',
+            personKey: otherId ? 'instagram:' + otherId : '',
+            direction,
+            timestamp: ms,
+            body: text || content,
+            contentType: type,
+            subject: '',
+            attachments: [],
+            member: src.member, table: 'messages', rowid: r.rid,
+            fields: [
+                ['Chat (threads.thread_info › thread_title)', ti.title || 'no value'],
+                ['Message type (messages.message_type)', type || 'no value'],
+                ['Sender id (message JSON › user_id)', sender || 'no value'],
+                ['Account id the row is stored under (messages.user_id)', owner || 'no value'],
+                ['Direction basis', direction ? 'sender id compared with the account id above' : 'not available (an id is missing)'],
+                ['Text source', text ? 'messages.text / message JSON › text' : (content ? 'message JSON (link or description; no text stored)' : 'no text stored')],
+                ['Time (messages.timestamp)', _raw(rawTs), 'As stored: ' + _igUnit(rawTs)],
+                ['Server item id (messages.server_item_id)', _idStr(r.server_item_id) || 'no value'],
+            ],
+        };
+        messages.push(msg);
+        if (tid) {
+            const th = byThread.get(tid) || { id: 't-ig:' + tid, threadId: 'ig:' + tid, name: ti.title, addresses: [], messageCount: 0, latestTimestamp: null, source: 'direct.db' };
+            th.messageCount++;
+            if (ms != null && (th.latestTimestamp == null || ms > th.latestTimestamp)) th.latestTimestamp = ms;
+            for (const a of msg.addresses) if (a && !th.addresses.includes(a)) th.addresses.push(a);
+            byThread.set(tid, th);
+        }
+    }
+    for (const th of byThread.values()) threads.push(th);
+    return { messages, threads };
+}
+
+/** Instagram direct.db from the extractor list → { messages, threads, errors, read }. */
+function parseInstagramFiles(extractedFiles) {
+    const f = (extractedFiles || []).find(x => x && x.kind === 'instagram-direct' && x.destPath);
+    if (!f) return { messages: [], threads: [], errors: [], read: false, found: false };
+    const errors = [];
+    const src = { member: String(f.srcPath || 'direct.db') };
+    try {
+        const r = withDbCopy(f.destPath, (db) => parseInstagramDirect(db, src, errors));
+        return { messages: r.messages, threads: r.threads, errors, read: true, found: true };
+    } catch (e) {
+        errors.push(`direct.db: ${e.message || String(e)}`);
+        return { messages: [], threads: [], errors, read: false, found: true };
+    }
+}
+
 // ─── entry point ────────────────────────────────────────────────────────
 
 const CHROMIUM_SRC_RE = /^data\/data\/([^/]+)\/app_[^/]+\/([^/]+)\/History$/;
@@ -462,11 +612,13 @@ function parseAppData(extractedFiles, opts = {}) {
 
 module.exports = {
     parseAppData,
+    parseInstagramFiles,
+    igMs,
     sourcesOf,
     searchWordsOf,
     chromeMs,
     appleSecMs,
     withDbCopy,
     KNOWN_APPS,
-    _internal: { parseChromiumHistory, parseSafariHistory, parseSafariBookmarks },
+    _internal: { parseChromiumHistory, parseSafariHistory, parseSafariBookmarks, parseInstagramDirect },
 };

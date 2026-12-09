@@ -313,14 +313,20 @@
                 const body = str(m.body || m.subject);
                 const att = (m.attachments || []).length;
                 const person = trim(m.contactName) || trim(m.address);
-                const cells = { when: time ? time.display : '', dir: dirLabel(dir), person, service: trim(m.kind).toUpperCase(),
-                                preview: preview(body, 140) + (att ? ` [${att} attachment${att === 1 ? '' : 's'}]` : '') };
+                const service = trim(m.app) || trim(m.kind).toUpperCase();
+                const shown = body ? preview(body, 140) : (trim(m.contentType) ? `(${trim(m.contentType)}, no text stored)` : '');
+                const cells = { when: time ? time.display : '', dir: dirLabel(dir), person, service,
+                                preview: shown + (att ? ` [${att} attachment${att === 1 ? '' : 's'}]` : '') };
+                const pKey = trim(m.personKey) || personKeyOf(m.address || m.contactName);
+                const fields = [['Direction', dirLabel(dir)], ['Address', trim(m.address)], ['Contact name', trim(m.contactName)],
+                             ['Type', trim(m.kind)], ['Subject', trim(m.subject)], ['Text', body], ['Attachments', att ? String(att) : '']];
+                for (const f of (Array.isArray(m.fields) ? m.fields : [])) if (Array.isArray(f)) fields.push([str(f[0]), trim(f[1]), str(f[2] || '')]);
+                if (time && Array.isArray(m.fields)) fields.push(['Time (UTC)', time.display, 'Converted to UTC by VIPER from the value stored in the database (shown above, as stored)']);
                 out.push({
-                    recordId: 'message:' + m.id, kind, cells, time, src: m, threadKey: m.threadId != null ? 'thread:' + m.threadId : personKeyOf(m.address),
-                    text: body, dir, attachments: att,
-                    fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)], ['Contact name', trim(m.contactName)],
-                             ['Type', trim(m.kind)], ['Subject', trim(m.subject)], ['Text', body], ['Attachments', att ? String(att) : '']],
-                    raw: rawOf(m), person, personKey: personKeyOf(m.address || m.contactName),
+                    recordId: 'message:' + m.id, kind, cells, time, src: m, threadKey: m.threadId != null ? 'thread:' + m.threadId : pKey,
+                    text: body, dir, attachments: att, threadTitle: trim(m.app) ? trim(m.threadName) : '',
+                    fields,
+                    raw: rawOf(m, ['fields']), person, personKey: pKey,
                     provenance: prov(_cbLocator(cite('sms', m), m.source ? [m.source] : [])),
                     flag: { section: 'sms', key: String(m.id) },
                     search: searchText(cells, body),

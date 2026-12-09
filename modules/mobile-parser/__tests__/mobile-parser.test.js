@@ -195,6 +195,20 @@ const chatThreads = A.threadsOf(A.datapilotRecords('message', Object.assign({}, 
 ] }), { summary: sDp }));
 ok('DataPilot chat name leads the conversation label; people kept', chatThreads.find(t => t.key === 'chat:C1').label === 'Weekend plans' && chatThreads.find(t => t.key === 'chat:C1').people.length === 2);
 ok('no chat name → people label', chatThreads.find(t => t.key === 'chat:C2').label === '5550100005' && chatThreads.find(t => t.key === 'chat:C2').title === '');
+const igRecs = A.cellebriteRecords('message', { messages: [
+    { id: 'ig-4', kind: 'instagram', app: 'Instagram', source: 'direct.db', threadId: 'ig:340282366841710300949128100000000001', threadName: 'Synthetic Group',
+      address: 'synthetic_user', personKey: 'instagram:1000000001', direction: 'in', timestamp: T0, body: 'hey', contentType: 'text',
+      fields: [['Time (messages.timestamp)', '1767323045000000', 'As stored: microseconds since 1970-01-01 UTC']], member: 'data/data/com.instagram.android/databases/direct.db', table: 'messages', rowid: 4 },
+    { id: 'ig-5', kind: 'instagram', app: 'Instagram', source: 'direct.db', threadId: 'ig:340282366841710300949128100000000001', threadName: 'Synthetic Group',
+      address: 'Instagram user id 1000000002', personKey: 'instagram:1000000002', direction: 'out', timestamp: T0 + 1000, body: '', contentType: 'media_share', fields: [] },
+] }, { summary: sCb, citationFor: (s, m) => ({ memberHints: ['direct.db'], record: { member: 'direct.db', table: 'messages', rowid: Number(String(m.id).slice(3)) } }) });
+ok('Instagram message: service is the app (chat channel)', igRecs[0].cells.service === 'Instagram' && A.channelOf(igRecs[0]) === 'chat');
+ok('Instagram message: person key from the stored user id (never a phone-number match)', igRecs[0].personKey === 'instagram:1000000001' && igRecs[1].personKey === 'instagram:1000000002');
+ok('Instagram message: chat name labels the conversation', (() => { const t = A.threadsOf(igRecs); return t.length === 1 && t[0].label === 'Synthetic Group'; })());
+ok('Instagram message: no text → type said plainly, not invented', igRecs[1].cells.preview === '(media_share, no text stored)' && igRecs[1].text === '');
+ok('Instagram message: stored time kept beside UTC', igRecs[0].fields.some(f => /messages\.timestamp/.test(f[0]) && f[1] === '1767323045000000') && igRecs[0].fields.some(f => f[0] === 'Time (UTC)'));
+ok('Instagram message: locator direct.db › messages › row', igRecs[0].provenance.locator === 'direct.db › messages › row 4');
+ok('SMS records keep their old service label and key', recs.message[0].cells.service === recs.message[0].src.kind.toUpperCase() || recs.message[0].cells.service === '');
 
 // ─── messages as conversations ──────────────────────────────────────────
 console.log('conversations');

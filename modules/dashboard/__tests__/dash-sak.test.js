@@ -126,6 +126,12 @@ const ALERT = {
         W.sakComplianceHtml({ stats: Object.assign({}, STATS, { overdue: 0 }), alerts: [], days: 30, uid: 'u1' })));
     ok('compliance: no alerts -> nothing due text', html.includes('Nothing due in the next 30 days.'));
     ok('compliance: footer has the PDF button with days', html.includes('data-vd-act="sakpdf" data-days="30"'));
+    ok('compliance: footer has the Find kits button', html.includes('data-vd-act="sakfind"') && html.includes('Find kits'));
+}
+{
+    const fs = require('fs');
+    const app = fs.readFileSync(require('path').join(__dirname, '..', 'dash-app.js'), 'utf8');
+    ok('app: sakfind opens the kit finder with an openCase hook', /case 'sakfind'[\s\S]{0,300}SakUI\.openKitFinder\(\{\s*openCase/.test(app));
 }
 {
     const html = W.sakComplianceHtml({ stats: STATS, alerts: [ALERT], days: 30, showContact: true, uid: 'u1' });

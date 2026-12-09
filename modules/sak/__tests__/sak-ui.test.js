@@ -134,6 +134,39 @@ const PII = ['Pat Example', 'pat@example.invalid', '555-0100'];
     await new Promise(r => setTimeout(r, 0));
     ok('delegated handler ignores clicks outside actions', copied === null);
 
+    // ── disposition + kit finder ──
+    const dispoItem = {
+        id: 301, type: 'sak',
+        kit: { cosakNumber: 'CS-UI-9', victim: { name: PII[0] }, dates: { agencyReceived: back(10) },
+            disposition: { state: 'dispositioned', date: back(2), reason: 'synthetic reason' } },
+    };
+    const dPanel = U.renderKitPanel(dispoItem, 'SYN-300');
+    ok('panel shows dispositioned chip', dPanel.includes('data-sak-disposition="dispositioned"') && dPanel.includes('Dispositioned ' + back(2)));
+    ok('open kit panel shows open chip', U.renderKitPanel(hostile, 'SYN-100').includes('data-sak-disposition="open"'));
+
+    const fRows = U.finderRowsHtml([
+        { caseNumber: 'SYN-1', caseId: 11, kitRef: 'CoSAK <b>', lab: 'Lab A', statusLabel: 'At Laboratory', state: 'open', stateLabel: 'Open', dispositionDate: '',
+            next: { rule: 'notify90', label: '90-day victim update', due: fwd(3), state: 'dueSoon', daysLeft: 3 }, overdue: 0, lastContact: '' },
+        { caseNumber: 'SYN-2', caseId: null, kitRef: 'Kit B2', lab: '', statusLabel: 'Returned from Laboratory', state: 'dispositioned', stateLabel: 'Dispositioned', dispositionDate: back(1),
+            next: null, overdue: 0, lastContact: back(5) },
+    ]);
+    ok('finder row links to case', fRows.includes('data-sak-find-case="11"'));
+    ok('finder row without case is not a link', !fRows.includes('data-sak-find-case=""') && fRows.includes('no longer in VIPER'));
+    ok('finder escapes', fRows.includes('CoSAK &lt;b&gt;') && !fRows.includes('CoSAK <b>'));
+    ok('finder shows next deadline', fRows.includes('90-day victim update - ' + fwd(3) + ' (3 days left)'));
+    ok('finder closed row says so', fRows.includes('None (closed)') && fRows.includes('Dispositioned ' + back(1)));
+    ok('finder empty state', U.finderRowsHtml([]).includes('No kits match.'));
+
+    S.saveKit('SYN-300', null, dispoItem.kit, { today: T });
+    const rr = U._reportRows({ today: T });
+    const rt = rr.tables;
+    const kitsJson = JSON.stringify(rt[2].rows);
+    ok('report summary counts open/dispositioned', JSON.stringify(rt[0].rows).includes('Kits dispositioned') && JSON.stringify(rt[0].rows).includes('Open kits (not dispositioned or destroyed)')
+        && rr.data.stats.dispositioned >= 1);
+    ok('report kits table has Disposition column', rt[2].head[3] === 'Disposition' && kitsJson.includes('Dispositioned ' + back(2)));
+    ok('report lists dispositioned kits after open ones', rr.data.kits[rr.data.kits.length - 1].open === false);
+    ok('report never carries disposition reason or victim', !/synthetic reason/.test(JSON.stringify(rr)) && !PII.some(p => JSON.stringify(rr).includes(p)));
+
     console.log('\n' + pass + ' passed, ' + fail + ' failed');
     if (fail) process.exitCode = 1;
 })().catch((e) => { console.error(e); process.exitCode = 1; });

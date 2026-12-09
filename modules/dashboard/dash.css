@@ -178,6 +178,7 @@
     border: 1px solid rgba(var(--vp-cyan) / 0.4); color: rgb(var(--vp-cyan)); background: rgba(var(--vp-cyan) / 0.08);
 }
 .vd-sak-pdf:hover { background: rgba(var(--vp-cyan) / 0.16); }
+.vd-sak-foot { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 body.light-mode #dashGrid .vd-sak-tile, body.light-mode #dashGrid .vd-sak-row { background: var(--lm-inset); }
 body.light-mode #dashGrid .vd-sak-tile.is-warn, body.light-mode #dashGrid .vd-sak-row.is-overdue { background: rgba(220,38,38,0.07); }
 

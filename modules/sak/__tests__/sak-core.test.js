@@ -213,5 +213,88 @@ const nt = S.noticeTemplate('status90', { status: 'atLab', victim: { name: 'Pat 
 ok('notice template', /Hello Pat Example/.test(nt.body) && /At Laboratory/.test(nt.body) && /SYN-100/.test(nt.subject) && /Det\. Sample/.test(nt.body));
 ok('destruction template mentions objection', /object/.test(S.noticeTemplate('destruction60', { dates: { destructionEligible: '2026-09-01' } }).body));
 
+// ── return from lab date ──
+ok('returned status fills labReturned', S.STATUS_DATE.returned === 'labReturned');
+ok('labReturned is a date field', S.DATE_FIELDS.some(f => f.v === 'labReturned' && /Returned from laboratory/.test(f.l)));
+ok('labReturned normalized', S.normalizeKit({ dates: { labReturned: '2026-05-02' } }).dates.labReturned === '2026-05-02');
+
+// ── disposition ──
+const nd = S.normalizeKit({});
+ok('disposition defaults to open', nd.disposition.state === 'open' && nd.disposition.date === '' && nd.disposition.reason === '');
+ok('open disposition drops stray date/reason', S.normalizeKit({ disposition: { state: 'open', date: '2026-01-01', reason: 'x' } }).disposition.date === '');
+ok('bad disposition state -> open', S.normalizeKit({ disposition: { state: 'closedish' } }).disposition.state === 'open');
+ok('kitState', S.kitState(S.normalizeKit({ disposition: { state: 'dispositioned' } })) === 'dispositioned'
+    && S.kitState(S.normalizeKit({ status: 'destroyed' })) === 'destroyed'
+    && S.kitState(S.normalizeKit({})) === 'open');
+const dd = S.computeDeadlines({ dates: { agencyReceived: '2026-01-01' }, disposition: { state: 'dispositioned', date: '2026-02-01' } }, R, TODAY);
+ok('dispositioned kit has no open deadlines', !dd.some(x => !x.info && (x.state === 'overdue' || x.state === 'dueSoon' || x.state === 'ok')));
+
+const st2 = memStore({
+    viperCases: JSON.stringify([{ id: 701, caseNumber: 'SYN-700' }, { id: 702, caseNumber: 'SYN-800' }]),
+    viperCaseEvidence: JSON.stringify({}),
+    viperTasks: JSON.stringify([]),
+    viperCurrentUser: JSON.stringify({ username: 'det.sample' }),
+});
+S.setStorage(st2);
+const kA = S.saveKit('SYN-700', null, {
+    cosakNumber: 'CS-OPEN-1', lab: 'Lab A', status: 'submitted',
+    dates: { agencyReceived: '2026-02-01', labSubmitted: '2026-02-10' },
+    victim: { name: 'Pat Example', phone: '555-0100' },
+}, { today: TODAY });
+const kB = S.saveKit('SYN-800', null, {
+    cosakNumber: 'CS-DISP-1', lab: 'Lab B', status: 'submitted',
+    dates: { agencyReceived: '2026-02-01', labSubmitted: '2026-02-12' },
+    victim: { name: 'Pat Example' },
+}, { today: TODAY });
+ok('open kit has an open task', J(st2, 'viperTasks').some(t => t.sak && String(t.sak.kitId) === String(kB.id) && !t.completed));
+S.saveKit('SYN-800', kB.id, { disposition: { state: 'dispositioned', date: '2026-02-20', reason: 'Case closed - synthetic' } }, { today: TODAY });
+const bTasks = J(st2, 'viperTasks').filter(t => t.sak && String(t.sak.kitId) === String(kB.id));
+ok('dispositioning completes its tasks', bTasks.length > 0 && bTasks.every(t => t.completed && t.completedBy === 'VIPER (kit dispositioned)'));
+ok('other kit tasks untouched', J(st2, 'viperTasks').some(t => t.sak && String(t.sak.kitId) === String(kA.id) && !t.completed));
+const kBsaved = J(st2, 'viperCaseEvidence')['SYN-800'][0].kit;
+ok('disposition history', kBsaved.history.some(h => h.field === 'disposition' && h.from === 'Open' && h.to === 'Dispositioned')
+    && kBsaved.history.some(h => h.field === 'disposition.date' && h.to === '2026-02-20'));
+ok('back-dated lab return kept with history', (() => {
+    S.saveKit('SYN-700', kA.id, { status: 'returned', dates: { labReturned: '2026-02-25' } }, { today: TODAY });
+    const k = J(st2, 'viperCaseEvidence')['SYN-700'][0].kit;
+    return k.dates.labReturned === '2026-02-25' && k.history.some(h => h.field === 'dates.labReturned' && h.to === '2026-02-25');
+})());
+
+// finder
+let fk = S.findKits({ today: TODAY });
+ok('finder default = open kits only', fk.length === 1 && fk[0].cosakNumber === 'CS-OPEN-1' && fk[0].state === 'open' && fk[0].caseId === 701);
+fk = S.findKits({ today: TODAY, filter: 'closed' });
+ok('finder closed', fk.length === 1 && fk[0].cosakNumber === 'CS-DISP-1' && fk[0].stateLabel === 'Dispositioned' && fk[0].dispositionDate === '2026-02-20');
+fk = S.findKits({ today: TODAY, filter: 'all' });
+ok('finder all, open first', fk.length === 2 && fk[0].state === 'open' && fk[1].state === 'dispositioned');
+ok('finder search by kit number', S.findKits({ today: TODAY, filter: 'all', q: 'cs-disp' }).length === 1);
+ok('finder search by case number', S.findKits({ today: TODAY, filter: 'all', q: 'syn-700' })[0].cosakNumber === 'CS-OPEN-1');
+ok('finder does not search victim name', S.findKits({ today: TODAY, filter: 'all', q: 'Pat' }).length === 0);
+ok('finder rows carry no victim data', !/Pat Example|555-0100|synthetic/.test(JSON.stringify(S.findKits({ today: TODAY, filter: 'all' }))));
+ok('finder bad filter -> open', S.findKits({ today: TODAY, filter: 'bogus' }).length === 1);
+
+// stats
+const cs2 = S.complianceStats({ today: TODAY });
+ok('stats open/dispositioned', cs2.kits === 2 && cs2.open === 1 && cs2.dispositioned === 1);
+ok('stats withDeadline excludes dispositioned', cs2.withDeadline <= 1);
+
+// supervisor
+const skD = S.supervisorKits('SYN-800', { today: TODAY });
+ok('supervisor gets disposition state + date', skD[0].disposition.state === 'Dispositioned' && skD[0].disposition.date === '2026-02-20');
+ok('supervisor never gets disposition reason', !/synthetic|Case closed/.test(JSON.stringify(skD)));
+ok('supervisor gets labReturned', S.supervisorKits('SYN-700', { today: TODAY })[0].dates.labReturned === '2026-02-25');
+ok('activity has dispositioned + returned', (() => {
+    const evB = J(st2, 'viperCaseEvidence');
+    return S.activityEvents(evB['SYN-800'][0]).some(a => a.action === 'Kit dispositioned')
+        && S.activityEvents(evB['SYN-700'][0]).some(a => a.action === 'Kit returned from lab');
+})());
+
+// reopen resumes reminders
+S.saveKit('SYN-800', kB.id, { disposition: { state: 'open' } }, { today: TODAY });
+const kBre = J(st2, 'viperCaseEvidence')['SYN-800'][0].kit;
+ok('reopen clears date and reason', kBre.disposition.state === 'open' && kBre.disposition.date === '' && kBre.disposition.reason === '');
+ok('reopen brings back an open task', J(st2, 'viperTasks').some(t => t.sak && String(t.sak.kitId) === String(kB.id) && !t.completed));
+ok('reopen does not duplicate tasks', J(st2, 'viperTasks').filter(t => t.sak && String(t.sak.kitId) === String(kB.id) && !t.completed).length === 1);
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);

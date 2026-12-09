@@ -1122,6 +1122,12 @@
             case 'taskdone': e.stopPropagation(); if (!S.draft && id) host.completeTask(id); break;
             case 'open': if (!S.draft && id) host.openCase(id); break;
             case 'sakopen': if (!S.draft && a.getAttribute('data-case')) host.openCase(a.getAttribute('data-case')); break;
+            case 'sakfind': {
+                if (S.draft) return;
+                if (root.SakUI && typeof root.SakUI.openKitFinder === 'function') root.SakUI.openKitFinder({ openCase: (cid) => host.openCase(cid) });
+                else toast('Kit search is not available yet.', 'warning');
+                break;
+            }
             case 'sakpdf': {
                 if (S.draft) return;
                 const days = parseInt(a.getAttribute('data-days'), 10) || 30;

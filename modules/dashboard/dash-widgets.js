@@ -783,7 +783,9 @@
                 html += '<div class="vd-sak-none">+' + (alerts.length - SAK_MAX_ROWS) + ' more</div>';
             }
         }
-        const foot = '<div class="vd-foot"><button type="button" class="vd-sak-pdf" data-vd-act="sakpdf" data-days="' + esc(days) + '">Compliance PDF</button></div>';
+        const foot = '<div class="vd-foot vd-sak-foot">' +
+            '<button type="button" class="vd-sak-pdf" data-vd-act="sakfind" title="Search kits: open, dispositioned or all">Find kits</button>' +
+            '<button type="button" class="vd-sak-pdf" data-vd-act="sakpdf" data-days="' + esc(days) + '">Compliance PDF</button></div>';
         return '<div class="glass-card vd-card">' + head + '<div class="vd-grow vd-scrollbox">' + html + '</div>' + foot + '</div>';
     }
 

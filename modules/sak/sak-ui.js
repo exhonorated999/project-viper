@@ -137,7 +137,9 @@
         const kit = S.normalizeKit(kitIn);
         const next = S.nextDeadline(S.computeDeadlines(kit, S.getRules(), today()));
         if (!next) {
-            const txt = (kit.status === 'destroyed' || kit.dates.destroyed) ? 'Closed' : 'No open deadline';
+            const st = S.kitState(kit);
+            const txt = st === 'dispositioned' ? 'Dispositioned' + (kit.disposition.date ? ' ' + kit.disposition.date : '')
+                : st === 'destroyed' ? 'Closed' : 'No open deadline';
             return '<div class="mt-2"><span class="inline-flex px-2 py-0.5 rounded border text-[11px] ' + STATE_CLS.closed + '">' + txt + '</span></div>';
         }
         return '<div class="mt-2">' + chipHtml(next) + '</div>';
@@ -196,6 +198,7 @@
                     <span class="px-2 py-0.5 rounded border border-gray-600 text-gray-200">${esc(S.label(S.STATUSES, kit.status))}</span>
                     <span class="px-2 py-0.5 rounded border border-gray-600 text-gray-300">${esc(S.label(S.LOCATIONS, kit.location))}</span>
                     <span class="px-2 py-0.5 rounded border border-gray-600 text-gray-300">${esc(S.label(S.REPORTING, kit.reportingOption))}</span>
+                    <span data-sak-disposition="${esc(sum.state)}" class="px-2 py-0.5 rounded border ${sum.state === 'open' ? 'border-viper-cyan/40 text-viper-cyan' : 'border-gray-600 text-gray-300'}">${esc(sum.stateLabel + (sum.dispositionDate ? ' ' + sum.dispositionDate : ''))}</span>
                 </div>
             </div>
 
@@ -214,6 +217,7 @@
                 <div class="flex flex-wrap gap-1.5">
                     ${sum.deadlines.length ? sum.deadlines.map(chipHtml).join('') : '<span class="text-xs text-gray-500">No deadlines yet. Enter the agency and lab dates.</span>'}
                 </div>
+                ${sum.state === 'dispositioned' ? '<p class="mt-2 text-xs text-gray-400">Kit dispositioned: no deadlines or notification reminders. Set it back to Open with Edit kit to resume them.</p>' : ''}
                 <p class="mt-2 text-xs text-gray-500">${esc(lastContact)}${sum.awaitingResults ? ' Awaiting lab results.' : ''}</p>
             </div>
 
@@ -229,6 +233,9 @@
                     ${row('Medical facility', kit.facility)}
                     ${row('Consent to testing', kit.consentToTest ? 'Yes' : 'No')}
                     ${dateRows}
+                    ${row('Disposition', sum.stateLabel)}
+                    ${row('Disposition date', kit.disposition.date)}
+                    ${row('Disposition reason', kit.disposition.reason)}
                 </dl>
                 ${kit.notes ? '<div class="mt-3"><div class="text-[11px] uppercase tracking-wide text-gray-500">Notes</div><p class="whitespace-pre-wrap text-sm text-gray-200">' + esc(kit.notes) + '</p></div>' : ''}
             </div>
@@ -294,6 +301,7 @@
         const dates = S.DATE_FIELDS.map(f => field(f.l, '<input type="date" data-f="' + f.v + '" value="' + esc(kit.dates[f.v]) + '" class="' + INPUT + '">')).join('');
         const check = (name, label, on) => '<label class="inline-flex items-center gap-2 text-sm text-gray-200">' +
             '<input type="checkbox" data-f="' + name + '"' + (on ? ' checked' : '') + ' class="accent-cyan-400"> ' + esc(label) + '</label>';
+        const dispo = kit.disposition.state === 'dispositioned';
 
         return `
         <form data-sak-form class="space-y-4" novalidate>
@@ -342,6 +350,17 @@
             <fieldset class="rounded-lg border border-gray-700 p-3">
                 <legend class="px-1 text-xs font-semibold uppercase tracking-wide text-gray-400">Dates</legend>
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">${dates}</div>
+                <p class="mt-2 text-[11px] text-gray-500">Enter the date each step actually happened - past dates are fine. History keeps every change (the old date, the new date, who changed it and when).</p>
+            </fieldset>
+
+            <fieldset class="rounded-lg border border-gray-700 p-3" data-sak-dispo>
+                <legend class="px-1 text-xs font-semibold uppercase tracking-wide text-gray-400">Disposition</legend>
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    ${field('Kit is', selectHtml('dispositionState', S.DISPOSITIONS, kit.disposition.state))}
+                    ${field('Disposition date', '<input type="date" data-f="dispositionDate" value="' + esc(kit.disposition.date) + '" class="' + INPUT + '"' + (dispo ? '' : ' disabled') + '>')}
+                    <div class="sm:col-span-2">${field('Reason', textHtml('dispositionReason', kit.disposition.reason, ' maxlength="300" placeholder="e.g. case adjudicated"' + (dispo ? '' : ' disabled')))}</div>
+                </div>
+                <p class="mt-2 text-[11px] text-gray-500">A dispositioned kit has no deadlines and no notification reminders. Set it back to Open to resume them.</p>
             </fieldset>
 
             <label class="block">
@@ -380,6 +399,11 @@
                 methods,
                 notifyDestruction: on('notifyDestruction'),
                 objectionFiled: on('objectionFiled'),
+            },
+            disposition: {
+                state: v('dispositionState') === 'dispositioned' ? 'dispositioned' : 'open',
+                date: v('dispositionDate'),
+                reason: v('dispositionReason'),
             },
             notes: v('notes'),
         };
@@ -434,6 +458,17 @@
             const dateField = S.STATUS_DATE[e.target.value];
             const d = dateField ? q(dateField) : null;
             if (d && !d.value) d.value = today();
+            refresh();
+        });
+        // Dispositioning fills today's date (if empty, editable); Open clears and locks the date and reason.
+        q('dispositionState').addEventListener('change', (e) => {
+            const on = e.target.value === 'dispositioned';
+            const dd = q('dispositionDate');
+            const rr = q('dispositionReason');
+            dd.disabled = !on;
+            rr.disabled = !on;
+            if (on && !dd.value) dd.value = today();
+            if (!on) { dd.value = ''; rr.value = ''; }
             refresh();
         });
         q('lab').addEventListener('change', (e) => {
@@ -549,8 +584,9 @@
         ]);
         const body = '<h4 class="text-sm font-semibold text-gray-200 mb-2">Victim notifications</h4>' +
             tableHtml(['When', 'Kind', 'Method', 'Outcome', 'By', 'Note'], notes, 'No victim contact logged yet.') +
-            '<h4 class="text-sm font-semibold text-gray-200 mt-5 mb-2">Status and date changes</h4>' +
-            tableHtml(['When', 'Change', 'From', 'To', 'By'], changes, 'No changes recorded yet.');
+            '<h4 class="text-sm font-semibold text-gray-200 mt-5 mb-2">Status, date and disposition changes</h4>' +
+            '<p class="text-[11px] text-gray-500 mb-2">"When entered" is when the change was made in VIPER. For a date field, From and To are the milestone dates themselves, so a back-dated entry shows here with the date it was given.</p>' +
+            tableHtml(['When entered', 'Change', 'From', 'To', 'By'], changes, 'No changes recorded yet.');
         const modal = openModal(S.kitRef(kit) + ' - history', body, '<button type="button" data-sak-cancel class="' + BTN_GREY + '">Close</button>', 'max-w-4xl');
         modal.querySelector('[data-sak-cancel]').addEventListener('click', closeModal);
         return modal;
@@ -634,6 +670,9 @@
                 ['Consent to testing', kit.consentToTest ? 'Yes' : 'No'],
                 ['Status', S.label(S.STATUSES, kit.status)],
                 ['Location', S.label(S.LOCATIONS, kit.location)],
+                ['Disposition', S.KIT_STATE_LABEL[S.kitState(kit)]],
+                ['Disposition date', kit.disposition.date],
+                ['Disposition reason', kit.disposition.reason],
             ]) },
             { title: 'Dates', head: ['Milestone', 'Date'], rows: S.DATE_FIELDS.map(f => [cell(f.l), cell(kit.dates[f.v])]) },
             { title: 'Victim contact (confidential)', head: ['Item', 'Detail'], rows: pairs([
@@ -684,8 +723,9 @@
                 caseNumber: k.caseNumber, kitRef: sum.ref, status: S.label(S.STATUSES, k.kit.status),
                 location: S.label(S.LOCATIONS, k.kit.location), received: d.agencyReceived, submitted: d.labSubmitted,
                 results: d.resultsReceived, lastContact: sum.lastNotified ? sum.lastNotified.date : '', overdue: sum.overdue,
+                disposition: sum.stateLabel + (sum.dispositionDate ? ' ' + sum.dispositionDate : ''), open: sum.state === 'open',
             };
-        }).sort((a, b) => (b.overdue - a.overdue) || (a.caseNumber < b.caseNumber ? -1 : a.caseNumber > b.caseNumber ? 1 : 0));
+        }).sort((a, b) => ((a.open ? 0 : 1) - (b.open ? 0 : 1)) || (b.overdue - a.overdue) || (a.caseNumber < b.caseNumber ? -1 : a.caseNumber > b.caseNumber ? 1 : 0));
         return { generated: now, days, stats, alerts, kits };
     }
 
@@ -695,7 +735,9 @@
         return [
             { title: 'Summary', head: ['Measure', 'Count'], rows: [
                 ['Kits on file', s.kits],
-                ['Kits with an open deadline', s.open],
+                ['Open kits (not dispositioned or destroyed)', s.open],
+                ['Kits dispositioned', s.dispositioned || 0],
+                ['Kits with an open deadline', s.withDeadline != null ? s.withDeadline : s.open],
                 ['Overdue deadlines', s.overdue],
                 ['Deadlines due in the next ' + data.days + ' days', s.dueWithin],
                 ['Kits awaiting lab results', s.awaitingResults],
@@ -705,8 +747,8 @@
             { title: 'Open deadlines (overdue first)', head: ['Case', 'Kit', 'Laboratory', 'Status', 'Requirement', 'Due', 'State', 'Days left'],
                 rows: data.alerts.map(a => [cell(a.caseNumber), cell(a.kitRef), cell(a.lab), cell(a.status), cell(a.rule), cell(a.due),
                     cell(a.state === 'overdue' ? 'OVERDUE' : 'Due soon'), cell(a.daysLeft)]) },
-            { title: 'All kits (overdue first)', head: ['Case', 'Kit', 'Status', 'Location', 'Received', 'Submitted', 'Results', 'Last contact', 'Overdue'],
-                rows: data.kits.map(k => [cell(k.caseNumber), cell(k.kitRef), cell(k.status), cell(k.location), cell(k.received),
+            { title: 'All kits (open first, then overdue)', head: ['Case', 'Kit', 'Status', 'Disposition', 'Location', 'Received', 'Submitted', 'Results', 'Last contact', 'Overdue'],
+                rows: data.kits.map(k => [cell(k.caseNumber), cell(k.kitRef), cell(k.status), cell(k.disposition), cell(k.location), cell(k.received),
                     cell(k.submitted), cell(k.results), cell(k.lastContact), cell(k.overdue)]) },
         ];
     }
@@ -809,6 +851,87 @@
         return true;
     }
 
+    // ── kit finder ──────────────────────────────────────────────────
+
+    function finderDue(n) {
+        if (!n) return '';
+        if (n.state === 'overdue') return pluralDays(-n.daysLeft) + ' overdue';
+        if (n.daysLeft === 0) return 'due today';
+        return pluralDays(n.daysLeft) + ' left';
+    }
+
+    /** Rows of the kit finder table (pure; rows from SakCore.findKits). */
+    function finderRowsHtml(rows) {
+        if (!rows.length) return '<tr><td colspan="7" class="px-2 py-3 text-gray-500">No kits match.</td></tr>';
+        return rows.map(r => {
+            const link = r.caseId != null && r.caseId !== '';
+            const next = r.next
+                ? '<span class="inline-flex px-1.5 py-0.5 rounded border text-[11px] ' + (STATE_CLS[r.next.state] || STATE_CLS.closed) + '">' +
+                    esc(r.next.label + ' - ' + r.next.due + ' (' + finderDue(r.next) + ')') + '</span>'
+                : '<span class="text-gray-500">' + esc(r.state === 'open' ? 'No open deadline' : 'None (closed)') + '</span>';
+            return '<tr class="border-b border-gray-800 align-top' + (link ? ' cursor-pointer hover:bg-gray-800/60' : '') + '"' +
+                (link ? ' data-sak-find-case="' + esc(r.caseId) + '" tabindex="0" title="Open case ' + esc(r.caseNumber) + '"' : ' title="That case is no longer in VIPER"') + '>' +
+                '<td class="px-2 py-1.5 text-gray-100 whitespace-nowrap">' + esc(r.caseNumber) + '</td>' +
+                '<td class="px-2 py-1.5 text-gray-200">' + esc(r.kitRef) + (r.lab ? '<div class="text-[11px] text-gray-500">' + esc(r.lab) + '</div>' : '') + '</td>' +
+                '<td class="px-2 py-1.5 text-gray-200">' + esc(r.statusLabel) + '</td>' +
+                '<td class="px-2 py-1.5 text-gray-200 whitespace-nowrap">' + esc(r.stateLabel + (r.dispositionDate ? ' ' + r.dispositionDate : '')) + '</td>' +
+                '<td class="px-2 py-1.5">' + next + '</td>' +
+                '<td class="px-2 py-1.5 text-gray-200 whitespace-nowrap">' + esc(r.lastContact || 'none logged') + '</td>' +
+                '<td class="px-2 py-1.5 text-gray-200">' + esc(r.overdue || '') + '</td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    /**
+     * Search kits across all cases: Open / Dispositioned or destroyed / All, plus
+     * free text (case number, CoSAK, barcode, lab case number, lab, status).
+     * opts.openCase(caseId) opens a case when a row is clicked.
+     */
+    function openKitFinder(opts) {
+        opts = opts || {};
+        const S = C();
+        if (!root || !root.document) return null;
+        const filterOpts = S.KIT_FILTERS.map(f => '<option value="' + esc(f.v) + '"' + (f.v === (opts.filter || 'open') ? ' selected' : '') + '>' + esc(f.l) + '</option>').join('');
+        const body = `
+            <div class="flex flex-wrap items-end gap-3 mb-3">
+                <label class="block"><span class="${LABEL}">Show</span><select data-sak-find-filter class="${INPUT}">${filterOpts}</select></label>
+                <label class="block flex-1 min-w-[220px]"><span class="${LABEL}">Search</span>
+                    <input type="search" data-sak-find-q class="${INPUT}" placeholder="Case number, CoSAK, barcode, lab case number, lab or status"></label>
+            </div>
+            <p class="text-xs text-gray-400 mb-2" data-sak-find-count></p>
+            <div class="overflow-x-auto"><table class="w-full text-xs">
+                <thead><tr>${['Case', 'Kit', 'Status', 'Disposition', 'Next deadline', 'Last victim contact', 'Overdue']
+                    .map(h => '<th class="text-left font-semibold text-gray-400 px-2 py-1.5 border-b border-gray-700 whitespace-nowrap">' + esc(h) + '</th>').join('')}</tr></thead>
+                <tbody data-sak-find-rows></tbody>
+            </table></div>
+            <p class="mt-3 text-[11px] text-gray-500">Open = not dispositioned and not destroyed; these are the kits that can still owe deadlines and victim notifications. Victim names and contact details are not shown here.</p>`;
+        const modal = openModal('Find sexual assault kits', body, '<button type="button" data-sak-cancel class="' + BTN_GREY + '">Close</button>', 'max-w-5xl');
+        const sel = modal.querySelector('[data-sak-find-filter]');
+        const qEl = modal.querySelector('[data-sak-find-q]');
+        const tbody = modal.querySelector('[data-sak-find-rows]');
+        const count = modal.querySelector('[data-sak-find-count]');
+        const draw = () => {
+            const rows = S.findKits({ filter: sel.value, q: qEl.value });
+            tbody.innerHTML = finderRowsHtml(rows);
+            const f = S.KIT_FILTERS.find(x => x.v === sel.value);
+            count.textContent = rows.length + ' kit' + (rows.length === 1 ? '' : 's') + ' - ' + (f ? f.l : '') + (qEl.value.trim() ? ' matching "' + qEl.value.trim() + '"' : '');
+        };
+        const go = (tr) => {
+            const id = tr && tr.getAttribute('data-sak-find-case');
+            if (!id) return;
+            if (typeof opts.openCase === 'function') { closeModal(); opts.openCase(id); }
+            else toast('Open the case from All Cases', 'warning');
+        };
+        sel.addEventListener('change', draw);
+        qEl.addEventListener('input', draw);
+        tbody.addEventListener('click', (e) => go(e.target && e.target.closest ? e.target.closest('[data-sak-find-case]') : null));
+        tbody.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(e.target && e.target.closest ? e.target.closest('[data-sak-find-case]') : null); });
+        modal.querySelector('[data-sak-cancel]').addEventListener('click', closeModal);
+        draw();
+        qEl.focus();
+        return modal;
+    }
+
     // ── delegated actions for innerHTML panels ──────────────────────
 
     function onDocClick(e) {
@@ -865,6 +988,7 @@
         copyNotice,
         complianceRecordPdf,
         complianceReportPdf,
+        openKitFinder,
         renderKitPanel,
         deadlineBadge,
         // pure helpers (tests)
@@ -874,6 +998,7 @@
         closeModal,
         recordTables,
         reportData,
+        finderRowsHtml,
         _reportRows,
         _onDocClick: onDocClick,
     };

@@ -9,7 +9,9 @@
  *   - the alert list the dashboard, the Kit Compliance widget, the Agenda
  *     and Supervisor Link all read (listAlerts);
  *   - the store: saving a kit, logging a victim notification, keeping the
- *     kit's To Do items in `viperTasks` in step with its deadlines.
+ *     kit's To Do items in `viperTasks` in step with its deadlines;
+ *   - open / dispositioned: a dispositioned (or destroyed) kit owes nothing,
+ *     so its deadlines close and its reminders stop (findKits lists them).
  *
  * Default numbers follow Colorado (submit within 21 days of receipt, victim
  * update at least every 90 days while results are pending, notice 60 days
@@ -47,8 +49,24 @@
         submitted: 'labSubmitted',
         atLab: 'labReceived',
         complete: 'resultsReceived',
+        returned: 'labReturned',
         destroyed: 'destroyed',
     };
+    /**
+     * Open vs dispositioned. A dispositioned kit has no open deadlines and no
+     * notification reminders; setting it back to Open resumes them.
+     */
+    const DISPOSITIONS = [
+        { v: 'open', l: 'Open' },
+        { v: 'dispositioned', l: 'Dispositioned' },
+    ];
+    /** Kit finder filters. 'closed' = dispositioned or destroyed. */
+    const KIT_FILTERS = [
+        { v: 'open', l: 'Open kits' },
+        { v: 'closed', l: 'Dispositioned or destroyed' },
+        { v: 'all', l: 'All kits' },
+    ];
+    const KIT_STATE_LABEL = { open: 'Open', dispositioned: 'Dispositioned', destroyed: 'Destroyed' };
     const LOCATIONS = [
         { v: 'property', l: 'Property & Evidence' },
         { v: 'toLab', l: 'In Transit to Lab' },
@@ -88,6 +106,7 @@
         { v: 'labSubmitted', l: 'Submitted to laboratory' },
         { v: 'labReceived', l: 'Received by laboratory' },
         { v: 'resultsReceived', l: 'Results received' },
+        { v: 'labReturned', l: 'Returned from laboratory' },
         { v: 'destructionEligible', l: 'Eligible for destruction' },
         { v: 'destroyed', l: 'Destroyed' },
     ];
@@ -252,6 +271,8 @@
         const v = k.victim && typeof k.victim === 'object' ? k.victim : {};
         const dates = {};
         DATE_FIELDS.forEach(f => { dates[f.v] = ymd(d[f.v]); });
+        const dp = k.disposition && typeof k.disposition === 'object' ? k.disposition : {};
+        const dispositioned = dp.state === 'dispositioned';
         return {
             propertyBarcode: str(k.propertyBarcode, 80),
             cosakNumber: str(k.cosakNumber, 80),
@@ -271,6 +292,12 @@
                 notifyDestruction: v.notifyDestruction === true,
                 objectionFiled: v.objectionFiled === true,
             },
+            // Date and reason only mean something while dispositioned.
+            disposition: {
+                state: dispositioned ? 'dispositioned' : 'open',
+                date: dispositioned ? ymd(dp.date) : '',
+                reason: dispositioned ? str(dp.reason, 300) : '',
+            },
             notes: str(k.notes, 4000),
             history: Array.isArray(k.history) ? k.history.filter(h => h && typeof h === 'object') : [],
             notifications: Array.isArray(k.notifications) ? k.notifications.filter(n => n && typeof n === 'object') : [],
@@ -286,6 +313,13 @@
     }
 
     function isSak(item) { return !!(item && item.type === 'sak'); }
+
+    /** 'dispositioned' | 'destroyed' | 'open' for an already-normalized kit. */
+    function kitState(kit) {
+        if (kit.disposition && kit.disposition.state === 'dispositioned') return 'dispositioned';
+        if (kit.status === 'destroyed' || (kit.dates && kit.dates.destroyed)) return 'destroyed';
+        return 'open';
+    }
 
     // ── rules ───────────────────────────────────────────────────────
 
@@ -321,6 +355,8 @@
         const lead = rules.leadDays;
         const tested = kit.reportingOption === 'le' && kit.consentToTest;
         const destroyed = kit.status === 'destroyed' || !!d.destroyed;
+        // Dispositioned or destroyed: nothing is owed any more.
+        const closed = destroyed || kit.disposition.state === 'dispositioned';
         const out = [];
 
         const add = (rule, due, metOn, extra) => {
@@ -330,7 +366,7 @@
                 row.state = 'met';
                 row.daysLeft = diffDays(due, today);
                 row.late = metOn > due;
-            } else if (destroyed) {
+            } else if (closed) {
                 row.state = 'closed';
                 row.daysLeft = diffDays(due, today);
             } else {
@@ -383,13 +419,17 @@
         const kit = normalizeKit(kitIn);
         const dls = computeDeadlines(kit, rules, today);
         const last = latestNotification(kit, null);
+        const state = kitState(kit);
         return {
             ref: kitRef(kit),
+            state,
+            stateLabel: KIT_STATE_LABEL[state],
+            dispositionDate: kit.disposition.date,
             deadlines: dls,
             next: nextDeadline(dls),
             overdue: dls.filter(x => isOpen(x) && x.state === 'overdue').length,
             dueSoon: dls.filter(x => isOpen(x) && x.state === 'dueSoon').length,
-            awaitingResults: !!(kit.dates.labSubmitted && !kit.dates.resultsReceived && kit.status !== 'destroyed'),
+            awaitingResults: !!(kit.dates.labSubmitted && !kit.dates.resultsReceived && state === 'open'),
             destroyed: kit.status === 'destroyed' || !!kit.dates.destroyed,
             lastNotified: last ? { date: last.date, method: last.n.method || '', kind: last.n.kind || '' } : null,
             notificationCount: (kit.notifications || []).length,
@@ -511,18 +551,75 @@
         const today = ymd(opts.today || new Date());
         const win = opts.days || rules.leadDays;
         const monthStart = today.slice(0, 8) + '01';
-        const s = { kits: 0, open: 0, overdue: 0, dueWithin: 0, awaitingResults: 0, notifiedThisMonth: 0, destroyed: 0, days: win };
+        const s = { kits: 0, open: 0, dispositioned: 0, withDeadline: 0, overdue: 0, dueWithin: 0, awaitingResults: 0, notifiedThisMonth: 0, destroyed: 0, days: win };
         allKits(opts).forEach(k => {
             s.kits++;
             const sum = kitSummary(k.kit, rules, today);
             if (sum.destroyed) s.destroyed++;
-            if (sum.deadlines.some(isOpen)) s.open++;
+            // open = not dispositioned and not destroyed (the kits still owed reminders)
+            if (sum.state === 'open') s.open++;
+            if (sum.state === 'dispositioned') s.dispositioned++;
+            if (sum.deadlines.some(isOpen)) s.withDeadline++;
             s.overdue += sum.overdue;
             s.dueWithin += sum.deadlines.filter(x => isOpen(x) && x.daysLeft >= 0 && x.daysLeft <= win).length;
             if (sum.awaitingResults) s.awaitingResults++;
             s.notifiedThisMonth += k.kit.notifications.filter(n => { const d = ymd(n.at); return d >= monthStart && d <= today; }).length;
         });
         return s;
+    }
+
+    // ── kit finder ──────────────────────────────────────────────────
+
+    /**
+     * Search kits across every case. opts.filter: 'open' (default) |
+     * 'closed' (dispositioned or destroyed) | 'all'. opts.q matches case
+     * number, kit identifiers, laboratory and status. Victim details are
+     * neither searched nor returned. Open kits first, then by next due date.
+     */
+    function findKits(opts) {
+        opts = opts || {};
+        const rules = opts.rules || getRules();
+        const today = ymd(opts.today || new Date());
+        const filter = KIT_FILTERS.some(f => f.v === opts.filter) ? opts.filter : 'open';
+        const terms = String(opts.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+        const out = [];
+        allKits(opts).forEach(k => {
+            const sum = kitSummary(k.kit, rules, today);
+            if (filter === 'open' && sum.state !== 'open') return;
+            if (filter === 'closed' && sum.state === 'open') return;
+            const kit = k.kit;
+            const statusLabel = label(STATUSES, kit.status);
+            if (terms.length) {
+                const hay = [k.caseNumber, sum.ref, kit.cosakNumber, kit.propertyBarcode, kit.labCaseNumber, kit.lab, statusLabel, sum.stateLabel]
+                    .join(' ').toLowerCase();
+                if (!terms.every(t => hay.indexOf(t) !== -1)) return;
+            }
+            out.push({
+                caseNumber: k.caseNumber,
+                caseId: k.caseId,
+                evidenceId: k.item.id,
+                kitRef: sum.ref,
+                cosakNumber: kit.cosakNumber,
+                propertyBarcode: kit.propertyBarcode,
+                labCaseNumber: kit.labCaseNumber,
+                lab: kit.lab,
+                status: kit.status,
+                statusLabel,
+                locationLabel: label(LOCATIONS, kit.location),
+                state: sum.state,
+                stateLabel: sum.stateLabel,
+                dispositionDate: sum.dispositionDate,
+                next: sum.next ? { rule: sum.next.rule, label: sum.next.label, due: sum.next.due, state: sum.next.state, daysLeft: sum.next.daysLeft } : null,
+                overdue: sum.overdue,
+                awaitingResults: sum.awaitingResults,
+                lastContact: sum.lastNotified ? sum.lastNotified.date : '',
+            });
+        });
+        const rank = (r) => (r.state === 'open' ? 0 : 1);
+        out.sort((a, b) => (rank(a) - rank(b))
+            || ((a.next ? a.next.due : '9999') < (b.next ? b.next.due : '9999') ? -1 : (a.next ? a.next.due : '9999') > (b.next ? b.next.due : '9999') ? 1 : 0)
+            || (a.caseNumber < b.caseNumber ? -1 : a.caseNumber > b.caseNumber ? 1 : 0));
+        return out;
     }
 
     // ── Supervisor Link (PII-free) ──────────────────────────────────
@@ -558,9 +655,12 @@
                     labSubmitted: d.labSubmitted || undefined,
                     labReceived: d.labReceived || undefined,
                     resultsReceived: d.resultsReceived || undefined,
+                    labReturned: d.labReturned || undefined,
                     destructionEligible: d.destructionEligible || undefined,
                     destroyed: d.destroyed || undefined,
                 },
+                // State and date only - never the free-text reason.
+                disposition: { state: sum.stateLabel, date: sum.dispositionDate || undefined },
                 deadlines: sum.deadlines.map(x => ({ rule: x.rule, label: x.label, due: x.due, state: x.state, late: x.late || undefined, info: x.info || undefined })),
                 next: sum.next ? { rule: sum.next.rule, label: sum.next.label, due: sum.next.due, state: sum.next.state } : undefined,
                 overdue: sum.overdue,
@@ -591,7 +691,9 @@
         push(iso(kit.dates.labSubmitted), 'Kit submitted to lab', 'major');
         push(iso(kit.dates.labReceived), 'Kit received by lab');
         push(iso(kit.dates.resultsReceived), 'Kit results received', 'major');
+        push(iso(kit.dates.labReturned), 'Kit returned from lab');
         push(iso(kit.dates.destroyed), 'Kit destroyed', 'major');
+        if (kit.disposition.state === 'dispositioned') push(iso(kit.disposition.date), 'Kit dispositioned', 'major');
         kit.notifications.forEach(n => {
             const at = n.at ? new Date(n.at) : null;
             const date = at && !isNaN(at.getTime()) ? at.toISOString() : '';
@@ -649,7 +751,7 @@
         const merged = prev ? JSON.parse(JSON.stringify(prev)) : normalizeKit({});
         fields = fields || {};
         Object.keys(fields).forEach(k => {
-            if (k === 'dates' || k === 'victim') merged[k] = Object.assign({}, merged[k], fields[k] || {});
+            if (k === 'dates' || k === 'victim' || k === 'disposition') merged[k] = Object.assign({}, merged[k], fields[k] || {});
             else if (k !== 'history' && k !== 'notifications') merged[k] = fields[k];
         });
         const kit = normalizeKit(merged);
@@ -664,6 +766,9 @@
             track('status', label(STATUSES, prev.status), label(STATUSES, kit.status), 'Status');
             track('location', label(LOCATIONS, prev.location), label(LOCATIONS, kit.location), 'Location');
             DATE_FIELDS.forEach(f => track('dates.' + f.v, prev.dates[f.v], kit.dates[f.v], f.l));
+            track('disposition', label(DISPOSITIONS, prev.disposition.state), label(DISPOSITIONS, kit.disposition.state), 'Disposition');
+            track('disposition.date', prev.disposition.date, kit.disposition.date, 'Disposition date');
+            track('disposition.reason', prev.disposition.reason, kit.disposition.reason, 'Disposition reason');
         } else {
             kit.history.push({ at: now, by, field: 'created', from: '', to: label(STATUSES, kit.status), label: 'Kit added' });
         }
@@ -746,6 +851,9 @@
 
     function taskTitle(dl, kit) { return dl.label + ' — ' + kitRef(kit); }
 
+    /** completedBy on tasks VIPER closed because the kit was dispositioned. */
+    const DISPO_BY = 'VIPER (kit dispositioned)';
+
     function taskNotes(dl, kit) {
         const lines = ['Sexual assault kit deadline (added by VIPER). Due ' + dl.due + '.'];
         if (dl.rule === 'notify90' || dl.rule === 'resultsNotify' || dl.rule === 'destruction60') {
@@ -782,6 +890,15 @@
             openRules.add(dl.rule);
             const exact = ruleTasks.find(t => t.sak.due === dl.due);
             if (exact) {
+                // VIPER closed it only because the kit was dispositioned; the
+                // kit is open again, so the reminder is owed again.
+                if (exact.completed && exact.completedBy === DISPO_BY) {
+                    exact.completed = false;
+                    exact.completedAt = null;
+                    delete exact.completedBy;
+                    exact.updatedAt = now;
+                    changed = true;
+                }
                 if (!exact.completed && exact.title !== taskTitle(dl, kit)) { exact.title = taskTitle(dl, kit); changed = true; }
                 // other open tasks for this rule are stale duplicates
                 ruleTasks.forEach(t => {
@@ -817,11 +934,12 @@
         });
 
         // Rules that are met, closed or no longer apply: finish their open tasks.
+        const why = kit.disposition.state === 'dispositioned' ? DISPO_BY : 'VIPER (requirement met)';
         mine.forEach(t => {
             if (t.completed || openRules.has(t.sak.rule)) return;
             t.completed = true;
             t.completedAt = now;
-            t.completedBy = 'VIPER (requirement met)';
+            t.completedBy = why;
             changed = true;
         });
 
@@ -881,17 +999,18 @@
     return {
         // vocab
         STATUSES, LOCATIONS, REPORTING, METHODS, OUTCOMES, KINDS, DATE_FIELDS, STATUS_DATE,
+        DISPOSITIONS, KIT_FILTERS, KIT_STATE_LABEL,
         DEFAULT_LABS, DEFAULT_RULES, RULE_LABELS, KIND_RULE, EVENT, label,
         // dates
         ymd, addDays, diffDays,
         // settings
         setStorage, setPersistHook, getRules, saveRules, getLabs, saveLabs, currentUser,
         // kit
-        normalizeKit, kitRef, isSak, ruleKind,
+        normalizeKit, kitRef, isSak, kitState, ruleKind,
         // rules
         computeDeadlines, nextDeadline, kitSummary, isOpen,
         // reads
-        allKits, getKit, listAlerts, agendaItems, complianceStats, supervisorKits, activityEvents,
+        allKits, getKit, listAlerts, agendaItems, complianceStats, findKits, supervisorKits, activityEvents,
         // writes
         saveKit, logNotification, syncTasks, syncAll, removeKitTasks,
         noticeTemplate,

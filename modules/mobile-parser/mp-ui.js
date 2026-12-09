@@ -21,7 +21,7 @@
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-    const KIND_ICON = { contact: '👤', message: '💬', call: '📞', location: '📍', wifi: '📶', media: '🖼️', account: '🔑', app: '📦' };
+    const KIND_ICON = { contact: '👤', message: '💬', call: '📞', location: '📍', wifi: '📶', media: '🖼️', appdata: '🧩', account: '🔑', app: '📦' };
 
     // Column widths; `kind.col` overrides `col`.
     const WIDTHS = {
@@ -31,6 +31,7 @@
         ssid: 'minmax(150px,1fr)', bssid: '150px', security: '120px', lastSeen: '172px',
         type: '130px', created: '172px', size: '86px', pkg: 'minmax(180px,1fr)', version: '120px',
         'account.service': 'minmax(140px,260px)', account: 'minmax(160px,1fr)',
+        app: 'minmax(110px,180px)', category: 'minmax(110px,170px)', title: 'minmax(200px,2fr)', detail: 'minmax(160px,1.4fr)',
     };
 
     const LEGACY_KEY = 'viperMobileParserLegacyTabs';
@@ -61,7 +62,7 @@
             let s = {};
             try { s = JSON.parse(sessionStorage.getItem(this._stateKey()) || '{}') || {}; } catch (_) { s = {}; }
             return { extId: s.extId || null, view: s.view || 'overview', kind: s.kind || null, q: '', filter: '',
-                     person: null, day: null, selId: null, showEmpty: false, classic: false, thread: null, dockTab: 'rec' };
+                     person: null, day: null, cat: '', selId: null, showEmpty: false, classic: false, thread: null, dockTab: 'rec' };
         }
         _msgMode() { try { return localStorage.getItem(MSG_MODE_KEY) === 'list' ? 'list' : 'convo'; } catch (_) { return 'convo'; } }
         _isConvo() { return this.st.view === 'list' && this.st.kind === 'message' && this._msgMode() === 'convo'; }
@@ -200,7 +201,7 @@
 
         _resetList(view) {
             this.st.view = view || this.st.view;
-            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false; this.st.thread = null;
+            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false; this.st.thread = null; this.st.cat = '';
             this._saveState();
         }
 
@@ -520,7 +521,7 @@
                 by[k] = r.records || [];
             }
             const kinds = Object.keys(by);
-            if (!kinds.length) { slot.textContent = 'The importer for this extraction reads no timed records (messages, calls or locations).'; return; }
+            if (!kinds.length) { slot.textContent = 'The importer for this extraction reads no timed records (messages, calls, locations or app records).'; return; }
             const act = ad.activityByDay(by);
             if (!act.days.length) { slot.textContent = `No record in ${kinds.map(k => ad.KINDS[k].label).join(', ')} has a usable time.`; return; }
             const days = act.days.slice(-DAYS_SHOWN);
@@ -555,6 +556,7 @@
                         <span class="mp-sub" data-mp-listcount>Loading…</span>
                         ${kind === 'message' ? this._segHtml() : ''}
                         ${kind === 'media' && this._galSegHtml ? this._galSegHtml() : ''}
+                        ${kind === 'appdata' ? '<select class="mp-catsel" data-mp-cat title="Show one category"><option value="">All categories</option></select>' : ''}
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter this list" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
                         ${chips}
                         <span class="mp-sub" data-mp-hiddencols></span>
@@ -589,8 +591,22 @@
                 this._paintDock(ad.insightsFor(kind, [], ext, res.notes));
                 return;
             }
+            this._fillCats();
             this._applyFilter();
             this._paintDock(ad.insightsFor(kind, this._all, ext, res.notes));
+        }
+
+        /** Category choices for App records: every category in the list, with its count. */
+        _fillCats() {
+            const sel = this._q('[data-mp-cat]');
+            if (!sel) { this.st.cat = ''; return; }
+            const counts = new Map();
+            for (const r of this._all) { const c = r.category || ''; counts.set(c, (counts.get(c) || 0) + 1); }
+            const cats = Array.from(counts.keys()).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+            const val = (c) => c || '__none__';
+            if (this.st.cat && !counts.has(this.st.cat === '__none__' ? '' : this.st.cat)) this.st.cat = '';
+            sel.innerHTML = `<option value="">All categories (${this._all.length.toLocaleString()})</option>`
+                + cats.map(c => `<option value="${esc(val(c))}" ${val(c) === this.st.cat ? 'selected' : ''}>${esc(c || 'No category recorded')} (${counts.get(c).toLocaleString()})</option>`).join('');
         }
 
         _chipsHtml() {
@@ -824,7 +840,7 @@
             el.innerHTML = `
                 <div class="mp-chat-h">
                     <div class="mp-chat-h1"><b class="mp-grow mp-break">${esc(t.label)}</b>${prov.vendor ? this._chip(prov.vendor, prov.vendorLabel) : ''}</div>
-                    <div class="mp-sub mp-break">${group || t.people.length > 3 ? esc(t.people.join(', ')) + ' · ' : ''}${N.toLocaleString()} message${N === 1 ? '' : 's'}${services.length ? ' · ' + esc(services.join(', ')) : ''} · ${esc(range)}${fl ? ` · 🚩 ${fl} flagged` : ''}${w.to - w.from < N ? ` · showing ${(w.to - w.from).toLocaleString()}` : ''}</div>
+                    <div class="mp-sub mp-break">${(group || t.people.length > 3 || (t.title && t.people.join(', ') !== t.title)) && t.people.length ? esc(t.people.join(', ')) + ' · ' : ''}${N.toLocaleString()} message${N === 1 ? '' : 's'}${services.length ? ' · ' + esc(services.join(', ')) : ''} · ${esc(range)}${fl ? ` · 🚩 ${fl} flagged` : ''}${w.to - w.from < N ? ` · showing ${(w.to - w.from).toLocaleString()}` : ''}</div>
                 </div>
                 <div class="mp-chat-scroll" data-mp-chatscroll tabindex="-1">${h}</div>`;
             const sc = el.querySelector('[data-mp-chatscroll]');
@@ -867,7 +883,9 @@
             const q = this.st.filter.trim().toLowerCase();
             const pk = this.st.person && this.st.person.key;
             const day = this.st.day;
-            this._rows = this._all.filter(r => (!q || r.search.indexOf(q) >= 0) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day));
+            const cat = this._listKind === 'appdata' ? (this.st.cat || '') : '';
+            this._rows = this._all.filter(r => (!q || r.search.indexOf(q) >= 0) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day)
+                && (!cat || (cat === '__none__' ? !r.category : r.category === cat)));
             const cnt = this._q('[data-mp-listcount]');
             if (cnt) cnt.textContent = this._rows.length === this._all.length
                 ? `${this._all.length.toLocaleString()} record${this._all.length === 1 ? '' : 's'}`
@@ -1159,7 +1177,7 @@
         _openKind(kind) {
             this.st.view = 'list';
             this.st.kind = kind;
-            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false;
+            this.st.filter = ''; this.st.person = null; this.st.day = null; this.st.selId = null; this.st.showEmpty = false; this.st.cat = '';
             this._saveState();
             this._paintNav();
             this._paintMain();
@@ -1248,7 +1266,7 @@
                 case 'day': {
                     const day = b.getAttribute('data-day');
                     const counts = (this._dayCounts && this._dayCounts.get(day)) || {};
-                    const kind = ['message', 'call', 'location'].filter(k => counts[k]).sort((a, c) => counts[c] - counts[a])[0] || 'message';
+                    const kind = A().TIMED_KINDS.filter(k => counts[k]).sort((a, c) => counts[c] - counts[a])[0] || 'message';
                     this._openKind(kind);
                     this.st.day = day;
                     this._paintMain();
@@ -1360,6 +1378,7 @@
         _onChange(e) {
             const t = e.target;
             if (t.matches && t.matches('[data-mp-ext]')) this._selectExt(t.value);
+            else if (t.matches && t.matches('[data-mp-cat]')) { this.st.cat = t.value; this.st.selId = null; this._applyFilter(); }
             else if (t.matches) this._onChangeExt(e);
         }
 

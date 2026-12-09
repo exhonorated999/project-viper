@@ -46,6 +46,7 @@
         { id: 'communications', label: 'Communications',    hint: 'who did they talk to?',     kinds: ['message', 'call'] },
         { id: 'places',         label: 'Places',            hint: 'where were they?',          kinds: ['location', 'wifi'] },
         { id: 'media',          label: 'Media',             hint: 'what pictures and video?',  kinds: ['media'] },
+        { id: 'apps',           label: 'App data',          hint: 'what did the apps keep?',   kinds: ['appdata'] },
         { id: 'device',         label: 'Device & accounts', hint: 'what is this device?',      kinds: ['account', 'app'] },
     ];
 
@@ -57,11 +58,12 @@
         location: { label: 'Locations',      one: 'location',     many: 'locations',     group: 'places',         cb: 'locations', cbFlag: 'locations', dp: null,           dpFlag: null },
         wifi:     { label: 'Wi-Fi networks', one: 'Wi-Fi network', many: 'Wi-Fi networks', group: 'places',     cb: 'wifi',      cbFlag: 'wifi',      dp: 'wifiNetworks', dpFlag: 'wifiNetworks' },
         media:    { label: 'Photos & media', one: 'media file',   many: 'media files',   group: 'media',          cb: 'media',     cbFlag: 'media',     dp: 'media',        dpFlag: 'media' },
+        appdata:  { label: 'App records',    one: 'app record',   many: 'app records',   group: 'apps',           cb: 'appdata',   cbFlag: 'appdata',   dp: 'appRecords',   dpFlag: 'appRecords' },
         account:  { label: 'Accounts',       one: 'account',      many: 'accounts',      group: 'device',         cb: 'accounts',  cbFlag: 'accounts',  dp: null,           dpFlag: null },
         app:      { label: 'Installed apps', one: 'app',          many: 'apps',          group: 'device',         cb: 'apps',      cbFlag: 'apps',      dp: 'apps',         dpFlag: 'apps' },
     };
-    const KIND_ORDER = ['contact', 'message', 'call', 'location', 'wifi', 'media', 'account', 'app'];
-    const TIMED_KINDS = ['message', 'call', 'location'];
+    const KIND_ORDER = ['contact', 'message', 'call', 'location', 'wifi', 'media', 'appdata', 'account', 'app'];
+    const TIMED_KINDS = ['message', 'call', 'location', 'appdata'];
 
     // List columns per kind (the Source chip is always added last by the UI).
     const COLUMNS = {
@@ -71,6 +73,7 @@
         location: [['when', 'When'], ['lat', 'Lat'], ['lon', 'Lon'], ['accuracy', 'Accuracy'], ['label', 'Label']],
         wifi:     [['ssid', 'SSID'], ['bssid', 'BSSID'], ['security', 'Security'], ['lastSeen', 'Last seen']],
         media:    [['name', 'Name'], ['type', 'Type'], ['created', 'Created'], ['size', 'Size']],
+        appdata:  [['when', 'When'], ['app', 'App'], ['category', 'Category'], ['title', 'Title or value'], ['detail', 'Detail']],
         app:      [['name', 'Name'], ['pkg', 'Package or bundle id'], ['version', 'Version']],
         account:  [['service', 'Service'], ['account', 'Account name']],
     };
@@ -196,7 +199,7 @@
         const n = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
         const counts = {
             contact: n(c.contacts), message: n(c.sms), call: n(c.calls), location: n(c.locations),
-            wifi: n(c.wifi), media: n(c.media), account: n(c.accounts), app: n(c.apps),
+            wifi: n(c.wifi), media: n(c.media), appdata: n(c.appdata), account: n(c.accounts), app: n(c.apps),
         };
         const sourcePath = vendor === 'graykey'
             ? (imp.originalSourcePath || (imp.graykey && imp.graykey.sourcePath) || '')
@@ -229,6 +232,7 @@
             media: Array.isArray(imp.media) ? imp.media.length
                 : ((typeof st.photos === 'number' || typeof st.videos === 'number') ? (st.photos || 0) + (st.videos || 0) : null),
             account: null,                           // no accounts table in either format
+            appdata: dpx ? len(imp.appRecords, 'appRecords') : null, // DPX app data entities; CSV exports carry none VIPER reads
             app: len(imp.apps, 'apps'),
         };
         const di = imp.deviceInfo || {};
@@ -447,6 +451,29 @@
                     search: searchText(cells),
                 });
             }
+        } else if (kind === 'appdata') {
+            for (const r of (data.records || [])) {
+                if (!r || r.id == null || r.id === '') continue;
+                const time = utcTime(r.timestamp);
+                const title = trim(r.title), url = trim(r.url), text = trim(r.text);
+                const head = title || url || text;
+                const detail = head === title && url ? url : (text && text !== head ? text : '');
+                const cells = { when: time ? time.display : '', app: trim(r.app), category: trim(r.category), title: preview(head, 200), detail: preview(detail, 200) };
+                const fields = [['App', trim(r.app)], ['Package or bundle id', trim(r.appId)], ['Category', trim(r.category)]];
+                for (const f of (Array.isArray(r.fields) ? r.fields : [])) if (Array.isArray(f)) fields.push([str(f[0]), trim(f[1]), str(f[2] || '')]);
+                if (time) fields.push([(trim(r.timeLabel) || 'Time') + ' (UTC)', time.display, trim(r.timeNote) || 'Converted to UTC by VIPER from the value stored in the database (shown above, as stored)']);
+                const member = trim(r.member);
+                const loc = (member || r.table) ? _cbLocator({ record: { member, table: trim(r.table), rowid: r.rowid != null ? r.rowid : null }, memberHints: member ? [member] : [] })
+                    : _cbLocator(null);
+                out.push({
+                    recordId: 'appdata:' + r.id, kind, cells, time, src: r,
+                    category: trim(r.category),
+                    fields, raw: rawOf(r, ['fields']), person: '', personKey: '',
+                    provenance: prov(loc),
+                    flag: { section: 'appdata', key: String(r.id) },
+                    search: searchText(cells, text + ' ' + url + ' ' + trim(r.appId)),
+                });
+            }
         }
         return out;
     }
@@ -523,9 +550,11 @@
                 out.push({
                     recordId: 'message:' + (trim(m.uid) || m.no), kind, cells, time, src: m,
                     threadKey: m.chatUuid ? 'chat:' + m.chatUuid : personKeyOf(m.address),
+                    threadTitle: trim(m.chatTitle),
                     text: body, dir: dir === 'unknown' ? '' : dir, attachments: att,
                     fields: [['Direction', dirLabel(dir)], ['Address', trim(m.address)],
                              ['Contact name', name, name ? 'matched by VIPER on the last 10 digits of the number' : ''],
+                             ['Chat (as named by DataPilot)', trim(m.chatTitle)], ['Chat style', trim(m.chatStyle)],
                              ['Subject', trim(m.subject)], ['Text', body], ['Read', m.isRead === true ? 'Yes' : m.isRead === false ? 'No' : ''],
                              ['Deleted (as marked by DataPilot)', m.isDeleted ? 'Yes' : ''], ['Attachments', att ? String(att) : '']],
                     raw: rawOf(m), person, personKey: personKeyOf(m.address),
@@ -616,8 +645,56 @@
                     search: searchText(cells),
                 });
             }
+        } else if (kind === 'appdata') {
+            for (const r of (imp.appRecords || [])) {
+                if (!r) continue;
+                const f = (r.fields && typeof r.fields === 'object') ? r.fields : {};
+                const keys = Object.keys(f);
+                const tk = trim(r._timeKey);
+                const rawT = tk ? str(f[tk]).split('\n')[0].trim() : '';
+                let time = null;
+                if (r.time) {
+                    const ms = Date.parse(r.time);
+                    if (/\(UTC\)/i.test(tk) || !rawT) {
+                        time = isFinite(ms) ? utcTime(ms) : null;
+                        if (time) {
+                            time.raw = rawT || r.time;
+                            time.basisLabel = /\(UTC\)/i.test(tk) ? 'UTC — DataPilot marks this field "(UTC)"' : 'UTC — worked out by VIPER\'s DataPilot reader from the device-local time';
+                        }
+                    } else time = deviceLocalTime(rawT, r.time);
+                }
+                const title = dpAppRecordTitle(r);
+                const urlKey = keys.find(k => /^url$/i.test(k) && trim(f[k]));
+                const url = urlKey ? str(f[urlKey]).split('\n')[0].trim() : '';
+                const firstOther = keys.map(k => str(f[k]).split('\n')[0].trim())
+                    .find(x => x && x !== title && x !== rawT && !/^\d+$/.test(x) && !/^Local Path:/i.test(x)) || '';
+                const detail = url && url !== title ? url : firstOther;
+                const cells = { when: time ? time.display : '', app: trim(r.app), category: trim(r.group), title: preview(title, 200), detail: preview(detail, 200) };
+                const fields = [['App', trim(r.app)], ['Category (DataPilot group)', trim(r.group)]];
+                for (const k of keys) fields.push([k, str(f[k]), k === tk ? 'the time VIPER uses for this record' : '']);
+                out.push({
+                    recordId: 'appdata:' + (trim(r.uid) || r.no), kind, cells, time, src: r,
+                    category: trim(r.group),
+                    fields, raw: rawOf(r, ['fields']), person: '', personKey: '',
+                    provenance: prov('appRecords', r),
+                    flag: { section: 'appRecords', key: trim(r.uid) || String(r.no) },
+                    search: searchText(cells, keys.map(k => str(f[k])).join(' ')),
+                });
+            }
         }
         return out;
+    }
+
+    /** The line that names a DataPilot app data record (same order as DataPilot's own Artifacts view). */
+    function dpAppRecordTitle(r) {
+        const f = (r && r.fields) || {};
+        const keys = Object.keys(f);
+        const pick = (re) => { const k = keys.find(x => re.test(x) && str(f[x]).trim()); return k ? str(f[k]) : ''; };
+        const v = pick(/^title\d*$/i) || pick(/^(search|query)$/i) || pick(/^url$/i) || pick(/^snippet$/i) ||
+            pick(/^(note|counterparty|username|name|account)$/i) ||
+            (f.Latitude && f.Longitude ? f.Latitude + ', ' + f.Longitude : '') ||
+            keys.map(k => str(f[k])).find(x => x && !/^\d+$/.test(x) && !/^Local Path:/i.test(x)) || '';
+        return str(v).split('\n')[0].trim().slice(0, 160) || ((r && r.group) || 'App record');
     }
 
     // ─── device summary ─────────────────────────────────────────────────
@@ -823,8 +900,12 @@
             }
             t.people = Array.from(tally.values()).sort((a, b) => b.n - a.n)
                 .map(e => Array.from(e.forms.entries()).sort((a, b) => b[1] - a[1])[0][0]);
-            t.label = t.people.length > 3 ? `${t.people.slice(0, 3).join(', ')} +${t.people.length - 3}`
-                : t.people.length ? t.people.join(', ') : '(no address recorded)';
+            const peopleLabel = t.people.length > 3 ? `${t.people.slice(0, 3).join(', ')} +${t.people.length - 3}`
+                : t.people.length ? t.people.join(', ') : '';
+            // The tool's own chat name (DataPilot group chats) leads when it recorded one.
+            const titled = t.records.find(r => trim(r.threadTitle));
+            t.title = titled ? trim(titled.threadTitle) : '';
+            t.label = t.title || peopleLabel || '(no address recorded)';
             t.count = t.records.length;
             t.last = t.records[t.records.length - 1];
             out.push(t);

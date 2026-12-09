@@ -148,6 +148,54 @@ ok('DP flag sections', dp.message[0].flag.section === 'messages' && dp.call[0].f
 ok('DP rows carry the DP chip and the engine row', [].concat(dp.contact, dp.message, dp.call, dp.media, dp.app).every(r => r.provenance.chip === 'DP' && r.src));
 ok('DP call without uid falls back to no for the record id', dp.call[0].recordId === 'call:11');
 
+// ─── app records (DataPilot appRecords + VIPER's own app data surface) ──
+console.log('app records');
+ok('App records kind: own nav group, timed, both engines', A.KINDS.appdata && A.KINDS.appdata.group === 'apps' && A.GROUPS.some(g => g.id === 'apps' && g.kinds.includes('appdata'))
+    && A.TIMED_KINDS.includes('appdata') && A.KIND_ORDER.includes('appdata') && A.KINDS.appdata.dpFlag === 'appRecords' && A.KINDS.appdata.cbFlag === 'appdata');
+ok('DP CSV: app records not parsed (null), DPX without the list: not parsed', A.coverage(sDp, 'appdata').state === 'not-parsed'
+    && A.coverage(A.summarizeDatapilot(Object.assign({}, dpImp, { format: 'dpx' })), 'appdata').state === 'not-parsed');
+const dpxImp = Object.assign({}, dpImp, { format: 'dpx', appRecords: [
+    { no: 1, uid: 'app_E1', app: 'Chrome', group: 'Searches', time: '2026-01-05T17:00:00.000Z', _timeKey: 'Date', fields: { 'Search': 'weather tomorrow', 'Date': '2026-01-05 10:00:00', 'URL': 'https://search.example/?q=weather' } },
+    { no: 2, uid: 'app_E2', app: 'Notes', group: 'Notes', time: '2026-01-06T01:02:03.000Z', _timeKey: 'Modified (UTC)', fields: { 'Title': 'Shopping', 'Modified (UTC)': '2026-01-06 01:02:03' } },
+    { no: 3, uid: '', app: 'Maps', group: '', time: '', _timeKey: '', fields: { 'Latitude': '39.1', 'Longitude': '-104.2' } },
+] });
+const sDpx = A.summarizeDatapilot(dpxImp);
+ok('DPX counts app records', A.coverage(sDpx, 'appdata').state === 'imported' && sDpx.counts.appdata === 3);
+const dpa = A.datapilotRecords('appdata', dpxImp, { summary: sDpx });
+ok('DP app records: one per record, DP chip, engine row kept', dpa.length === 3 && dpa.every(r => r.provenance.chip === 'DP' && r.src && r.kind === 'appdata'));
+ok('DP app record flag key matches DataPilot\'s own (appRecords, uid else no)', dpa[0].flag.section === 'appRecords' && dpa[0].flag.key === 'app_E1' && dpa[2].flag.key === '3');
+ok('DP title follows DataPilot\'s order (search before URL)', dpa[0].cells.title === 'weather tomorrow' && dpa[0].cells.detail === 'https://search.example/?q=weather', dpa[0].cells);
+ok('DP device-local time shown as stored, UTC derived separately', dpa[0].time.display === '2026-01-05 10:00:00' && dpa[0].time.basis === 'device-local' && dpa[0].time.derivedUtc === '2026-01-05 17:00:00 UTC');
+ok('DP "(UTC)" field is UTC with that basis named', dpa[1].time.basis === 'utc' && /\(UTC\)/.test(dpa[1].time.basisLabel) && dpa[1].time.display === '2026-01-06 01:02:03 UTC');
+ok('DP record with no time has none (not invented)', dpa[2].time === null && dpa[2].cells.when === '' && dpa[2].cells.title === '39.1, -104.2');
+ok('DP every stored field is listed, the time field is marked', dpa[0].fields.some(f => f[0] === 'Search' && f[1] === 'weather tomorrow') && dpa[0].fields.some(f => f[0] === 'Date' && /time VIPER uses/.test(f[2])));
+ok('DP category is the DataPilot group; empty stays empty', dpa[0].category === 'Searches' && dpa[2].category === '');
+ok('DP app records are searchable by any field', dpa[0].search.includes('search.example') && dpa[1].search.includes('shopping'));
+const cbApp = { records: [
+    { id: 'chrome:v:5', app: 'Chrome', appId: 'com.android.chrome', category: 'Web history', title: 'Example Domain', url: 'https://example.test/', timestamp: T0, timeLabel: 'Visit time',
+      fields: [['visit_time (as stored, microseconds since 1601-01-01 UTC)', '13412345678000000']], member: 'app_chrome/Default/History', table: 'visits', rowid: 5 },
+    { id: 'chrome:s:1', app: 'Chrome', category: 'Web search', title: 'pizza near me', timestamp: null, member: 'app_chrome/Default/History', table: 'keyword_search_terms' },
+    { id: '', app: 'x' }, null,
+] };
+const cba = A.cellebriteRecords('appdata', cbApp, { summary: sCb });
+ok('CB app data: rows without an id are skipped', cba.length === 2);
+ok('CB app data: locator is member › table › row', cba[0].provenance.locator === 'app_chrome/Default/History › visits › row 5' && cba[0].provenance.chip === 'GK');
+ok('CB app data: row not recorded is said', /not recorded/.test(cba[1].provenance.locator));
+ok('CB app data: title then URL as detail; stored value kept beside the UTC conversion', cba[0].cells.title === 'Example Domain' && cba[0].cells.detail === 'https://example.test/'
+    && cba[0].fields.some(f => /as stored/.test(f[0]) && f[1] === '13412345678000000') && cba[0].fields.some(f => f[0] === 'Visit time (UTC)' && /Converted to UTC by VIPER/.test(f[2])));
+ok('CB app data: no time → none', cba[1].time === null && cba[1].cells.when === '');
+ok('CB app data: flag section appdata, key = id', cba[0].flag.section === 'appdata' && cba[0].flag.key === 'chrome:v:5' && cba[0].recordId === 'appdata:chrome:v:5');
+ok('CB counts.appdata missing → not parsed; 0 → zero', A.coverage(sCb, 'appdata').state === 'not-parsed'
+    && A.coverage(A.summarizeCellebrite(Object.assign({}, cbImp, { counts: { appdata: 0 } })), 'appdata').state === 'zero');
+ok('app records count in the activity by day', A.activityByDay({ appdata: dpa }).days.length === 2);
+const chatThreads = A.threadsOf(A.datapilotRecords('message', Object.assign({}, dpImp, { messages: [
+    { no: 1, uid: 'g1', chatUuid: 'C1', chatTitle: 'Weekend plans', timestamp: '2026-01-02 08:00:00', timestampIso: '2026-01-02T15:00:00Z', direction: 'Received', address: '5550100003', text: 'a' },
+    { no: 2, uid: 'g2', chatUuid: 'C1', chatTitle: 'Weekend plans', timestamp: '2026-01-02 08:01:00', timestampIso: '2026-01-02T15:01:00Z', direction: 'Received', address: '5550100004', text: 'b' },
+    { no: 3, uid: 'g3', chatUuid: 'C2', chatTitle: '', timestamp: '2026-01-02 08:02:00', timestampIso: '2026-01-02T15:02:00Z', direction: 'Received', address: '5550100005', text: 'c' },
+] }), { summary: sDp }));
+ok('DataPilot chat name leads the conversation label; people kept', chatThreads.find(t => t.key === 'chat:C1').label === 'Weekend plans' && chatThreads.find(t => t.key === 'chat:C1').people.length === 2);
+ok('no chat name → people label', chatThreads.find(t => t.key === 'chat:C2').label === '5550100005' && chatThreads.find(t => t.key === 'chat:C2').title === '');
+
 // ─── messages as conversations ──────────────────────────────────────────
 console.log('conversations');
 ok('CB message carries full text, direction and attachment count', recs.message[0].text === 'hello' && recs.message[0].dir === 'in' && recs.message[1].dir === 'out' && recs.message[0].attachments === 0);

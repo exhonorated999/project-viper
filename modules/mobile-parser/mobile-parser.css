@@ -349,6 +349,15 @@ body.light-mode .mp-modal {
     outline: none;
 }
 .mp-filter:focus { border-color: var(--mp-accent); }
+.mp-catsel {
+    max-width: 240px;
+    padding: 3px 6px;
+    font-size: 12px;
+    background: var(--mp-bg);
+    color: var(--mp-text);
+    border: 1px solid var(--mp-line);
+    border-radius: 5px;
+}
 .mp-fchip {
     display: inline-flex;
     align-items: center;

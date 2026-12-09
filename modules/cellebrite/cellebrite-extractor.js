@@ -138,6 +138,14 @@ const TARGET_FILES = [
     { kind: 'ios-chrome-history', match: 'regex', multi: true,
       re: /^private\/var\/mobile\/Containers\/Data\/Application\/([0-9A-Fa-f-]{36})\/Library\/Application Support\/Google\/Chrome\/(Default|Profile \d+)\/History(-wal|-shm|-journal)?$/,
       dest: (m) => path.join('appdata', 'ios', m[1], m[2].replace(/\s+/g, '_'), 'History' + (m[3] || '')) },
+    // Device activity (CoreDuet knowledge store), Notes, Maps history.
+    ...iosDb('ios-knowledgec', 'private/var/mobile/Library/CoreDuet/Knowledge/knowledgeC.db'),
+    { kind: 'ios-notes', match: 'regex', multi: true,
+      re: /^private\/var\/mobile\/(?:Containers\/Shared\/AppGroup\/([0-9A-Fa-f-]{36})|Library\/Notes)\/NoteStore\.sqlite(-wal|-shm|-journal)?$/,
+      dest: (m) => path.join('appdata', 'ios', 'notes', m[1] || 'Library', 'NoteStore.sqlite' + (m[2] || '')) },
+    { kind: 'ios-maps-sync', match: 'regex', multi: true,
+      re: /^private\/var\/mobile\/Containers\/Shared\/AppGroup\/([0-9A-Fa-f-]{36})\/Maps\/(MapsSync_[0-9.]+)(-wal|-shm|-journal)?$/,
+      dest: (m) => path.join('appdata', 'ios', 'maps', m[1], m[2] + (m[3] || '')) },
     { kind: 'ios-wifi-known',    match: 'exact', paths: ['private/var/preferences/com.apple.wifi.known-networks.plist'] },
     { kind: 'ios-wifi-legacy',   match: 'exact', paths: ['private/var/preferences/SystemConfiguration/com.apple.wifi.plist'] },
     { kind: 'ios-sysversion',    match: 'exact', paths: ['System/Library/CoreServices/SystemVersion.plist'] },
@@ -161,7 +169,7 @@ function iosDb(kind, p) {
 }
 
 // Kinds that can match MANY entries (kept as a list, never deduped).
-const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta', 'browser-history', 'ios-chrome-history', 'launcher-icons', 'ios-app-icon']);
+const MULTI_KINDS = new Set(['mms-parts', 'ios-app-info', 'ios-app-meta', 'browser-history', 'ios-chrome-history', 'launcher-icons', 'ios-app-icon', 'ios-notes', 'ios-maps-sync']);
 
 // Filename used inside extracted/ for each kind. For 'mms-parts' prefix
 // matches we preserve the relative path under 'mms_parts/'.

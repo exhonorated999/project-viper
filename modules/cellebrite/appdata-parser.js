@@ -1,6 +1,7 @@
 /**
  * Cellebrite / GrayKey — app data (browser history, searches, bookmarks,
- * downloads) read from databases the extractor pulled out of the phone.
+ * downloads; iOS device activity from knowledgeC, Notes, Maps history) read
+ * from databases the extractor pulled out of the phone.
  *
  *   parseAppData(extractedFiles, opts) → { records, sources, errors }
  *
@@ -559,10 +560,338 @@ function parseInstagramFiles(extractedFiles) {
     }
 }
 
+// ─── knowledgeC (iOS CoreDuet device activity) ──────────────────────────
+
+// Stream → [category label, where the app id is read from].
+const KC_STREAMS = {
+    '/app/usage': ['App in use', 'value'],
+    '/app/inFocus': ['App in focus', 'value'],
+    '/app/activity': ['App activity', 'value'],
+    '/app/webUsage': ['Web usage (Screen Time)', 'value'],
+    '/app/install': ['App install or removal', 'value'],
+    '/app/intents': ['App intent', 'source'],
+    '/app/relevantShortcuts': ['App shortcut', 'value'],
+    '/notification/usage': ['Notification', 'meta'],
+    '/device/isLocked': ['Device lock state', ''],
+    '/display/isBacklit': ['Screen backlight', ''],
+    '/device/isPluggedIn': ['Plugged in', ''],
+    '/device/batteryPercentage': ['Battery level', ''],
+    '/safari/history': ['Safari page (knowledgeC)', 'source'],
+    '/media/nowPlaying': ['Now playing', 'source'],
+    '/bluetooth/isConnected': ['Bluetooth connection', ''],
+    '/audio/outputRoute': ['Audio output route', ''],
+    '/event/tombstone': ['knowledgeC removal record', ''],
+    '/discoverability/signals': ['Discoverability signal', 'source'],
+};
+const KC_VALUE_NOTES = {
+    '/device/isLocked': 'As stored. 1 is generally read as locked, 0 as unlocked',
+    '/display/isBacklit': 'As stored. 1 is generally read as screen on, 0 as screen off',
+    '/device/isPluggedIn': 'As stored. 1 is generally read as plugged in, 0 as not plugged in',
+    '/bluetooth/isConnected': 'As stored. 1 is generally read as connected, 0 as disconnected',
+};
+// Structured-metadata key (text after "__") → label. Others keep the column name.
+const KC_META_LABELS = {
+    WEBDOMAIN: 'Web domain', WEBPAGEURL: 'Web page address', CONTENTDESCRIPTION: 'Content description',
+    ACTIVITYTYPE: 'Activity type', ITEMIDENTIFIER: 'Item identifier', ITEMRELATEDUNIQUEIDENTIFIER: 'Related item identifier',
+    USERACTIVITYREQUIREDSTRING: 'Activity string', USERACTIVITYUUID: 'Activity UUID', SUGGESTEDINVOCATIONPHRASE: 'Suggested phrase',
+    INTENTCLASS: 'Intent class', INTENTVERB: 'Intent verb', DIRECTION: 'Intent direction', INTENTHANDLINGSTATUS: 'Intent handling status',
+    INTENTTYPE: 'Intent type', DONATEDBYSIRI: 'Donated by Siri', DERIVEDINTENTIDENTIFIER: 'Derived intent identifier',
+    INTERACTIONIDENTIFIER: 'Interaction identifier', RELATEDCONTACTIDENTIFIERS: 'Related contact identifiers',
+    BUNDLEID: 'Bundle id', IDENTIFIER: 'Identifier', EVENTSTREAMNAME: 'Stream the removal covers',
+    USAGETYPE: 'Usage type', ISUSAGETRUSTED: 'Usage trusted', ISINSTALL: 'Is install',
+    TITLE: 'Title', ARTIST: 'Artist', ALBUM: 'Album', GENRE: 'Genre', DURATION: 'Duration', PLAYING: 'Playing',
+    NAME: 'Name', ADDRESS: 'Address', DEVICETYPE: 'Device type', PRODUCTID: 'Product id', PORTNAME: 'Port name', PORTTYPE: 'Port type',
+};
+const KC_SKIP_META = new Set(['Z_PK', 'Z_ENT', 'Z_OPT', 'ZMETADATAHASH']);
+const BUNDLE_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+){2,}$/;
+
+function _gmtLabel(sec) {
+    const n = _num(sec);
+    if (n == null) return 'no value';
+    const sign = n < 0 ? '-' : '+', a = Math.abs(n);
+    return `UTC${sign}${String(Math.floor(a / 3600)).padStart(2, '0')}:${String(Math.floor((a % 3600) / 60)).padStart(2, '0')}`;
+}
+/** Apple seconds → ms, but values before 1970 (placeholder dates) are left unconverted. */
+function _kcMs(v) {
+    const n = _num(v);
+    if (n == null || n === 0 || n < -APPLE_EPOCH_MS / 1000) return null;
+    return appleSecMs(n);
+}
+function _metaValue(v) {
+    if (v == null) return null;
+    if (Buffer.isBuffer(v) || v instanceof Uint8Array) return `binary value, ${v.length} bytes (not decoded)`;
+    return _raw(v);
+}
+
+function parseKnowledgeC(db, src, errors) {
+    const out = [];
+    const t = _tables(db);
+    const counts = { events: 0, syncRows: 0 };
+    if (!t.has('ZOBJECT')) { errors.push(`${src.member}: no ZOBJECT table`); return { records: out, counts }; }
+    const oc = _cols(db, 'ZOBJECT');
+    const hasSrc = t.has('ZSOURCE') && oc.has('ZSOURCE');
+    const sc = hasSrc ? _cols(db, 'ZSOURCE') : new Set();
+    const metaStmt = (t.has('ZSTRUCTUREDMETADATA') && oc.has('ZSTRUCTUREDMETADATA'))
+        ? db.prepare('SELECT * FROM ZSTRUCTUREDMETADATA WHERE Z_PK = ?') : null;
+    const sel = ['ZSTREAMNAME', 'ZSTARTDATE', 'ZENDDATE', 'ZCREATIONDATE', 'ZSECONDSFROMGMT', 'ZVALUESTRING', 'ZVALUEINTEGER', 'ZVALUEDOUBLE', 'ZSTRUCTUREDMETADATA']
+        .map(c => _sel(oc, 'o', c)).join(', ');
+    const srcSel = hasSrc ? `, ${_sel(sc, 's', 'ZBUNDLEID', 'SRC_BUNDLE')}, ${_sel(sc, 's', 'ZITEMID', 'SRC_ITEM')}, ${_sel(sc, 's', 'ZGROUPID', 'SRC_GROUP')}` : '';
+    const join = hasSrc ? 'LEFT JOIN ZSOURCE s ON s.Z_PK = o.ZSOURCE' : '';
+    const all = db.prepare(`SELECT o.rowid AS rid, ${sel}${srcSel} FROM ZOBJECT o ${join} ORDER BY o.rowid`).all();
+    const isSync = (r) => /^\/knowledge-sync-/.test(_text(r.ZSTREAMNAME));
+    const kept = all.filter(r => !isSync(r));
+    counts.syncRows = all.length - kept.length;
+    const rows = _cap(kept, `${src.member} ZOBJECT`, errors);
+    if (counts.syncRows) errors.push(`${src.member}: ${counts.syncRows} sync bookkeeping row(s) (/knowledge-sync-…) were not listed`);
+    for (const r of rows) {
+        const stream = _text(r.ZSTREAMNAME);
+        const def = KC_STREAMS[stream] || null;
+        const meta = {};
+        const metaFields = [];
+        if (metaStmt && r.ZSTRUCTUREDMETADATA != null) {
+            const m = metaStmt.get(r.ZSTRUCTUREDMETADATA);
+            if (m) for (const [k, v] of Object.entries(m)) {
+                if (KC_SKIP_META.has(k)) continue;
+                const val = _metaValue(v);
+                if (val == null || val === '') continue;
+                const key = k.includes('__') ? k.split('__').pop() : k;
+                meta[key] = val;
+                metaFields.push([`${KC_META_LABELS[key] || key} (ZSTRUCTUREDMETADATA.${k})`, val]);
+            }
+        }
+        const vs = _text(r.ZVALUESTRING);
+        let bundle = '';
+        if (def && def[1] === 'value' && BUNDLE_RE.test(vs)) bundle = vs;
+        else if (def && def[1] === 'meta' && meta.BUNDLEID) bundle = meta.BUNDLEID;
+        if (!bundle && BUNDLE_RE.test(_text(r.SRC_BUNDLE))) bundle = _text(r.SRC_BUNDLE);
+        const appName = bundle ? src.nameOf(bundle) : '';
+        const start = _kcMs(r.ZSTARTDATE), end = _kcMs(r.ZENDDATE);
+        const dur = start != null && end != null && end >= start ? Math.round((end - start) / 1000) : null;
+        const label = def ? def[0] : `knowledgeC stream ${stream || '(no stream name)'}`;
+        let title = '', url = '', text = '';
+        if (stream === '/app/webUsage') { title = meta.WEBDOMAIN || appName; url = meta.WEBPAGEURL || ''; }
+        else if (stream === '/safari/history') { url = vs; title = vs; }
+        else if (stream === '/event/tombstone') title = meta.EVENTSTREAMNAME ? `Removal record for ${meta.EVENTSTREAMNAME}` : 'Removal record';
+        else if (stream === '/app/intents') title = [meta.INTENTCLASS, meta.INTENTVERB].filter(Boolean).join(' ') || appName;
+        else if (stream === '/notification/usage') title = vs ? `${appName || 'Notification'}: ${vs}` : appName;
+        else if (bundle && vs === bundle) title = appName;
+        else if (vs) title = vs;
+        else if (r.ZVALUEINTEGER != null) title = `Value ${_raw(r.ZVALUEINTEGER)}${KC_VALUE_NOTES[stream] ? ' (' + KC_VALUE_NOTES[stream].replace(/^As stored\. /, '') + ')' : ''}`;
+        else if (r.ZVALUEDOUBLE != null) title = `Value ${_raw(r.ZVALUEDOUBLE)}`;
+        if (!title) title = appName || label;
+        text = meta.CONTENTDESCRIPTION || meta.USERACTIVITYREQUIREDSTRING || '';
+        const fields = [
+            ['Stream (ZOBJECT.ZSTREAMNAME)', stream || 'no value'],
+            ['Start (ZOBJECT.ZSTARTDATE)', _raw(r.ZSTARTDATE), APPLE_TIME_NOTE],
+            ['End (ZOBJECT.ZENDDATE)', _raw(r.ZENDDATE), APPLE_TIME_NOTE],
+            ['End (UTC)', end != null ? new Date(end).toISOString() : 'no value', 'converted by VIPER'],
+            ['Duration', dur != null ? `${dur} s` : 'not available', 'end minus start, computed by VIPER'],
+            ['Offset from UTC recorded with the row (ZOBJECT.ZSECONDSFROMGMT)', r.ZSECONDSFROMGMT == null ? 'no value' : `${_raw(r.ZSECONDSFROMGMT)} s (${_gmtLabel(r.ZSECONDSFROMGMT)})`],
+            ['Value string (ZOBJECT.ZVALUESTRING)', vs || 'no value'],
+            ['Value integer (ZOBJECT.ZVALUEINTEGER)', r.ZVALUEINTEGER == null ? 'no value' : _raw(r.ZVALUEINTEGER), KC_VALUE_NOTES[stream] || ''],
+            ['Value number (ZOBJECT.ZVALUEDOUBLE)', r.ZVALUEDOUBLE == null ? 'no value' : _raw(r.ZVALUEDOUBLE)],
+            ['Row written (ZOBJECT.ZCREATIONDATE)', _raw(r.ZCREATIONDATE), APPLE_TIME_NOTE],
+        ];
+        if (hasSrc) {
+            fields.push(['Source bundle id (ZSOURCE.ZBUNDLEID)', _text(r.SRC_BUNDLE) || 'no value']);
+            if (_text(r.SRC_ITEM)) fields.push(['Source item id (ZSOURCE.ZITEMID)', _text(r.SRC_ITEM)]);
+            if (_text(r.SRC_GROUP)) fields.push(['Source group id (ZSOURCE.ZGROUPID)', _text(r.SRC_GROUP)]);
+        }
+        for (const f of metaFields) fields.push(f);
+        if (_num(r.ZSTARTDATE) != null && start == null) fields.push(['Start note', 'The stored start is before 1970 (a placeholder date); VIPER did not convert it']);
+        out.push({
+            app: appName || 'knowledgeC (device activity)', appId: bundle || 'com.apple.coreduet', member: src.member,
+            id: `${src.idPrefix}:ZOBJECT:${r.rid}`, category: `Device activity: ${label}`,
+            title, url, text, timestamp: start, timeLabel: 'Start',
+            timeNote: `Start converted to UTC by VIPER. The row records an offset of ${_gmtLabel(r.ZSECONDSFROMGMT)} for the device's local time`,
+            fields, table: 'ZOBJECT', rowid: r.rid,
+        });
+    }
+    counts.events = rows.length;
+    return { records: out, counts };
+}
+
+// ─── Apple Notes (NoteStore.sqlite) ─────────────────────────────────────
+
+const NOTE_TEXT_CAP = 50000;
+
+/** Minimal protobuf walk: [[fieldNo, wireType, value]]; throws on malformed input. */
+function _pb(buf) {
+    const out = [];
+    let i = 0;
+    const varint = () => {
+        let v = 0, mul = 1, b;
+        do {
+            if (i >= buf.length) throw new Error('truncated varint');
+            b = buf[i++];
+            v += (b & 0x7f) * mul;
+            mul *= 128;
+            if (mul > 2 ** 63) throw new Error('varint too long');
+        } while (b & 0x80);
+        return v;
+    };
+    while (i < buf.length) {
+        const key = varint();
+        const no = Math.floor(key / 8), wt = key % 8;
+        if (wt === 0) out.push([no, wt, varint()]);
+        else if (wt === 1) { if (i + 8 > buf.length) throw new Error('truncated'); out.push([no, wt, buf.subarray(i, i + 8)]); i += 8; }
+        else if (wt === 2) { const n = varint(); if (i + n > buf.length) throw new Error('truncated'); out.push([no, wt, buf.subarray(i, i + n)]); i += n; }
+        else if (wt === 5) { if (i + 4 > buf.length) throw new Error('truncated'); out.push([no, wt, buf.subarray(i, i + 4)]); i += 4; }
+        else throw new Error('unsupported wire type ' + wt);
+    }
+    return out;
+}
+function _pbGet(buf, no) {
+    const f = _pb(buf).find(x => x[0] === no && x[1] === 2);
+    return f ? f[2] : null;
+}
+/** Note text from ZICNOTEDATA.ZDATA (gzip → NoteStoreProto › Document(2) › Note(3) › note_text(2)). */
+function noteTextOf(zdata) {
+    if (!zdata || !zdata.length) return { text: null, why: 'no note data stored' };
+    let buf = Buffer.from(zdata);
+    try {
+        if (buf[0] === 0x1f && buf[1] === 0x8b) buf = require('zlib').gunzipSync(buf);
+    } catch (e) { return { text: null, why: 'note data could not be unzipped' }; }
+    try {
+        const doc = _pbGet(buf, 2);
+        const note = doc && _pbGet(doc, 3);
+        const txt = note && _pbGet(note, 2);
+        if (!txt) return { text: null, why: 'no note text found in the stored note data' };
+        return { text: txt.toString('utf8'), why: '' };
+    } catch (e) {
+        return { text: null, why: 'note data could not be decoded (' + (e.message || e) + ')' };
+    }
+}
+
+function parseNoteStore(db, src, errors) {
+    const out = [];
+    const t = _tables(db);
+    const counts = { notes: 0, locked: 0, noText: 0 };
+    if (!t.has('ZICCLOUDSYNCINGOBJECT') || !t.has('Z_PRIMARYKEY')) {
+        errors.push(`${src.member}: no ZICCLOUDSYNCINGOBJECT / Z_PRIMARYKEY tables (an older Notes database VIPER does not read)`);
+        return { records: out, counts };
+    }
+    const ents = new Map(db.prepare('SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY').all().map(r => [_text(r.Z_NAME), r.Z_ENT]));
+    if (!ents.has('ICNote')) { errors.push(`${src.member}: no ICNote entity in Z_PRIMARYKEY`); return { records: out, counts }; }
+    const c = _cols(db, 'ZICCLOUDSYNCINGOBJECT');
+    const createdCols = ['ZCREATIONDATE3', 'ZCREATIONDATE1', 'ZCREATIONDATE'].filter(n => c.has(n));
+    const modifiedCols = ['ZMODIFICATIONDATE1', 'ZMODIFICATIONDATE'].filter(n => c.has(n));
+    const hasData = t.has('ZICNOTEDATA');
+    const dc = hasData ? _cols(db, 'ZICNOTEDATA') : new Set();
+    const cols = ['ZTITLE1', 'ZSNIPPET', 'ZFOLDER', 'ZISPASSWORDPROTECTED', 'ZMARKEDFORDELETION', 'ZIDENTIFIER', 'ZISPINNED'].map(x => _sel(c, 'n', x));
+    for (const x of createdCols.concat(modifiedCols)) cols.push(`n."${x}" AS "D_${x}"`);
+    cols.push(c.has('ZFOLDER') && c.has('ZTITLE2') ? 'f."ZTITLE2" AS FOLDER_TITLE' : 'NULL AS FOLDER_TITLE');
+    cols.push(hasData && dc.has('ZDATA') ? 'd."ZDATA" AS ZDATA' : 'NULL AS ZDATA', hasData && dc.has('ZCRYPTOTAG') ? 'd."ZCRYPTOTAG" AS CRYPTOTAG' : 'NULL AS CRYPTOTAG');
+    const joins = (c.has('ZFOLDER') ? ' LEFT JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER' : '')
+        + (hasData && dc.has('ZNOTE') ? ' LEFT JOIN ZICNOTEDATA d ON d.ZNOTE = n.Z_PK' : '');
+    const rows = _cap(db.prepare(`SELECT n.rowid AS rid, ${cols.join(', ')} FROM ZICCLOUDSYNCINGOBJECT n${joins} WHERE n.Z_ENT = ? ORDER BY n.rowid`).all(ents.get('ICNote')),
+        `${src.member} notes`, errors);
+    for (const r of rows) {
+        const locked = _num(r.ZISPASSWORDPROTECTED) === 1 || (r.CRYPTOTAG != null && r.CRYPTOTAG.length > 0);
+        const body = locked ? { text: null, why: 'locked note: the stored note data is encrypted and was not read' } : noteTextOf(r.ZDATA);
+        let txt = body.text;
+        let capNote = '';
+        if (txt && txt.length > NOTE_TEXT_CAP) { capNote = `first ${NOTE_TEXT_CAP} of ${txt.length} characters shown`; txt = txt.slice(0, NOTE_TEXT_CAP); }
+        if (locked) counts.locked++;
+        if (!body.text) counts.noText++;
+        const marked = _num(r.ZMARKEDFORDELETION) === 1;
+        const firstOf = (list) => { const k = list.find(x => r['D_' + x] != null && _num(r['D_' + x]) !== 0); return k ? [k, r['D_' + k]] : [null, null]; };
+        const [created, CREATED] = firstOf(createdCols);
+        const [modified, MODIFIED] = firstOf(modifiedCols);
+        const fields = [
+            ['Title (ZICCLOUDSYNCINGOBJECT.ZTITLE1)', _text(r.ZTITLE1) || 'no value'],
+            ['Folder (folder row ZTITLE2)', _text(r.FOLDER_TITLE) || 'no value'],
+            ['Note text', txt != null ? txt : `not available: ${body.why}`, txt != null ? ('decoded by VIPER from ZICNOTEDATA.ZDATA (gzip + protobuf)' + (capNote ? '; ' + capNote : '')) : ''],
+            ['Snippet (ZICCLOUDSYNCINGOBJECT.ZSNIPPET)', _text(r.ZSNIPPET) || 'no value'],
+            [`Created (ZICCLOUDSYNCINGOBJECT.${created || 'creation date'})`, created ? _raw(CREATED) : 'no value', created ? APPLE_TIME_NOTE : ''],
+            [`Modified (ZICCLOUDSYNCINGOBJECT.${modified || 'modification date'})`, modified ? _raw(MODIFIED) : 'no value', modified ? APPLE_TIME_NOTE : ''],
+            ['Modified (UTC)', appleSecMs(MODIFIED) != null ? new Date(appleSecMs(MODIFIED)).toISOString() : 'no value', 'converted by VIPER'],
+            ['Password protected (ZISPASSWORDPROTECTED)', _raw(r.ZISPASSWORDPROTECTED) || 'no value'],
+            ['Marked for deletion (ZMARKEDFORDELETION)', _raw(r.ZMARKEDFORDELETION) || 'no value', 'As stored. 1 is generally read as moved to Recently Deleted or pending removal'],
+            ['Pinned (ZISPINNED)', _raw(r.ZISPINNED) || 'no value'],
+            ['Note identifier (ZIDENTIFIER)', _text(r.ZIDENTIFIER) || 'no value'],
+        ];
+        out.push({
+            app: 'Notes', appId: 'com.apple.mobilenotes', member: src.member,
+            id: `${src.idPrefix}:ZICCLOUDSYNCINGOBJECT:${r.rid}`,
+            category: locked ? 'Note (locked)' : (marked ? 'Note (marked for deletion)' : 'Note'),
+            title: _text(r.ZTITLE1) || _text(r.ZSNIPPET), url: '', text: txt || _text(r.ZSNIPPET),
+            timestamp: appleSecMs(CREATED), timeLabel: 'Created', fields, table: 'ZICCLOUDSYNCINGOBJECT', rowid: r.rid,
+        });
+    }
+    counts.notes = rows.length;
+    return { records: out, counts };
+}
+
+// ─── Apple Maps history (MapsSync) ──────────────────────────────────────
+
+const MAPS_CATEGORIES = {
+    HistorySearchItem: 'Maps search',
+    HistoryPlaceItem: 'Maps history: place',
+    HistoryDirectionsItem: 'Maps history: directions',
+    HistoryEvDirectionsItem: 'Maps history: directions (EV)',
+    HistoryMultiPointRoute: 'Maps history: multi-stop route',
+    HistoryMarkedLocation: 'Maps history: marked location',
+    HistoryTransitItem: 'Maps history: transit line',
+    HistoryCuratedCollection: 'Maps history: guide',
+    HistoryRideShareItem: 'Maps history: ride share',
+};
+
+function parseMapsSync(db, src, errors) {
+    const out = [];
+    const t = _tables(db);
+    const counts = { history: 0 };
+    if (!t.has('ZHISTORYITEM')) { errors.push(`${src.member}: no ZHISTORYITEM table`); return { records: out, counts }; }
+    const ents = t.has('Z_PRIMARYKEY') ? new Map(db.prepare('SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY').all().map(r => [r.Z_ENT, _text(r.Z_NAME)])) : new Map();
+    const c = _cols(db, 'ZHISTORYITEM');
+    const sel = ['Z_ENT', 'ZQUERY', 'ZLOCATIONDISPLAY', 'ZCUSTOMNAME', 'ZCREATETIME', 'ZMODIFICATIONTIME', 'ZLATITUDE', 'ZLONGITUDE',
+        'ZNAVIGATIONINTERRUPTED', 'ZMAPITEMSTORAGE', 'ZROUTEREQUESTSTORAGE'].map(x => _sel(c, 'h', x)).join(', ');
+    const rows = _cap(db.prepare(`SELECT h.rowid AS rid, ${sel} FROM ZHISTORYITEM h ORDER BY h.rowid`).all(), `${src.member} ZHISTORYITEM`, errors);
+    const blob = (v) => (v && v.length) ? `binary value, ${v.length} bytes (not decoded)` : 'no value';
+    for (const r of rows) {
+        const ent = ents.get(r.Z_ENT) || '';
+        const cat = MAPS_CATEGORIES[ent] || `Maps history item (${ent || 'entity ' + _raw(r.Z_ENT)})`;
+        const lat = _num(r.ZLATITUDE), lon = _num(r.ZLONGITUDE);
+        const hasLL = lat != null && lon != null && !(lat === 0 && lon === 0);
+        const q = _text(r.ZQUERY), disp = _text(r.ZLOCATIONDISPLAY), name = _text(r.ZCUSTOMNAME);
+        const binTitle = (r.ZMAPITEMSTORAGE && r.ZMAPITEMSTORAGE.length) ? 'Place details stored as binary (not decoded)'
+            : ((r.ZROUTEREQUESTSTORAGE && r.ZROUTEREQUESTSTORAGE.length) ? 'Route request stored as binary (not decoded)' : '');
+        out.push({
+            app: 'Maps', appId: 'com.apple.Maps', member: src.member,
+            id: `${src.idPrefix}:ZHISTORYITEM:${r.rid}`, category: cat,
+            title: q || name || disp || binTitle || (hasLL ? `${lat}, ${lon}` : ''), url: '', text: q && disp ? disp : '',
+            timestamp: appleSecMs(r.ZCREATETIME), timeLabel: 'Created',
+            fields: [
+                ['Entity (Z_PRIMARYKEY.Z_NAME for ZHISTORYITEM.Z_ENT)', ent || `not available (Z_ENT ${_raw(r.Z_ENT)})`],
+                ['Search text (ZQUERY)', q || 'no value'],
+                ['Location shown (ZLOCATIONDISPLAY)', disp || 'no value'],
+                ['Custom name (ZCUSTOMNAME)', name || 'no value'],
+                ['Latitude (ZLATITUDE)', hasLL ? _raw(r.ZLATITUDE) : 'no value'],
+                ['Longitude (ZLONGITUDE)', hasLL ? _raw(r.ZLONGITUDE) : 'no value'],
+                ['Created (ZCREATETIME)', _raw(r.ZCREATETIME), APPLE_TIME_NOTE],
+                ['Modified (ZMODIFICATIONTIME)', _raw(r.ZMODIFICATIONTIME), APPLE_TIME_NOTE],
+                ['Navigation interrupted (ZNAVIGATIONINTERRUPTED)', _raw(r.ZNAVIGATIONINTERRUPTED) || 'no value'],
+                ['Place details (ZMAPITEMSTORAGE)', blob(r.ZMAPITEMSTORAGE)],
+                ['Route request (ZROUTEREQUESTSTORAGE)', blob(r.ZROUTEREQUESTSTORAGE)],
+            ],
+            table: 'ZHISTORYITEM', rowid: r.rid,
+        });
+    }
+    counts.history = rows.length;
+    for (const tb of ['ZFAVORITEITEM', 'ZCOLLECTIONITEM']) {
+        if (!t.has(tb)) continue;
+        const n = db.prepare(`SELECT COUNT(*) AS n FROM "${tb}"`).get().n;
+        if (n) errors.push(`${src.member}: ${n} row(s) in ${tb} not parsed`);
+    }
+    return { records: out, counts };
+}
+
 // ─── entry point ────────────────────────────────────────────────────────
 
 const CHROMIUM_SRC_RE = /^data\/data\/([^/]+)\/app_[^/]+\/([^/]+)\/History$/;
 const IOS_CHROME_SRC_RE = /^private\/var\/mobile\/Containers\/Data\/Application\/([0-9A-Fa-f-]{36})\/Library\/Application Support\/Google\/Chrome\/([^/]+)\/History$/;
+const IOS_NOTES_SRC_RE = /\/NoteStore\.sqlite$/;
+const IOS_MAPS_SRC_RE = /\/Maps\/MapsSync_[0-9.]+$/;
 
 /** Databases this parser reads, from the extractor's file list. */
 function sourcesOf(extractedFiles, opts = {}) {
@@ -583,6 +912,16 @@ function sourcesOf(extractedFiles, opts = {}) {
             out.push({ type: 'safari-history', app: 'Safari', appId: 'com.apple.mobilesafari', member: sp, path: f.destPath, idPrefix: 'safari' });
         } else if (f.kind === 'ios-safari-bookmarks') {
             out.push({ type: 'safari-bookmarks', app: 'Safari', appId: 'com.apple.mobilesafari', member: sp, path: f.destPath, idPrefix: 'safari' });
+        } else if (f.kind === 'ios-knowledgec') {
+            out.push({ type: 'knowledgec', app: 'knowledgeC (device activity)', appId: 'com.apple.coreduet', member: sp, path: f.destPath, idPrefix: 'knowledgec', nameOf });
+        } else if (f.kind === 'ios-notes') {
+            if (!IOS_NOTES_SRC_RE.test(sp)) continue;
+            const g = /AppGroup\/([0-9A-Fa-f-]{36})\//.exec(sp);
+            out.push({ type: 'notes', app: 'Notes', appId: 'com.apple.mobilenotes', member: sp, path: f.destPath, idPrefix: `notes/${g ? g[1] : 'Library'}` });
+        } else if (f.kind === 'ios-maps-sync') {
+            if (!IOS_MAPS_SRC_RE.test(sp)) continue;
+            const g = /AppGroup\/([0-9A-Fa-f-]{36})\//.exec(sp);
+            out.push({ type: 'maps', app: 'Maps', appId: 'com.apple.Maps', member: sp, path: f.destPath, idPrefix: `maps/${g ? g[1] : 'x'}` });
         }
     }
     return out;
@@ -597,6 +936,9 @@ function parseAppData(extractedFiles, opts = {}) {
             res = withDbCopy(src.path, (db) => {
                 if (src.type === 'chromium') return parseChromiumHistory(db, src, errs);
                 if (src.type === 'safari-history') return parseSafariHistory(db, src, errs);
+                if (src.type === 'knowledgec') return parseKnowledgeC(db, src, errs);
+                if (src.type === 'notes') return parseNoteStore(db, src, errs);
+                if (src.type === 'maps') return parseMapsSync(db, src, errs);
                 return parseSafariBookmarks(db, src, errs);
             });
         } catch (e) {
@@ -620,5 +962,5 @@ module.exports = {
     appleSecMs,
     withDbCopy,
     KNOWN_APPS,
-    _internal: { parseChromiumHistory, parseSafariHistory, parseSafariBookmarks, parseInstagramDirect },
+    _internal: { parseChromiumHistory, parseSafariHistory, parseSafariBookmarks, parseInstagramDirect, parseKnowledgeC, parseNoteStore, parseMapsSync, noteTextOf, _pb },
 };

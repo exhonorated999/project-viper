@@ -1445,7 +1445,7 @@ function registerIpc(ipcMain) {
             } // end Android surfaces
 
             // ── parse: app data (browser history / searches / bookmarks) ──
-            sendProgress(event, importId, { stage: 'parsing-appdata', current: 0, total: 1, label: 'Parsing app data (browser history, searches)...' });
+            sendProgress(event, importId, { stage: 'parsing-appdata', current: 0, total: 1, label: 'Parsing app data (browser history, searches, notes, device activity)...' });
             try {
                 const appNames = {};
                 for (const a of (appsData.apps || [])) {

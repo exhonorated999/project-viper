@@ -11,6 +11,7 @@
          page code reads a suspects_/victims_/… key. -->
     <script src="modules/_shared/case-blobs.js"></script>
     <script src="modules/_shared/keep-focus.js"></script>
+    <script src="modules/_shared/address-geo.js"></script>
 <script src="modules/_shared/evidence-folder-name.js"></script>
     <script src="modules/_shared/viper-drop.js"></script>
     <script src="modules/_shared/video-thumbs.js"></script>
@@ -20223,6 +20224,7 @@
                                 <div class="space-y-3">
                                     ${renderEditableField('Address', 'address', suspect.address, index)}
                                     ${renderEditableField('City, State, ZIP', 'addressCityStateZip', suspect.addressCityStateZip, index)}
+                                    ${isEditingInline ? '' : _addrGeoRow('suspect', index, suspect)}
                                 </div>
                                 <div class="mt-4 w-full h-48 rounded-lg overflow-hidden bg-viper-dark ${!suspect.residencePhoto ? 'flex items-center justify-center border border-dashed border-gray-600' : ''}" data-vdrop="inlinePhoto" data-vdrop-img="suspect-residence-${index}" data-vdrop-edit="startInlineEditSuspect" data-vdrop-arg="${index}" data-vdrop-hint="Drop a photo or press Ctrl+V to paste">
                                     <img id="suspect-residence-${index}" ${_S}="${suspect.residencePhoto || ''}" alt="Residence" class="w-full h-full object-cover ${!suspect.residencePhoto ? 'hidden' : ''}">
@@ -24145,6 +24147,7 @@
                                 <div class="col-span-2 grid grid-cols-1 gap-4">
                                     ${renderEditableFieldVictim('Street Address', 'address', victim.address, index)}
                                     ${renderEditableFieldVictim('City, State, ZIP', 'addressCityStateZip', victim.addressCityStateZip, index)}
+                                    ${isEditingInline ? '' : _addrGeoRow('victim', index, victim)}
                                 </div>
                                 <div class="col-span-1">
                                     <div class="aspect-video rounded-lg overflow-hidden bg-viper-dark ${!victim.residencePhoto ? 'flex items-center justify-center border-2 border-dashed border-gray-600' : 'border-2 border-viper-purple/30'}" data-vdrop="inlinePhoto" data-vdrop-img="victim-residence-${index}" data-vdrop-edit="startInlineEditVictim" data-vdrop-arg="${index}" data-vdrop-hint="Drop a photo or press Ctrl+V to paste">
@@ -27797,6 +27800,7 @@
                                 <div class="col-span-2 grid grid-cols-1 gap-4">
                                     ${renderEditableFieldIP('Street Address', 'address', person.address, index)}
                                     ${renderEditableFieldIP('City, State, ZIP', 'addressCityStateZip', person.addressCityStateZip, index)}
+                                    ${isEditingInline ? '' : _addrGeoRow('other', index, person)}
                                 </div>
                                 <div class="col-span-1">
                                     <div class="aspect-video rounded-lg overflow-hidden bg-viper-dark ${!person.residencePhoto ? 'flex items-center justify-center border-2 border-dashed border-gray-600' : 'border-2 border-viper-green/30'}" data-vdrop="inlinePhoto" data-vdrop-img="ip-residence-${index}" data-vdrop-edit="startInlineEditInvolvedPerson" data-vdrop-arg="${index}" data-vdrop-hint="Drop a photo or press Ctrl+V to paste">
@@ -28220,7 +28224,9 @@
                 };
 
                 if (isEdit) {
-                    involvedPersons[editIndex] = personData;
+                    // MERGE, don't replace — see the suspect form. Replacing
+                    // dropped vehicles, identifiers and the saved map position.
+                    involvedPersons[editIndex] = Object.assign({}, involvedPersons[editIndex], personData);
                 } else {
                     involvedPersons.push(personData);
                 }
@@ -29664,6 +29670,14 @@
                 window._lastGeocodeError = 'Empty address';
                 return null;
             }
+            // Shared lookup: strips phone numbers / ZIP+4, accepts typed
+            // "lat, lng", retries without the unit number (Apt/Unit/#/Ste).
+            if (window.ViperAddressGeo) {
+                const r = await ViperAddressGeo.lookup(address);
+                if (!r.ok) { window._lastGeocodeError = r.error; return null; }
+                return { lat: r.lat, lon: r.lng, lng: r.lng, display: r.matched || address.trim(),
+                         display_name: r.matched || address.trim(), source: r.source, relaxed: !!r.relaxed };
+            }
             const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(address.trim())}`;
             try {
                 const res = await fetch(url, {
@@ -29704,6 +29718,48 @@
             }
         }
         
+        // ── Address verification for people (suspect / victim / involved person) ──
+        // The saved position lives on the person record as `addressGeo`
+        // (shape: modules/_shared/address-geo.js). The Ops Plan reuses it
+        // through "Pick from case person".
+        function _personAddrText(rec) {
+            if (!rec) return '';
+            return [rec.address, rec.addressCityStateZip].map(s => String(s || '').trim()).filter(Boolean).join(', ');
+        }
+
+        function _addrGeoRow(kind, index, rec) {
+            if (!window.ViperAddressGeo || !rec) return '';
+            const text = _personAddrText(rec);
+            if (!text && !ViperAddressGeo.isValid(rec.addressGeo)) {
+                return `<div class="flex items-center gap-2 flex-wrap">
+                    <button type="button" onclick="verifyPersonAddress('${kind}', ${index})" class="px-2 py-1 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="No address yet: enter GPS coordinates or drop a pin">📍 Add GPS position</button>
+                </div>`;
+            }
+            return `<div class="flex items-center gap-2 flex-wrap">
+                ${ViperAddressGeo.chipHTML(rec.addressGeo, text)}
+                <button type="button" onclick="verifyPersonAddress('${kind}', ${index})" class="px-2 py-1 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify on map</button>
+            </div>`;
+        }
+
+        function verifyPersonAddress(kind, index) {
+            if (!window.ViperAddressGeo) { viperToast('Map verification is not available', 'error'); return; }
+            const ctx = _osintPersonCtx(kind, index);
+            if (!ctx) return;
+            const rec = ctx.record;
+            const label = { suspect: 'Suspect', victim: 'Victim', other: 'Involved person' }[kind] || 'Person';
+            ViperAddressGeo.openVerify({
+                title: `${label}: ${ctx.label} — residence`,
+                address: _personAddrText(rec),
+                geo: rec.addressGeo,
+                onSave(geo) {
+                    if (geo) rec.addressGeo = geo; else delete rec.addressGeo;
+                    ctx.save();
+                    ctx.rerender();
+                    viperToast(geo ? 'Map position saved' : 'Saved map position removed', 'success');
+                }
+            });
+        }
+
         async function geocodeAndAddToMap(personIndex, locationType, address, name, label) {
             if (!address || address === 'N/A') {
                 viperToast('No address to geocode', 'info');
@@ -37170,6 +37226,11 @@
             if (t.hospitalName) document.getElementById('ops_hospital').value = [t.hospitalName, t.hospitalAddress, t.hospitalPhone].filter(Boolean).join(' — ');
             // Briefing
             if (t.briefingName) document.getElementById('ops_briefingLocation').value = [t.briefingName, t.briefingAddress].filter(Boolean).join(' — ');
+            // Map positions verified in Settings travel with the address.
+            if (t.hospitalName) _opsSetGeo('hospital', window.ViperAddressGeo && ViperAddressGeo.isValid(t.hospitalGeo) ? t.hospitalGeo : null);
+            if (t.briefingName) _opsSetGeo('briefing', window.ViperAddressGeo && ViperAddressGeo.isValid(t.briefingGeo) ? t.briefingGeo : null);
+            _opsGeoRefresh('hospital');
+            _opsGeoRefresh('briefing');
             // Comms
             if (t.commsChannel) document.getElementById('ops_comms').value = t.commsChannel;
             // Notifications
@@ -37182,6 +37243,7 @@
             if (t.contingencyPlan) document.getElementById('ops_contingencyPlan').value = t.contingencyPlan;
             // Entry team
             if (t.entryTeam && t.entryTeam.length > 0) renderEntryTeamInPlan(t.entryTeam);
+            saveCurrentOpsPlan();
             viperToast('Templates imported from Settings', 'success');
         }
 
@@ -37851,11 +37913,20 @@
                             <div class="grid grid-cols-2 gap-4 mb-4">
                                 <div>
                                     <label class="text-xs text-gray-400 block mb-1">Location of Operation</label>
-                                    <input type="text" id="ops_location" value="${d.location || ''}" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Address of target location">
+                                    <input type="text" id="ops_location" value="${d.location || ''}" oninput="_opsGeoRefresh('location')" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Address of target location (or 34.07370, -117.35067)">
+                                    <div class="flex items-center gap-2 flex-wrap mt-1.5">
+                                        <span id="ops_geo_location">${_opsGeoChip('location', d.location)}</span>
+                                        <button type="button" onclick="verifyOpsAddress('location')" class="px-2 py-0.5 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify</button>
+                                        <button type="button" onclick="pickOpsLocationFromPerson()" class="px-2 py-0.5 bg-viper-orange/10 hover:bg-viper-orange/20 border border-viper-orange/60 rounded text-viper-orange text-xs transition" title="Use the address of a suspect, victim or involved person in this case">👤 Pick from case person</button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-400 block mb-1">Briefing Location</label>
-                                    <input type="text" id="ops_briefingLocation" value="${d.briefingLocation || ''}" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Where team will brief">
+                                    <input type="text" id="ops_briefingLocation" value="${d.briefingLocation || ''}" oninput="_opsGeoRefresh('briefing')" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Where team will brief">
+                                    <div class="flex items-center gap-2 flex-wrap mt-1.5">
+                                        <span id="ops_geo_briefing">${_opsGeoChip('briefing', d.briefingLocation)}</span>
+                                        <button type="button" onclick="verifyOpsAddress('briefing')" class="px-2 py-0.5 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify</button>
+                                    </div>
                                 </div>
                             </div>
                             <div class="grid grid-cols-4 gap-4">
@@ -37887,7 +37958,11 @@
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-400 block mb-1">Hospital</label>
-                                    <input type="text" id="ops_hospital" value="${d.hospital || ''}" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Nearest hospital">
+                                    <input type="text" id="ops_hospital" value="${d.hospital || ''}" oninput="_opsGeoRefresh('hospital')" class="w-full px-3 py-2 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" placeholder="Nearest hospital">
+                                    <div class="flex items-center gap-2 flex-wrap mt-1.5">
+                                        <span id="ops_geo_hospital">${_opsGeoChip('hospital', d.hospital)}</span>
+                                        <button type="button" onclick="verifyOpsAddress('hospital')" class="px-2 py-0.5 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify</button>
+                                    </div>
                                 </div>
                             </div>
                             <div class="mt-4">
@@ -38198,17 +38273,162 @@
 
         const _loadingSpinnerHTML = `<div class="flex flex-col items-center justify-center h-full gap-3"><svg class="animate-spin w-8 h-8 text-viper-cyan" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg><p class="text-gray-400 text-sm">Generating route...</p></div>`;
 
+        // ── Ops Plan map positions ──
+        // opsPlanData.geo = { location, briefing, hospital }: positions the
+        // user verified / typed / pinned (shape: modules/_shared/address-geo.js).
+        // Generate Routes uses a saved position while it still matches the
+        // field text; otherwise it looks the address up.
+        const _OPS_GEO_FIELD = { location: 'ops_location', briefing: 'ops_briefingLocation', hospital: 'ops_hospital' };
+        const _OPS_GEO_LABEL = { location: 'Operation location', briefing: 'Briefing location', hospital: 'Hospital' };
+
+        // Address part of an Ops field. Briefing / hospital may read
+        // "Name — Address — Phone" (Import from Settings).
+        function _opsGeoText(key, raw) {
+            const v = raw != null ? raw : (document.getElementById(_OPS_GEO_FIELD[key])?.value || '');
+            if (!window.ViperAddressGeo) return String(v).trim();
+            return key === 'location' ? ViperAddressGeo.cleanAddress(v) : ViperAddressGeo.opsFieldAddress(v);
+        }
+
+        function _opsGeoGet(key) {
+            return opsPlanData && opsPlanData.geo ? opsPlanData.geo[key] || null : null;
+        }
+
+        function _opsSetGeo(key, geo) {
+            if (!opsPlanData) opsPlanData = { _version: 2 };
+            opsPlanData.geo = opsPlanData.geo || {};
+            if (geo) opsPlanData.geo[key] = geo; else delete opsPlanData.geo[key];
+        }
+
+        function _opsGeoChip(key, raw) {
+            if (!window.ViperAddressGeo) return '';
+            const g = _opsGeoGet(key);
+            const text = _opsGeoText(key, raw == null ? '' : raw);
+            if (!text && !ViperAddressGeo.isValid(g)) return '';
+            return ViperAddressGeo.chipHTML(g, text);
+        }
+
+        function _opsGeoRefresh(key) {
+            const el = document.getElementById('ops_geo_' + key);
+            if (el) el.innerHTML = _opsGeoChip(key, document.getElementById(_OPS_GEO_FIELD[key])?.value || '');
+        }
+
+        function verifyOpsAddress(key) {
+            if (!window.ViperAddressGeo) { viperToast('Map verification is not available', 'error'); return; }
+            saveCurrentOpsPlan();
+            ViperAddressGeo.openVerify({
+                title: _OPS_GEO_LABEL[key],
+                address: _opsGeoText(key),
+                geo: _opsGeoGet(key),
+                onSave(geo) {
+                    const input = document.getElementById(_OPS_GEO_FIELD[key]);
+                    // Coordinates only (no address typed): put them in the field
+                    // so the plan and the report show where the pin is.
+                    if (geo && input && !input.value.trim()) {
+                        input.value = `${geo.lat}, ${geo.lng}`;
+                        geo.forText = _opsGeoText(key, input.value);
+                    }
+                    _opsSetGeo(key, geo);
+                    saveCurrentOpsPlan();
+                    _opsGeoRefresh(key);
+                    viperToast(geo ? `${_OPS_GEO_LABEL[key]}: map position saved` : `${_OPS_GEO_LABEL[key]}: saved position removed`, 'success');
+                }
+            });
+        }
+
+        function pickOpsLocationFromPerson() {
+            const G = window.ViperAddressGeo;
+            const cid = currentCase.id;
+            const groups = [
+                ['Suspect', _lsParse(`suspects_${cid}`, [])],
+                ['Victim', _lsParse(`victims_${cid}`, [])],
+                ['Involved person', _lsParse(`involvedPersons_${cid}`, [])]
+            ];
+            const rows = [];
+            groups.forEach(([kind, list]) => (Array.isArray(list) ? list : []).forEach((p, i) => {
+                if (!p) return;
+                const text = _personAddrText(p);
+                if (!text && !(G && G.isValid(p.addressGeo))) return;
+                rows.push({ kind, name: p.name || `${kind} ${i + 1}`, text, geo: p.addressGeo || null });
+            }));
+            if (!rows.length) { viperToast('No suspect, victim or involved person in this case has an address yet', 'warning'); return; }
+
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4';
+            modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+            modal.innerHTML = `
+                <div class="glass-card rounded-xl p-6 max-w-2xl w-full max-h-[85vh] overflow-auto">
+                    <h3 class="text-xl font-bold text-white mb-1">Pick operation location</h3>
+                    <p class="text-xs text-gray-400 mb-4">Uses the person's residence address and, when saved, their map position.</p>
+                    <div class="space-y-2">
+                        ${rows.map((r, i) => `
+                            <button type="button" data-pick="${i}" class="w-full text-left p-3 rounded-lg bg-viper-dark/60 border border-gray-700 hover:border-viper-orange transition">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="text-white text-sm font-medium">${_esc(r.name)}</span>
+                                    <span class="text-xs text-gray-400">${_esc(r.kind)}</span>
+                                </div>
+                                <div class="text-xs text-gray-300 mt-1">${_esc(r.text || 'No street address')}</div>
+                                <div class="mt-1">${G ? G.chipHTML(r.geo, r.text) : ''}</div>
+                            </button>`).join('')}
+                    </div>
+                    <div class="flex justify-end mt-4">
+                        <button type="button" data-close class="px-4 py-2 bg-gray-600 hover:bg-gray-700 rounded-lg text-white text-sm transition">Cancel</button>
+                    </div>
+                </div>`;
+            document.body.appendChild(modal);
+            modal.querySelector('[data-close]').onclick = () => modal.remove();
+            modal.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
+                const r = rows[Number(b.dataset.pick)];
+                const usable = !!(G && G.isValid(r.geo) && !G.isStale(r.geo, r.text));
+                const fieldText = r.text || (usable ? `${r.geo.lat}, ${r.geo.lng}` : '');
+                const input = document.getElementById('ops_location');
+                if (input) input.value = fieldText;
+                _opsSetGeo('location', usable ? Object.assign({}, r.geo, { forText: _opsGeoText('location', fieldText) }) : null);
+                saveCurrentOpsPlan();
+                _opsGeoRefresh('location');
+                modal.remove();
+                viperToast(usable ? 'Operation location set with the saved map position'
+                                  : 'Operation location set. Use 📍 Verify to confirm it on the map', usable ? 'success' : 'info');
+            });
+        }
+
+        // GPS line for the generated OPS Plan report (only a current saved position).
+        function _opsReportGps(d, key, raw) {
+            const G = window.ViperAddressGeo;
+            const g = d && d.geo ? d.geo[key] : null;
+            if (!G || !G.isValid(g) || G.isStale(g, _opsGeoText(key, raw || ''))) return '';
+            const src = G.SOURCE_LABEL[g.source] || 'Saved position';
+            return `<br><small style="color:#555">GPS ${Number(g.lat).toFixed(5)}, ${Number(g.lng).toFixed(5)} (${src})</small>`;
+        }
+
+        // Position for an Ops field: saved (and still current) first, then a lookup.
+        async function _opsResolve(key) {
+            const G = window.ViperAddressGeo;
+            const text = _opsGeoText(key);
+            const g = _opsGeoGet(key);
+            if (G && G.isValid(g) && !G.isStale(g, text)) {
+                return { lat: Number(g.lat), lng: Number(g.lng), source: g.source, saved: true };
+            }
+            if (!text) return null;
+            const r = await geocodeAddress(text);
+            if (r) return { lat: r.lat, lng: r.lng, source: r.source || 'osm', saved: false };
+            return { error: window._lastGeocodeError || 'Address not found' };
+        }
+
+        function _opsNotFoundHTML(key, err) {
+            return `<div class="p-4 text-sm"><p class="text-red-400">Could not place the ${_esc(_OPS_GEO_LABEL[key].toLowerCase())} on the map.</p>`
+                 + `<p class="text-gray-400 text-xs mt-1">${_esc(err || '')}</p>`
+                 + `<button type="button" onclick="verifyOpsAddress('${key}')" class="mt-2 px-2 py-1 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs">📍 Verify / enter GPS</button></div>`;
+        }
+
         async function generateOpsRoutes() {
-            const briefingRaw = document.getElementById('ops_briefingLocation')?.value?.trim();
-            const operationAddr = document.getElementById('ops_location')?.value?.trim();
-            const hospitalRaw = document.getElementById('ops_hospital')?.value?.trim();
+            saveCurrentOpsPlan();
+            const operationAddr = _opsGeoText('location');
+            const briefingAddr = _opsGeoText('briefing');
+            const hospitalAddr = _opsGeoText('hospital');
+            const _G = window.ViperAddressGeo;
+            const hasSaved = (k) => !!(_G && _G.isValid(_opsGeoGet(k)));
 
-            // Strip name prefix before "—" delimiter (e.g. "ARMC — 400 N Pepper Ave..." → "400 N Pepper Ave...")
-            const stripLabel = (v) => v && v.includes('—') ? v.split('—').slice(1).join('—').trim() : v;
-            const briefingAddr = stripLabel(briefingRaw);
-            const hospitalAddr = stripLabel(hospitalRaw);
-
-            if (!operationAddr) { viperToast('Enter an Operation Location first', 'warning'); return; }
+            if (!operationAddr && !hasSaved('location')) { viperToast('Enter an Operation Location first', 'warning'); return; }
 
             // Clean up old maps + clear saved routes
             if (_opsMap1) { _opsMap1.remove(); _opsMap1 = null; }
@@ -38231,18 +38451,19 @@
             if (btn) { btn.disabled = true; btn.style.opacity = '0.5'; btn.innerHTML = '⏳ Generating...'; }
 
             try {
-                const opGeo = await geocodeAddress(operationAddr);
-                if (!opGeo) {
-                    if (map1El) map1El.innerHTML = '<p class="text-red-400 text-sm p-4">Could not geocode operation location</p>';
-                    if (map2El) map2El.innerHTML = '<p class="text-red-400 text-sm p-4">Could not geocode operation location</p>';
-                    viperToast('Could not geocode operation location', 'error');
+                const opGeo = await _opsResolve('location');
+                if (!opGeo || opGeo.error) {
+                    const err = opGeo && opGeo.error;
+                    if (map1El) map1El.innerHTML = _opsNotFoundHTML('location', err);
+                    if (map2El) map2El.innerHTML = _opsNotFoundHTML('location', err);
+                    viperToast('Could not place the operation location on the map. Use 📍 Verify to enter GPS or drop a pin.', 'error');
                     return;
                 }
 
                 // Route 1: Briefing → Operation
-                if (briefingAddr) {
-                    const briefGeo = await geocodeAddress(briefingAddr);
-                    if (briefGeo) {
+                if (briefingAddr || hasSaved('briefing')) {
+                    const briefGeo = await _opsResolve('briefing');
+                    if (briefGeo && !briefGeo.error) {
                         const route1 = await getRoute(briefGeo, opGeo);
                         if (route1) {
                             _opsMap1 = buildRouteMap('ops_routeMap1', briefGeo, opGeo, route1, 'Briefing', 'Operation', '#00d9ff');
@@ -38265,16 +38486,16 @@
                             map1El.innerHTML = '<p class="text-red-400 text-sm p-4">No route found</p>';
                         }
                     } else {
-                        map1El.innerHTML = '<p class="text-red-400 text-sm p-4">Could not geocode briefing location</p>';
+                        map1El.innerHTML = _opsNotFoundHTML('briefing', briefGeo && briefGeo.error);
                     }
                 } else {
                     map1El.innerHTML = '<p class="text-gray-500 text-sm p-4">No briefing location set</p>';
                 }
 
                 // Route 2: Operation → Hospital
-                if (hospitalAddr) {
-                    const hospGeo = await geocodeAddress(hospitalAddr);
-                    if (hospGeo) {
+                if (hospitalAddr || hasSaved('hospital')) {
+                    const hospGeo = await _opsResolve('hospital');
+                    if (hospGeo && !hospGeo.error) {
                         const route2 = await getRoute(opGeo, hospGeo);
                         if (route2) {
                             _opsMap2 = buildRouteMap('ops_routeMap2', opGeo, hospGeo, route2, 'Operation', 'Hospital', '#ffa726');
@@ -38297,7 +38518,7 @@
                             map2El.innerHTML = '<p class="text-red-400 text-sm p-4">No route found</p>';
                         }
                     } else {
-                        map2El.innerHTML = '<p class="text-red-400 text-sm p-4">Could not geocode hospital address</p>';
+                        map2El.innerHTML = _opsNotFoundHTML('hospital', hospGeo && hospGeo.error);
                     }
                 } else {
                     map2El.innerHTML = '<p class="text-gray-500 text-sm p-4">No hospital set</p>';
@@ -38669,7 +38890,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
     </div>
     <div class="field-row">
         <div class="field"><label>Communications</label><span>${d.comms || '—'}</span></div>
-        <div class="field"><label>Hospital</label><span>${d.hospital || '—'}</span></div>
+        <div class="field"><label>Hospital</label><span>${d.hospital || '—'}${_opsReportGps(d, 'hospital', d.hospital)}</span></div>
     </div>
     <div style="margin: 12px 0;">
         <div class="field"><label>Type of Operation</label></div>
@@ -38684,8 +38905,8 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
     <!-- 2. Location & Hazards -->
     <div id="ops-location" class="section-header"><span class="num">2</span> Location & Hazards</div>
     <div class="field-row">
-        <div class="field"><label>Operation Location</label><span>${d.location || '—'}</span></div>
-        <div class="field"><label>Briefing Location</label><span>${d.briefingLocation || '—'}</span></div>
+        <div class="field"><label>Operation Location</label><span>${d.location || '—'}${_opsReportGps(d, 'location', d.location)}</span></div>
+        <div class="field"><label>Briefing Location</label><span>${d.briefingLocation || '—'}${_opsReportGps(d, 'briefing', d.briefingLocation)}</span></div>
     </div>
     <div class="field-row-4">
         <div class="field"><label>Fortifications</label><span>${d.fortifications || '—'}</span></div>

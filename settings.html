@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: uc-photo:; connect-src 'self' http://localhost:* https://intellect-unified-dashboard-production.up.railway.app https://api.wigle.net https://api.genlogs.io https://trace-broker-production.up.railway.app; font-src 'self' data:; frame-src https: http:;">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: uc-photo: https://*.tile.openstreetmap.org; connect-src 'self' http://localhost:* https://intellect-unified-dashboard-production.up.railway.app https://api.wigle.net https://api.genlogs.io https://trace-broker-production.up.railway.app https://nominatim.openstreetmap.org; font-src 'self' data:; frame-src https: http:;">
     <title>V.I.P.E.R. - Settings</title>
     <!-- FIRST script, on purpose: keeps record photos/documents in the case
          folder instead of localStorage by wrapping getItem/setItem. Must be
@@ -12,6 +12,9 @@
     <script src="modules/_shared/case-blobs.js"></script>
     <script src="modules/viper-ui.js"></script>
     <script src="modules/_shared/viper-drop.js"></script>
+    <link rel="stylesheet" href="libs/leaflet.css" />
+    <script src="libs/leaflet.js"></script>
+    <script src="modules/_shared/address-geo.js"></script>
     <script src="modules/viper-prefs.js"></script>
     <script src="modules/datetime-format.js"></script>
     <script src="modules/licensing.js"></script>
@@ -969,12 +972,16 @@
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-500 block mb-1">Address</label>
-                                    <input type="text" id="opsHospitalAddress" class="w-full px-3 py-1.5 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" onchange="saveOpsTemplates()" placeholder="e.g. 9961 Sierra Ave">
+                                    <input type="text" id="opsHospitalAddress" class="w-full px-3 py-1.5 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" onchange="saveOpsTemplates()" oninput="renderOpsTemplateGeo()" placeholder="Street, city, state">
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-500 block mb-1">Phone</label>
                                     <input type="text" id="opsHospitalPhone" class="w-full px-3 py-1.5 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" onchange="saveOpsTemplates()" placeholder="e.g. (909) 427-5000">
                                 </div>
+                            </div>
+                            <div class="flex items-center gap-2 flex-wrap mt-2">
+                                <span id="opsHospitalGeo"></span>
+                                <button type="button" onclick="verifyOpsTemplateAddress('hospital')" class="px-2 py-0.5 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify on map</button>
                             </div>
                         </div>
 
@@ -991,8 +998,12 @@
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-500 block mb-1">Address</label>
-                                    <input type="text" id="opsBriefingAddress" class="w-full px-3 py-1.5 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" onchange="saveOpsTemplates()" placeholder="e.g. 100 Synthetic Ave, Example City">
+                                    <input type="text" id="opsBriefingAddress" class="w-full px-3 py-1.5 bg-viper-dark border border-gray-600 rounded-lg text-white text-sm focus:border-viper-cyan focus:outline-none" onchange="saveOpsTemplates()" oninput="renderOpsTemplateGeo()" placeholder="e.g. 100 Synthetic Ave, Example City">
                                 </div>
+                            </div>
+                            <div class="flex items-center gap-2 flex-wrap mt-2">
+                                <span id="opsBriefingGeo"></span>
+                                <button type="button" onclick="verifyOpsTemplateAddress('briefing')" class="px-2 py-0.5 bg-viper-cyan/10 hover:bg-viper-cyan/20 border border-viper-cyan/60 rounded text-viper-cyan text-xs transition" title="Check where this address lands on the map, or enter GPS / drop a pin">📍 Verify on map</button>
                             </div>
                         </div>
 
@@ -10513,15 +10524,22 @@
         document.getElementById('opsContingencyPlan').value   = t.contingencyPlan || '';
         // Entry team
         renderEntryTeam(t.entryTeam || []);
+        renderOpsTemplateGeo();
     }
 
     function getOpsTemplates() {
+        // Map positions are set through "Verify on map", not a form field:
+        // carry them over from what is stored.
+        let prev = {};
+        try { prev = JSON.parse(localStorage.getItem(OPS_TEMPLATES_KEY) || '{}') || {}; } catch (_) { prev = {}; }
         return {
             hospitalName:    document.getElementById('opsHospitalName').value.trim(),
             hospitalAddress: document.getElementById('opsHospitalAddress').value.trim(),
             hospitalPhone:   document.getElementById('opsHospitalPhone').value.trim(),
+            hospitalGeo:     prev.hospitalGeo || undefined,
             briefingName:    document.getElementById('opsBriefingName').value.trim(),
             briefingAddress: document.getElementById('opsBriefingAddress').value.trim(),
+            briefingGeo:     prev.briefingGeo || undefined,
             commsChannel:    document.getElementById('opsCommsChannel').value.trim(),
             notifications:   document.getElementById('opsNotifications').value.trim(),
             tacticalPlan:    document.getElementById('opsTacticalPlan').value.trim(),
@@ -10535,6 +10553,46 @@
 
     function saveOpsTemplates() {
         localStorage.setItem(OPS_TEMPLATES_KEY, JSON.stringify(getOpsTemplates()));
+    }
+
+    // Hospital / briefing map positions (shape: modules/_shared/address-geo.js).
+    // The Ops Plan "Import from Settings" copies them with the address.
+    const OPS_GEO_INPUT = { hospital: 'opsHospitalAddress', briefing: 'opsBriefingAddress' };
+    const OPS_GEO_CHIP  = { hospital: 'opsHospitalGeo', briefing: 'opsBriefingGeo' };
+
+    function renderOpsTemplateGeo() {
+        const G = window.ViperAddressGeo;
+        if (!G) return;
+        let t = {};
+        try { t = JSON.parse(localStorage.getItem(OPS_TEMPLATES_KEY) || '{}') || {}; } catch (_) { t = {}; }
+        ['hospital', 'briefing'].forEach(k => {
+            const el = document.getElementById(OPS_GEO_CHIP[k]);
+            const input = document.getElementById(OPS_GEO_INPUT[k]);
+            if (!el || !input) return;
+            const text = input.value.trim();
+            const g = t[k + 'Geo'];
+            el.innerHTML = (text || G.isValid(g)) ? G.chipHTML(g, text) : '';
+        });
+    }
+
+    function verifyOpsTemplateAddress(kind) {
+        const G = window.ViperAddressGeo;
+        if (!G) { if (window.viperToast) viperToast('Map verification is not available', 'error'); return; }
+        saveOpsTemplates();
+        const t = JSON.parse(localStorage.getItem(OPS_TEMPLATES_KEY) || '{}');
+        const name = kind === 'hospital' ? t.hospitalName : t.briefingName;
+        G.openVerify({
+            title: (kind === 'hospital' ? 'Hospital' : 'Briefing location') + (name ? ': ' + name : ''),
+            address: (kind === 'hospital' ? t.hospitalAddress : t.briefingAddress) || '',
+            geo: t[kind + 'Geo'],
+            onSave(geo) {
+                const cur = JSON.parse(localStorage.getItem(OPS_TEMPLATES_KEY) || '{}');
+                if (geo) cur[kind + 'Geo'] = geo; else delete cur[kind + 'Geo'];
+                localStorage.setItem(OPS_TEMPLATES_KEY, JSON.stringify(cur));
+                renderOpsTemplateGeo();
+                if (window.viperToast) viperToast(geo ? 'Map position saved' : 'Saved map position removed', 'success');
+            }
+        });
     }
 
     // Entry Team

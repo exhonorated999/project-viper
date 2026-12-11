@@ -125,6 +125,15 @@ const EVENT_TYPES = Object.freeze({
   TRANSLATION_PACK_RESTORED:        'translation_pack_restored',
   TRANSLATION_PACK_CHECK_FAILED:    'translation_pack_check_failed',
   TRANSLATION_PACK_DOWNLOAD_FAILED: 'translation_pack_download_failed',
+  // Translation of phone messages (case number, extraction hash, languages,
+  // counts, job id, pack ids). Never message text or translations.
+  TRANSLATION_LANGUAGES_CONFIRMED:  'translation_languages_confirmed',
+  TRANSLATION_SUGGESTION_DISMISSED: 'translation_suggestion_dismissed',
+  TRANSLATION_LANGUAGE_OVERRIDE:    'translation_language_override',
+  TRANSLATION_SWITCHED:             'translation_switched',
+  TRANSLATION_JOB_STARTED:          'translation_job_started',
+  TRANSLATION_JOB_FINISHED:         'translation_job_finished',
+  TRANSLATION_JOB_STOPPED:          'translation_job_stopped',
 
   // Audit log itself (meta)
   AUDIT_LOG_EXPORTED:   'audit_log_exported',

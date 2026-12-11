@@ -523,6 +523,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('translation-pack-progress', listener);
     return () => ipcRenderer.removeListener('translation-pack-progress', listener);
   },
+  // Message translation inside a case (Mobile Parser). Translations are kept
+  // apart from the evidence in cases/<case>/Translations.
+  translationCaseLoad: (a) => ipcRenderer.invoke('translation-case-load', a || {}),
+  translationConfirm: (a) => ipcRenderer.invoke('translation-confirm', a || {}),
+  translationDismiss: (a) => ipcRenderer.invoke('translation-dismiss', a || {}),
+  translationOverride: (a) => ipcRenderer.invoke('translation-override', a || {}),
+  translationSwitch: (a) => ipcRenderer.invoke('translation-switch', a || {}),
+  translationJobStart: (a) => ipcRenderer.invoke('translation-job-start', a || {}),
+  translationJobCancel: (a) => ipcRenderer.invoke('translation-job-cancel', a || {}),
+  onTranslationJobProgress: (callback) => {
+    const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
+    ipcRenderer.on('translation-job-progress', listener);
+    return () => ipcRenderer.removeListener('translation-job-progress', listener);
+  },
 
   // ── OSINT username search (Maigret) — opt-in, user-initiated.
   // On-demand engine (not bundled), installed into <userData>/engines/maigret.

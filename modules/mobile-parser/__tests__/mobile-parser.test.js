@@ -318,7 +318,7 @@ ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
 
 // ─── wording guards over the source ─────────────────────────────────────
 console.log('wording guards');
-for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js']) {
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js', 'mp-translate.js']) {
     const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
         .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
     const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
@@ -338,7 +338,8 @@ ok('case shell: Settings switch key is shared', uiSrc.includes("'viperMobilePars
 const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
 const galSrc = fs.readFileSync(path.join(MP, 'mp-gallery.js'), 'utf8');
 const cnSrc = fs.readFileSync(path.join(MP, 'mp-connections.js'), 'utf8');
-const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [])
+const trSrc = fs.readFileSync(path.join(MP, 'mp-translate.js'), 'utf8');
+const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [], trSrc.match(/class="[^"]*"/g) || [])
     .join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
 const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-(chip|cnsw|cne)-$/.test(c));
 ok('every mp-* class used in markup has a style', missing.length === 0, missing);
@@ -357,6 +358,11 @@ ok('connections: html loads mp-connections.js after mp-gallery.js, before mp-mod
     const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
     const a = h.indexOf('mobile-parser/mp-gallery.js'), b = h.indexOf('mobile-parser/mp-connections.js'), c = h.indexOf('mobile-parser/mp-module.js');
     return a > 0 && b > a && c > b;
+})());
+ok('translation: html loads lang-detect.js then mp-translate.js after mp-connections.js, before mp-module.js', (() => {
+    const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+    const a = h.indexOf('mobile-parser/mp-connections.js'), d = h.indexOf('translation/lang-detect.js'), b = h.indexOf('mobile-parser/mp-translate.js'), c = h.indexOf('mobile-parser/mp-module.js');
+    return a > 0 && d > a && b > d && c > b;
 })());
 ok('layout: the parser fills the tab area (host class, no p-8 around it)', /#tabContent\.mp-tabhost \{ padding:/.test(css)
     && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))

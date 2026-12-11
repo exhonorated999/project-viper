@@ -167,6 +167,14 @@
         _cnApply() {}
         _onKeyConnections() {}
         _onInsExt() {}
+        // Translation hooks; mp-translate.js replaces these.
+        _msgTextHtml(r) { return `<div class="mp-msg-text">${r.text ? esc(r.text) : '<span class="mp-novalue">no text</span>'}</div>`; }
+        _msgActsExt() { return ''; }
+        _chatHeadExt() { return ''; }
+        _convoLoadedExt() {}
+        _searchExt() { return false; }
+        _ovCardsExt() { return ''; }
+        _ovFillExt() {}
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -474,11 +482,13 @@
                                 ['Status', ext.status],
                             ])}
                         </div>
+                        ${this._ovCardsExt(ext)}
                     </div>
                 </div>`;
             this._paintDock(ad.overviewInsights(ext));
             this._fillDevice(main.querySelector('[data-mp-device]'), ext, tok);
             this._fillActivity(main.querySelector('[data-mp-activity]'), ext, tok);
+            this._ovFillExt(main, ext, tok);
         }
 
         _kv(rows) {
@@ -635,6 +645,7 @@
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter messages" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
                         ${this._chipsHtml()}
                     </div>
+                    <div class="mp-trslot" data-mp-trslot></div>
                     <div class="mp-convo">
                         <div class="mp-threads" data-mp-threads tabindex="-1"><div class="mp-trows" data-mp-trows></div></div>
                         <div class="mp-chat" data-mp-chat></div>
@@ -674,6 +685,7 @@
             }
             this._insCards = ad.insightsFor('message', this._all, ext, res.notes);
             this._convoOn = true;
+            this._convoLoadedExt(ext);
             this._applyFilter();
         }
 
@@ -684,7 +696,7 @@
             const pk = this.st.person && this.st.person.key;
             const day = this.st.day;
             const filtering = !!(q || pk || day);
-            const hit = (r) => (!q || r.search.indexOf(q) >= 0) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day);
+            const hit = (r) => (!q || r.search.indexOf(q) >= 0 || this._searchExt(r, q)) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day);
             this._hits = filtering ? new Set() : null;
             const threads = [];
             let msgs = 0;
@@ -826,13 +838,14 @@
                 h += `<div class="mp-msg ${side} ${r.recordId === this.st.selId ? 'is-sel' : ''} ${f ? 'is-flag' : ''} ${this._hits && this._hits.has(r.recordId) ? 'is-hit' : ''}" data-mp-act="csel" data-rid="${esc(r.recordId)}">
                     <div class="mp-msg-b">
                         ${group && r.dir !== 'out' && r.person ? `<div class="mp-msg-who">${esc(r.person)}</div>` : ''}
-                        <div class="mp-msg-text">${r.text ? esc(r.text) : '<span class="mp-novalue">no text</span>'}</div>
+                        ${this._msgTextHtml(r)}
                         ${r.attachments ? `<div class="mp-msg-att">📎 ${r.attachments} attachment${r.attachments === 1 ? '' : 's'}</div>` : ''}
                         <div class="mp-msg-meta" title="${esc(r.time ? r.time.basisLabel : 'The tool stored no time for this message')}">${esc(meta.join(' · '))}</div>
                     </div>
                     <div class="mp-msg-acts">
                         <button class="mp-ico" data-mp-act="cflag" data-rid="${esc(r.recordId)}" title="${f ? 'Unflag' : 'Flag'} this message (F)">${f ? '🚩' : '⚐'}</button>
                         <button class="mp-ico" data-mp-act="cnote" data-rid="${esc(r.recordId)}" title="${nt ? 'Edit your note' : 'Add a note'} (N)">${nt ? '📝' : '✎'}</button>
+                        ${this._msgActsExt(r)}
                     </div>
                 </div>`;
             }
@@ -841,6 +854,7 @@
                 <div class="mp-chat-h">
                     <div class="mp-chat-h1"><b class="mp-grow mp-break">${esc(t.label)}</b>${prov.vendor ? this._chip(prov.vendor, prov.vendorLabel) : ''}</div>
                     <div class="mp-sub mp-break">${(group || t.people.length > 3 || (t.title && t.people.join(', ') !== t.title)) && t.people.length ? esc(t.people.join(', ')) + ' · ' : ''}${N.toLocaleString()} message${N === 1 ? '' : 's'}${services.length ? ' · ' + esc(services.join(', ')) : ''} · ${esc(range)}${fl ? ` · 🚩 ${fl} flagged` : ''}${w.to - w.from < N ? ` · showing ${(w.to - w.from).toLocaleString()}` : ''}</div>
+                    ${this._chatHeadExt(t)}
                 </div>
                 <div class="mp-chat-scroll" data-mp-chatscroll tabindex="-1">${h}</div>`;
             const sc = el.querySelector('[data-mp-chatscroll]');

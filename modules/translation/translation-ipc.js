@@ -191,4 +191,48 @@ function registerTranslationIpc(ipcMain, mgr, opts) {
     });
 }
 
-module.exports = { registerTranslationIpc, TEST_LINES };
+/**
+ * Case translation channels (Mobile Parser message translation).
+ *   translation-case-load    {caseNumber, noteKey}
+ *   translation-confirm      {caseNumber, noteKey, langs, suggested, detector, counts}
+ *   translation-dismiss      {caseNumber, noteKey}
+ *   translation-override     {caseNumber, noteKey, scope:'thread'|'msg', ref, lang|null}
+ *   translation-switch       {caseNumber, noteKey?, enabled:true|false|null}
+ *   translation-job-start    {caseNumber, noteKey, scope, scopeLabel, items:[{rid,text,lang}]}
+ *   translation-job-cancel   {jobId}
+ *   push: 'translation-job-progress'  (job counts only — never text)
+ */
+function registerCaseTranslationIpc(ipcMain, service, opts) {
+    const o = opts || {};
+    const fail = (e) => ({ ok: false, error: String((e && e.message) || e), code: (e && e.code) || 'ERROR' });
+    const arg = (a) => (a && typeof a === 'object' ? a : {});
+    const needCase = (a) => typeof a.caseNumber === 'string' && a.caseNumber.length > 0;
+    const needKey = (a) => typeof a.noteKey === 'string' && a.noteKey.length > 0 && a.noteKey.length < 4000;
+    const bad = { ok: false, code: 'BAD_ARGS', error: 'Missing case or extraction.' };
+    const wrap = (fn, wantKey) => async (event, raw) => {
+        const a = arg(raw);
+        if (!needCase(a) || (wantKey && !needKey(a))) return bad;
+        try { return await fn(a); } catch (e) { return fail(e); }
+    };
+    ipcMain.handle('translation-case-load', wrap(a => service.caseLoad(a), true));
+    ipcMain.handle('translation-confirm', wrap(a => service.confirm(a), true));
+    ipcMain.handle('translation-dismiss', wrap(a => service.dismiss(a), true));
+    ipcMain.handle('translation-override', wrap(a => service.setOverride(a), true));
+    ipcMain.handle('translation-switch', wrap(a => service.setEnabled(Object.assign({}, a, { noteKey: needKey(a) ? a.noteKey : null })), false));
+    ipcMain.handle('translation-job-start', wrap(a => service.start(a), true));
+    ipcMain.handle('translation-job-cancel', async (event, raw) => {
+        try { return service.cancel(arg(raw)); } catch (e) { return fail(e); }
+    });
+}
+
+/** Sends job progress to the main window (counts only). */
+function makeProgressEmitter(getWindow) {
+    return (payload) => {
+        try {
+            const w = getWindow && getWindow();
+            if (w && !w.isDestroyed() && w.webContents) w.webContents.send('translation-job-progress', payload);
+        } catch (_) {}
+    };
+}
+
+module.exports = { registerTranslationIpc, registerCaseTranslationIpc, makeProgressEmitter, TEST_LINES };

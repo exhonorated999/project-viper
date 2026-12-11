@@ -4163,7 +4163,21 @@ const _translation = (() => {
     },
   });
   app.on('will-quit', () => { try { host.stop(); } catch (_) {} });
-  return { mgr, host };
+  // Message translation in cases: translations live in cases/<case>/Translations,
+  // encrypted under Field Security, never inside the evidence.
+  const TI = require('./modules/translation/translation-ipc.js');
+  const tStore = require('./modules/translation/translation-store.js').createTranslationStore({
+    fs, path, crypto, casesDir: () => casesDir, security: () => security,
+    log: (m) => console.log('[translation] ' + m),
+  });
+  const service = require('./modules/translation/translation-jobs.js').createTranslationService({
+    store: tStore, host, packManager: mgr, engine: PL.ENGINE, audit: auditWrite,
+    emit: TI.makeProgressEmitter(() => mainWindow),
+    user: () => { try { return os.userInfo().username; } catch (_) { return 'unknown'; } },
+    log: (m) => console.log('[translation] ' + m),
+  });
+  TI.registerCaseTranslationIpc(ipcMain, service, {});
+  return { mgr, host, service, store: tStore };
 })();
 
 // --- Report Pop-out Window ---

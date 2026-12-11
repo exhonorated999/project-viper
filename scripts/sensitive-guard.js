@@ -107,6 +107,10 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const SIZE_OK = [
   /^case-detail-with-analytics\.html$/, /^libs\//, /^package-lock\.json$/,
   /^modules\/warrant-author\/templates\//, /^compliance\//, /^docs\//,
+  // Vendored Firefox Bergamot translation engine (MPL-2.0, public upstream
+  // binary, ~4.7 MB). Its SHA-256 is pinned in modules/translation/pack-list.js
+  // and checked before it is loaded.
+  /^modules\/translation\/engine\/bergamot\/bergamot-translator\.wasm$/,
 ];
 
 // Secrets. Checked in every text file.

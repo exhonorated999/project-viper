@@ -46,6 +46,12 @@ rem untracked files on disk, before any installer is built or uploaded.
 node scripts\sensitive-guard.js --tree HEAD
 if errorlevel 1 exit /b 1
 
+rem Bundled translation language packs → build\language-packs (kept if already
+rem there and intact; otherwise downloaded from the language-packs release and
+rem checked against modules\translation\pack-list.js). Stops before building.
+node scripts\fetch-language-packs.js
+if errorlevel 1 exit /b 1
+
 call npx electron-builder --win --publish always
 if errorlevel 1 (
   echo.

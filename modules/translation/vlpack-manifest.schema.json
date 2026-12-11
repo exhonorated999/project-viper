@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vlpack-manifest.schema.json",
+  "title": "VIPER language pack manifest (.vlpack manifest.json)",
+  "description": "Kept in step with validateManifest() in pack-format.js. The pack file's own SHA-256 is never stored here; VIPER checks it against the list compiled into the build (pack-list.js).",
+  "type": "object",
+  "required": ["format", "formatVersion", "packId", "version", "displayName", "src", "tgt", "engine", "model", "licenses", "files", "config"],
+  "properties": {
+    "format": { "const": "vlpack" },
+    "formatVersion": { "const": 1 },
+    "packId": { "type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z]{4})?-[a-z]{2,3}(-[A-Za-z]{4})?$", "description": "src-tgt, for example zh-Hans-en" },
+    "version": { "type": "string", "pattern": "^\\d{1,4}(\\.\\d{1,4}){0,3}$", "description": "Pack version (not the model version)" },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "src": { "type": "string", "description": "BCP-47 source language, for example zh-Hans" },
+    "tgt": { "type": "string", "description": "BCP-47 target language, for example en" },
+    "engine": {
+      "type": "object",
+      "required": ["id", "minVersion"],
+      "properties": {
+        "id": { "type": "string", "description": "bergamot-wasm" },
+        "minVersion": { "type": "string", "pattern": "^\\d{1,4}(\\.\\d{1,4}){0,3}$" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string", "description": "Upstream model version, for example 2.0" },
+        "architecture": { "type": "string" },
+        "upstream": {
+          "type": "object",
+          "description": "Where the model files came from and the upstream hash each was checked against",
+          "properties": {
+            "source": { "type": "string" },
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "fileType": { "type": "string" },
+                  "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "licenses": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "SPDX ids, for example MPL-2.0" },
+    "files": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 40,
+      "description": "Every file in the pack except manifest.json. LICENSE and NOTICE are required.",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256", "size"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^(LICENSE|NOTICE|model/[A-Za-z0-9][A-Za-z0-9._-]{0,120})$" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "size": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["files"],
+      "properties": {
+        "files": {
+          "type": "object",
+          "description": "Engine file type -> path in files[]. model is required; vocab, or srcvocab and trgvocab.",
+          "required": ["model"],
+          "properties": {
+            "model": { "type": "string" },
+            "lex": { "type": "string" },
+            "vocab": { "type": "string" },
+            "srcvocab": { "type": "string" },
+            "trgvocab": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "createdAt": { "type": "string", "description": "ISO time the pack was built" },
+    "builder": { "type": "object", "properties": { "name": { "type": "string" }, "version": { "type": "string" } } }
+  }
+}

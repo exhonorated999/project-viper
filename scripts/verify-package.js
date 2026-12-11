@@ -154,9 +154,47 @@ if (fs.existsSync(unpackedDir)) {
   }
 })();
 
+// 8. Translation: the engine must be unpacked (it runs in a utilityProcess
+//    from real files) and match the hashes compiled into pack-list.js; the
+//    bundled language packs must be in resources\language-packs and pass the
+//    same checks VIPER runs at start. Missing packs → run
+//    scripts\fetch-language-packs.js, then package again.
+(async function checkTranslation() {
+  try {
+    const crypto = require('crypto');
+    const PL = require(path.join(root, 'modules', 'translation', 'pack-list.js'));
+    const engDir = path.join(unpackedIn, 'resources', 'app.asar.unpacked', 'modules', 'translation', 'engine');
+    const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+    let engOk = true;
+    for (const f of ['worker.js', 'bergamot-adapter.js']) {
+      if (!fs.existsSync(path.join(engDir, f))) { engOk = false; fail('translation worker not unpacked: ' + f + ' (asarUnpack modules/translation/engine/**)'); }
+    }
+    for (const [k, f] of Object.entries(PL.ENGINE.files)) {
+      const p = path.join(engDir, f.path);
+      if (!fs.existsSync(p)) { engOk = false; fail('translation engine ' + k + ' missing at ' + p); }
+      else if (sha(p) !== f.sha256) { engOk = false; fail('translation engine ' + k + ' does not match the SHA-256 in pack-list.js'); }
+    }
+    if (engOk) pass('translation engine unpacked, hashes match (Bergamot ' + PL.ENGINE.version + ')');
+    const { createPackManager } = require(path.join(root, 'modules', 'translation', 'pack-manager.js'));
+    const os = require('os');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'viper-verify-packs-'));
+    const mgr = createPackManager({ fs, path, crypto, StreamZip: null, rootDir: scratch, bundledDir: path.join(unpackedIn, 'resources', 'language-packs'), builtinList: PL.BUILTIN_PACKS, engine: PL.ENGINE });
+    const l = await mgr.list();
+    try { fs.rmSync(scratch, { recursive: true, force: true }); } catch (_) {}
+    const want = PL.BUILTIN_PACKS.filter(b => b.bundled);
+    const bad = want.filter(b => !l.packs.some(p => p.source === 'bundled' && p.packId === b.packId && p.version === b.version && p.status === 'verified'));
+    if (bad.length) fail('bundled language packs missing or failing checks: ' + bad.map(b => b.packId + ' ' + b.version).join(', ') + ' — run: node scripts\\fetch-language-packs.js, then package again');
+    else pass('bundled language packs verified (' + want.map(b => b.packId).join(', ') + ')');
+    if (fs.existsSync(path.join(unpackedIn, 'resources', 'app.asar.unpacked', 'build', 'language-packs'))) fail('language packs were also packed into app.asar.unpacked/build — double copy (files: !build/language-packs/**)');
+  } catch (e) {
+    fail('translation check failed to run: ' + e.message);
+  }
+})().then(() => {
+
 console.log('');
 if (failures) {
   console.log('PACKAGE VERIFICATION FAILED (' + failures + ' problem' + (failures > 1 ? 's' : '') + ') — DO NOT PUBLISH');
   process.exit(1);
 }
 console.log('Package verification passed — safe to sign off and publish.');
+});

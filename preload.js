@@ -504,6 +504,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('whisper-engine-progress', listener);
   },
 
+  // ── Translation language packs (Settings › Language packs) ──
+  // See modules/translation/translation-ipc.js.
+  translationPacksList: () => ipcRenderer.invoke('translation-packs-list'),
+  translationPackInstallFile: (opts) => ipcRenderer.invoke('translation-pack-install-file', opts || {}),
+  translationPackReimport: (key) => ipcRenderer.invoke('translation-pack-reimport', key),
+  translationPackDownload: (key) => ipcRenderer.invoke('translation-pack-download', key),
+  translationPackDownloadCancel: (key) => ipcRenderer.invoke('translation-pack-download-cancel', key),
+  translationPackRemove: (key) => ipcRenderer.invoke('translation-pack-remove', key),
+  translationPackRestore: (key) => ipcRenderer.invoke('translation-pack-restore', key),
+  translationPackOpenFolder: () => ipcRenderer.invoke('translation-pack-open-folder'),
+  translationPackLicense: (key) => ipcRenderer.invoke('translation-pack-license', key),
+  translationPackTest: (key) => ipcRenderer.invoke('translation-pack-test', key),
+  translationSetEnabled: (enabled) => ipcRenderer.invoke('translation-set-enabled', !!enabled),
+  onTranslationPackProgress: (callback) => {
+    const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
+    ipcRenderer.on('translation-pack-progress', listener);
+    return () => ipcRenderer.removeListener('translation-pack-progress', listener);
+  },
+
   // ── OSINT username search (Maigret) — opt-in, user-initiated.
   // On-demand engine (not bundled), installed into <userData>/engines/maigret.
   // See electron-main.js osint-engine-* and osint-search handlers.

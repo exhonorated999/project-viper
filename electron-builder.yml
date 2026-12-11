@@ -53,8 +53,12 @@ files:
   - "!build/whisper/**"
   # Dictation streaming engine (whisper.cpp) likewise ships via extraResources.
   - "!build/whisper-stream/**"
+  # Bundled translation language packs ship via extraResources (below).
+  - "!build/language-packs/**"
 asarUnpack:
   - "build/**"
+  # Translation worker + Bergamot WASM run in a utilityProcess from real files.
+  - "modules/translation/engine/**"
 # ─── ffmpeg (LGPL) → resources/ffmpeg ───────────────────────────────────────
 # Plays old evidence video (FLV/AVI/WMV/MPG/3GP…) through a converted copy and
 # makes video thumbnails (modules/_shared/video-playback.js). build/ is not in
@@ -63,6 +67,13 @@ asarUnpack:
 extraResources:
   - from: build/ffmpeg
     to: ffmpeg
+  # ─── Translation language packs (MPL-2.0 models) → resources/language-packs
+  # Included with VIPER: zh-Hans-en and zh-Hant-en, extracted, checked at
+  # start against the SHA-256 values in modules/translation/pack-list.js.
+  # build/ is not in git — run `node scripts/fetch-language-packs.js` once on
+  # the build machine. scripts/verify-package.js fails the package if missing.
+  - from: build/language-packs
+    to: language-packs
 # ─── On-demand Whisper engines (NOT bundled in the installer) ───────────────
 # The Faster-Whisper-XXL batch engine and the whisper.cpp live-dictation engine
 # are large (multi-GB) and are NO LONGER shipped inside the installer — bundling

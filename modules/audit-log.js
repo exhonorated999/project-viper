@@ -118,6 +118,14 @@ const EVENT_TYPES = Object.freeze({
   // Settings
   SETTINGS_CHANGED:     'settings_changed',
 
+  // Translation language packs (pack id, version, source, size, hash, reason).
+  // Never message text or case data.
+  TRANSLATION_PACK_INSTALLED:       'translation_pack_installed',
+  TRANSLATION_PACK_REMOVED:         'translation_pack_removed',
+  TRANSLATION_PACK_RESTORED:        'translation_pack_restored',
+  TRANSLATION_PACK_CHECK_FAILED:    'translation_pack_check_failed',
+  TRANSLATION_PACK_DOWNLOAD_FAILED: 'translation_pack_download_failed',
+
   // Audit log itself (meta)
   AUDIT_LOG_EXPORTED:   'audit_log_exported',
   AUDIT_LOG_VERIFIED:   'audit_log_verified',

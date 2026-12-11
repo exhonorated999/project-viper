@@ -4118,6 +4118,54 @@ const _caseForms = (() => {
   return store;
 })();
 
+// --- Translation language packs (modules/translation) ---
+// Offline translation (Bergamot WASM in a utilityProcess with its network
+// switched off). Packs: bundled ones in resources/language-packs (dev:
+// build/language-packs), installed / downloaded ones in
+// userData/language-packs. A pack is used only when its SHA-256 is in the
+// list compiled into VIPER (modules/translation/pack-list.js).
+const _translation = (() => {
+  const T = require('./modules/translation/pack-manager.js');
+  const PL = require('./modules/translation/pack-list.js');
+  const { makeDownloader } = require('./modules/translation/pack-download.js');
+  const { createTranslationHost } = require('./modules/translation/translation-host.js');
+  const unpacked = (p) => p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+  const engineDir = unpacked(path.join(__dirname, 'modules', 'translation', 'engine'));
+  const auditWrite = (ev, data) => { try { if (audit && AUDIT_EVENTS[ev]) audit.write(AUDIT_EVENTS[ev], data); } catch (_) {} };
+  const mgr = T.createPackManager({
+    fs, path, crypto, StreamZip: require('node-stream-zip'),
+    rootDir: path.join(app.getPath('userData'), 'language-packs'),
+    bundledDir: app.isPackaged ? path.join(process.resourcesPath, 'language-packs') : path.join(__dirname, 'build', 'language-packs'),
+    builtinList: PL.BUILTIN_PACKS, engine: PL.ENGINE,
+    user: () => { try { return os.userInfo().username; } catch (_) { return 'unknown'; } },
+    audit: auditWrite,
+    download: makeDownloader({}), downloadBase: PL.DOWNLOAD_BASE,
+    log: (m) => console.log('[language-packs] ' + m),
+  });
+  mgr.init();
+  const host = createTranslationHost({
+    utilityProcess: electron.utilityProcess,
+    workerPath: path.join(engineDir, 'worker.js'),
+    engineDir, engineInfo: PL.ENGINE, packManager: mgr,
+    log: (m) => console.log(m),
+  });
+  require('./modules/translation/translation-ipc.js').registerTranslationIpc(ipcMain, mgr, {
+    host, dialog, shell, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
+    audit: auditWrite, isDev: () => !app.isPackaged,
+    engineLicense: () => {
+      try {
+        return {
+          key: 'engine', displayName: PL.ENGINE.name + ' ' + PL.ENGINE.version, licenses: [PL.ENGINE.license],
+          license: fs.readFileSync(path.join(engineDir, 'bergamot', 'LICENSE'), 'utf8'),
+          notice: fs.readFileSync(path.join(engineDir, 'bergamot', 'moz.yaml'), 'utf8'),
+        };
+      } catch (_) { return null; }
+    },
+  });
+  app.on('will-quit', () => { try { host.stop(); } catch (_) {} });
+  return { mgr, host };
+})();
+
 // --- Report Pop-out Window ---
 ipcMain.handle('open-report-window', async (event, caseNumber) => {
   const reportWin = new BrowserWindow({
@@ -6902,6 +6950,8 @@ ipcMain.handle('audit-log-write', async (event, payload) => {
     const eventType = payload && payload.event;
     const data = (payload && payload.data) || {};
     if (!eventType) return { success: false, error: 'Missing event type' };
+    // Language pack install / remove / check results come from the Pack Manager only.
+    if (/^translation_pack_/i.test(String(eventType))) return { success: false, error: 'Language pack audit entries are written by the main process only' };
     audit.write(eventType, data);
     return { success: true };
   } catch (e) {

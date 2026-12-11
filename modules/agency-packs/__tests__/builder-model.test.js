@@ -207,6 +207,12 @@ eq(r.values['start date and time - UTC'], undefined, 'non-exact datetime name st
 eq(r.values['end date/time'], '01/02/2026 at 1:30 PM ZT', 'resolve datetime local tz');
 ok(!('detective, badge' in r.values), 'empty values omitted');
 eq(r.richtextBlocks['statement of probable cause'], [{ type: 'paragraph', runs: [{ text: 'plain pc text' }] }], 'string pc becomes blocks');
+eq(r.values['statement of probable cause'], 'plain pc text', 'pc also as plain text (placeholder sharing a line)');
+{
+  const r2 = b.resolveValues(T_ACME, { 'global:g_pc': [{ type: 'paragraph', runs: [{ text: 'One' }] }, { type: 'bullet', runs: [{ text: 'Two' }] }] });
+  eq(r2.values['statement of probable cause'], 'One\nTwo', 'pc blocks → plain lines');
+  ok(!('statement of probable cause' in b.resolveValues(T_ACME, {}).values), 'empty pc: no plain value');
+}
 eq(b.formatDateTime('2026-01-02T00:05', 'UTC'), '01/02/2026 at 12:05 AM UTC', 'datetime midnight UTC');
 eq(b.formatDateTime('2026-01-02T12:00', 'BOGUS'), '01/02/2026 at 12:00 PM ZT', 'unknown tz falls back to local');
 

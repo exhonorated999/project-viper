@@ -53,6 +53,7 @@ function makeDocx(opts) {
     '</w:numbering>'
   );
   zip.addFile('word/numbering.xml', Buffer.from(numberingXml, 'utf-8'));
+  if (opts.stylesXml) zip.addFile('word/styles.xml', Buffer.from(opts.stylesXml, 'utf-8'));
 
   const relsXml = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -515,6 +516,54 @@ function readStory(buf, name) {
   const nz = new AdmZip(); nz.addFile('a.txt', Buffer.from('x'));
   threw = null; try { F.scanTemplate(nz.toBuffer()); } catch (e) { threw = e.message; }
   eq(threw, 'Not a Word (.docx) file.', 'scan: rejects zip without document.xml');
+}
+
+// 14. PC text size (VIPER addition): a placeholder run with no size, in a document whose styles
+// give none either, would show the PC in Word's built-in 10 pt; it takes the body text size.
+{
+  const body = (pc, extra) =>
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="' + W_NS + '" xmlns:r="' + R_NS + '"><w:body>' +
+    '<w:p><w:r><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>Body text one.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t>Body text two.</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>Title</w:t></w:r></w:p>' +
+    pc + (extra || '') + '</w:body></w:document>';
+  const bare = '<w:p><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>[PC Statement]</w:t></w:r></w:p>';
+  const styles = (normalSz, defSz) =>
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="' + W_NS + '">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman"/>' + (defSz ? '<w:sz w:val="' + defSz + '"/>' : '') + '</w:rPr></w:rPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' + (normalSz ? '<w:rPr><w:sz w:val="' + normalSz + '"/></w:rPr>' : '') + '</w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Big"><w:name w:val="Big"/><w:basedOn w:val="Normal"/></w:style>' +
+    '</w:styles>';
+  const blocks = { 'PC Statement': [{ type: 'paragraph', runs: [{ text: 'First.' }] }, { type: 'paragraph', runs: [{ text: 'Second.', bold: true }] }] };
+  const fields = { 'PC Statement': { title: 'PC Statement', tag: 'PC_Statement' } };
+  const runSizes = (out) => {
+    const story = readStory(out, 'word/document.xml');
+    const i = story.indexOf('<w:sdtContent>');
+    return (story.slice(i).match(/<w:r>[\s\S]*?<\/w:r>/g) || []).filter(r => /First\.|Second\./.test(r))
+      .map(r => ((/<w:sz w:val="(\d+)"/.exec(r) || [])[1] || 'none') + '/' + ((/<w:szCs w:val="(\d+)"/.exec(r) || [])[1] || 'none'));
+  };
+  const build = (docXml, stylesXml) => F.convertDocx(makeDocx({ documentXml: docXml, stylesXml }), fields, { protect: false, richtextBlocks: blocks });
+
+  eq(runSizes(build(body(bare), styles(null, null))).join(','), '24/24,24/24', 'pc size: no size anywhere → body size');
+  eq(runSizes(build(body(bare), null)).join(','), '24/24,24/24', 'pc size: no styles part → body size');
+  eq(runSizes(build(body(bare), styles(22, null))).join(','), 'none/none,none/none', 'pc size: Normal style sets it → untouched');
+  eq(runSizes(build(body(bare), styles(null, 22))).join(','), 'none/none,none/none', 'pc size: doc defaults set it → untouched');
+  const styled = '<w:p><w:pPr><w:pStyle w:val="Big"/></w:pPr><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>[PC Statement]</w:t></w:r></w:p>';
+  eq(runSizes(build(body(styled), styles(26, null))).join(','), 'none/none,none/none', 'pc size: basedOn chain sets it → untouched');
+  const own = '<w:p><w:r><w:rPr><w:sz w:val="20"/><w:highlight w:val="yellow"/></w:rPr><w:t>[PC Statement]</w:t></w:r></w:p>';
+  eq(runSizes(build(body(own), styles(null, null))).join(','), '20/none,20/none', 'pc size: placeholder run size kept');
+  const noBody = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="' + W_NS + '"><w:body>' + bare + '</w:body></w:document>';
+  eq(runSizes(build(noBody, null)).join(','), 'none/none,none/none', 'pc size: no explicit sizes in the document → untouched');
+
+  // schema order: sz/szCs sit before highlight; bold run still bold
+  const story = readStory(build(body(bare), styles(null, null)), 'word/document.xml');
+  ok(/<w:rPr><w:sz w:val="24"\/><w:szCs w:val="24"\/><w:highlight w:val="yellow"\/><\/w:rPr><w:t[^>]*>First\./.test(story), 'pc size: sz before highlight');
+  ok(/<w:b\/><\/w:rPr><w:t[^>]*>Second\./.test(story), 'pc size: bold kept');
+  // the source run of a placeholder inside a table with a sized table style is left alone
+  const tblStyles = styles(null, null).replace('</w:styles>', '<w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>');
+  const inTable = '<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/></w:tblPr><w:tr><w:tc>' + bare + '</w:tc></w:tr></w:tbl>';
+  eq(runSizes(build(body(inTable), tblStyles)).join(','), 'none/none,none/none', 'pc size: table style sets it → untouched');
 }
 
 console.log(`docx-form-engine: ${pass} passed, ${fail} failed`);

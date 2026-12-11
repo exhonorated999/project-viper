@@ -615,6 +615,99 @@ function getRepresentativeRunRPr(paragraph) {
   return rPr ? _deepCloneElement(rPr) : null;
 }
 
+// ---- VIPER addition: PC text size ------------------------------------------------------------
+// A rich-text block copies the placeholder run's formatting. When that run carries no font size
+// and neither the paragraph's style chain, an enclosing table's style nor the document defaults
+// give one, Word falls back to its built-in 10 pt — while the agency's body text is 12 pt because
+// every other run sets it explicitly. In that one case the block takes the body text's size
+// (the most common explicit run size in the document). Templates that set a size anywhere in
+// the chain are left exactly as they are.
+const _RPR_AFTER_SZ = new Set(["highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"]);
+
+function _stylesSizeInfo(stylesBytes) {
+  const info = { docDefault: false, styles: new Map(), defaultParagraph: null, defaultTable: null };
+  if (!stylesBytes) return info;
+  try {
+    const root = _parse(stylesBytes).documentElement;
+    const dd = _firstChildElement(root, NS.w, "docDefaults");
+    const rprDef = dd ? _firstChildElement(dd, NS.w, "rPrDefault") : null;
+    const rpr = rprDef ? _firstChildElement(rprDef, NS.w, "rPr") : null;
+    info.docDefault = !!(rpr && _firstChildElement(rpr, NS.w, "sz"));
+    for (const st of _childElements(root, NS.w, "style")) {
+      const id = _getAttrNS(st, NS.w, "styleId"); if (!id) continue;
+      const sRPr = _firstChildElement(st, NS.w, "rPr");
+      const based = _firstChildElement(st, NS.w, "basedOn");
+      info.styles.set(id, { sz: !!(sRPr && _firstChildElement(sRPr, NS.w, "sz")), basedOn: based ? _getAttrNS(based, NS.w, "val") : null });
+      if (_getAttrNS(st, NS.w, "default") === "1" || _getAttrNS(st, NS.w, "default") === "true") {
+        const type = _getAttrNS(st, NS.w, "type");
+        if (type === "paragraph" && !info.defaultParagraph) info.defaultParagraph = id;
+        if (type === "table" && !info.defaultTable) info.defaultTable = id;
+      }
+    }
+  } catch (e) {}
+  return info;
+}
+
+function _styleChainHasSize(info, id) {
+  const seen = new Set();
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const s = info.styles.get(id); if (!s) return false;
+    if (s.sz) return true;
+    id = s.basedOn;
+  }
+  return false;
+}
+
+// Most common explicit run size (half-points) in a story, or null.
+function _dominantRunSize(xmlContent) {
+  const counts = new Map();
+  const re = /<w:sz\s+w:val="(\d+)"/g; let m;
+  const s = Buffer.isBuffer(xmlContent) ? xmlContent.toString("utf-8") : String(xmlContent || "");
+  while ((m = re.exec(s))) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+  let best = null, n = 0;
+  for (const [v, c] of counts) if (c > n) { best = v; n = c; }
+  return best;
+}
+
+// Size (half-points, string) a rich-text block placed in `paragraph` should force, or null.
+function _richtextFallbackSize(paragraph, baseRunRPr, sizeCtx) {
+  if (!sizeCtx || !sizeCtx.bodySz) return null;
+  if (baseRunRPr && _firstChildElement(baseRunRPr, NS.w, "sz")) return null;
+  const info = sizeCtx.styles;
+  if (info.docDefault) return null;
+  const rStyle = baseRunRPr ? _firstChildElement(baseRunRPr, NS.w, "rStyle") : null;
+  if (rStyle && _styleChainHasSize(info, _getAttrNS(rStyle, NS.w, "val"))) return null;
+  const pPr = _firstChildElement(paragraph, NS.w, "pPr");
+  const pStyle = pPr ? _firstChildElement(pPr, NS.w, "pStyle") : null;
+  if (_styleChainHasSize(info, pStyle ? _getAttrNS(pStyle, NS.w, "val") : info.defaultParagraph)) return null;
+  for (let n = paragraph.parentNode; n && n.nodeType === 1; n = n.parentNode) {
+    if (n.namespaceURI === NS.w && n.localName === "tbl") {
+      const tblPr = _firstChildElement(n, NS.w, "tblPr");
+      const ts = tblPr ? _firstChildElement(tblPr, NS.w, "tblStyle") : null;
+      if (_styleChainHasSize(info, ts ? _getAttrNS(ts, NS.w, "val") : info.defaultTable)) return null;
+      break;
+    }
+  }
+  return sizeCtx.bodySz;
+}
+
+// Copy of rPr (or a new one) with w:sz / w:szCs = szVal in schema order.
+function _rPrWithSize(baseRunRPr, doc, szVal) {
+  const rPr = baseRunRPr ? _deepCloneElement(baseRunRPr) : _elNS(doc, NS.w, "w:rPr");
+  for (const tag of ["sz", "szCs"]) { const ex = _firstChildElement(rPr, NS.w, tag); if (ex) rPr.removeChild(ex); }
+  let before = null;
+  for (let i = 0; i < rPr.childNodes.length; i++) {
+    const c = rPr.childNodes[i];
+    if (c.nodeType === 1 && c.namespaceURI === NS.w && _RPR_AFTER_SZ.has(c.localName)) { before = c; break; }
+  }
+  for (const tag of ["sz", "szCs"]) {
+    const el = _elNS(doc, NS.w, "w:" + tag); _setAttrNS(el, NS.w, "w:val", szVal);
+    rPr.insertBefore(el, before);
+  }
+  return rPr;
+}
+
 function buildRichtextBlockPPr(originalPPr, numId) {
   const doc = (originalPPr && originalPPr.ownerDocument) || new DOMParser().parseFromString("<root/>", "application/xml");
   const pPr = originalPPr ? _deepCloneElement(originalPPr) : _elNS(doc, NS.w, "w:pPr");
@@ -627,7 +720,7 @@ function buildRichtextBlockPPr(originalPPr, numId) {
   return pPr;
 }
 
-function replaceParagraphWithRichtextBlock(paragraph, parentMap, contentBlocks, fieldTitle, fieldTag, fieldId, listNumIds, imageEmbedder) {
+function replaceParagraphWithRichtextBlock(paragraph, parentMap, contentBlocks, fieldTitle, fieldTag, fieldId, listNumIds, imageEmbedder, sizeCtx) {
   const parent = parentMap.get(paragraph);
   if (!parent) return false;
   const siblings = [];
@@ -637,7 +730,9 @@ function replaceParagraphWithRichtextBlock(paragraph, parentMap, contentBlocks, 
   listNumIds = listNumIds || {};
   const doc = paragraph.ownerDocument;
   const originalPPr = _firstChildElement(paragraph, NS.w, "pPr");
-  const baseRunRPr = getRepresentativeRunRPr(paragraph);
+  let baseRunRPr = getRepresentativeRunRPr(paragraph);
+  const fallbackSz = _richtextFallbackSize(paragraph, baseRunRPr, sizeCtx);
+  if (fallbackSz) baseRunRPr = _rPrWithSize(baseRunRPr, doc, fallbackSz);
   const sdt = _elNS(doc, NS.w, "w:sdt"); const sdtPr = _elNS(doc, NS.w, "w:sdtPr");
   const alias = _elNS(doc, NS.w, "w:alias"); _setAttrNS(alias, NS.w, "w:val", fieldTitle); sdtPr.appendChild(alias);
   const tag = _elNS(doc, NS.w, "w:tag"); _setAttrNS(tag, NS.w, "w:val", fieldTag); sdtPr.appendChild(tag);
@@ -775,7 +870,7 @@ function resolvePlaceholderRole(content, inReturnBlock) {
 
 function flattenStoryParagraphs(paragraphs) { return paragraphs.map(p => rebuildCharMapping(p)); }
 
-function processXmlStory(xmlContent, fieldInfoMap, unbracketedFields, storeItemId, listNumIds, imageEmbedder) {
+function processXmlStory(xmlContent, fieldInfoMap, unbracketedFields, storeItemId, listNumIds, imageEmbedder, sizeCtx) {
   if (!unbracketedFields) unbracketedFields = [];
   const root = _parse(xmlContent);
   const paragraphs = [];
@@ -819,7 +914,7 @@ function processXmlStory(xmlContent, fieldInfoMap, unbracketedFields, storeItemI
           if (!blocks || !blocks.length) {
             info.richtextBlocks = [{ type: "paragraph", runs: [{ text: info.value || "[" + info.title + "]" }] }];
           }
-          const replaced = replaceParagraphWithRichtextBlock(p, parentMap, info.richtextBlocks || [{ type: "paragraph", runs: [{ text: info.value || "[" + info.title + "]" }] }], info.title, info.tag, fieldId, listNumIds, imageEmbedder);
+          const replaced = replaceParagraphWithRichtextBlock(p, parentMap, info.richtextBlocks || [{ type: "paragraph", runs: [{ text: info.value || "[" + info.title + "]" }] }], info.title, info.tag, fieldId, listNumIds, imageEmbedder, sizeCtx);
           if (replaced) { modified = true; continue; }
         }
       }
@@ -979,11 +1074,16 @@ function convertDocx(fileBytes, placeholders, opts) {
   const settingsEntry = entryMap.get("word/settings.xml");
   if (settingsEntry) { outZip.addFile("word/settings.xml", protect ? addFormsProtection(settingsEntry.getData()) : removeProtection(settingsEntry.getData())); }
 
+  // VIPER addition: see _richtextFallbackSize.
+  const stylesEntry = entryMap.get("word/styles.xml");
+  const docEntry = entryMap.get("word/document.xml");
+  const sizeCtx = { styles: _stylesSizeInfo(stylesEntry ? stylesEntry.getData() : null), bodySz: docEntry ? _dominantRunSize(docEntry.getData()) : null };
+
   for (const name of storyFiles) {
     const entry = entryMap.get(name); if (!entry) continue;
     let xmlContent = entry.getData();
     if (name === "word/document.xml" && removeDaApprovalSection) xmlContent = stripDaApprovalSection(xmlContent);
-    const newXml = processXmlStory(xmlContent, fieldInfoMap, unbracketedFields, customGuid, listNumIds, imageEmbedder);
+    const newXml = processXmlStory(xmlContent, fieldInfoMap, unbracketedFields, customGuid, listNumIds, imageEmbedder, sizeCtx);
     outZip.addFile(name, newXml || xmlContent);
   }
 

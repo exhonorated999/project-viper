@@ -592,6 +592,10 @@
                     const b = values[key];
                     if (Array.isArray(b) && b.length) rich[p.name] = b;
                     else if (typeof b === 'string' && b.trim()) rich[p.name] = textToBlocks(b);
+                    // The words as plain text too: a placeholder that shares its line with other
+                    // text can't take blocks, and without this the narrative was left out.
+                    const text = rich[p.name] ? blocksToText(rich[p.name]) : '';
+                    if (text) out[p.name] = text;
                     return;
                 }
                 // Photo fields: the text goes in like any field (so a placeholder sharing a line

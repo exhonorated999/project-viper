@@ -43,6 +43,10 @@ ok('mso-* properties dropped', RE.cleanStyle('mso-bidi-font-weight:normal;font-s
 ok('a page break style survives', RE.cleanStyle('page-break-after:always;break-after:page', 'DIV') === 'page-break-after:always;break-after:page');
 ok('an over-long value is dropped', RE.cleanStyle('margin:' + '1px '.repeat(40), 'P') === '');
 
+console.log('\n[plainToHtml — pasted text whose lines are newlines]');
+ok('blank line = paragraph, newline = break, escaped', RE.plainToHtml('\r\n  One <a>\r\nline two  \r\n\r\n\r\nTwo & more\n') === '<p>  One &lt;a&gt;<br>line two</p><p>Two &amp; more</p>', RE.plainToHtml('\r\n  One <a>\r\nline two  \r\n\r\n\r\nTwo & more\n'));
+ok('nothing in, nothing out', RE.plainToHtml('  \n ') === '' && RE.plainToHtml(null) === '');
+
 console.log('\n[isRichReport — which reports need the laid-out pages]');
 ok('plain paragraphs: no', !RE.isRichReport('<p>Text</p><p><b>bold</b> <i>it</i> <u>u</u></p>'));
 ok('table: yes', RE.isRichReport('<table><tr><td>a</td></tr></table>'));

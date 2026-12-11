@@ -924,7 +924,16 @@
             if (html) {
                 e.preventDefault();
                 const doc = new root.DOMParser().parseFromString(html, 'text/html');
-                const clean = RB().toHtml(RB().fromNode(doc.body));
+                // Typed newlines (<pre>, white-space:pre-wrap web text) → line breaks.
+                const VRE = root.ViperRichEditor;
+                if (VRE && typeof VRE.newlinesToBreaks === 'function') { try { VRE.newlinesToBreaks(doc.body, doc); } catch (_) { /* keep as is */ } }
+                let blocks = RB().fromNode(doc.body);
+                // No paragraphs or breaks in the HTML at all while the plain text has lines:
+                // the plain text keeps them.
+                const plain = dt.getData('text/plain') || '';
+                const flat = !doc.body.querySelector('p,div,li,br,h1,h2,h3,h4,h5,h6,tr,blockquote,pre,img');
+                if (flat && /\S[^\S\n]*\r?\n\s*\S/.test(plain)) blocks = RB().fromText(plain);
+                const clean = RB().toHtml(blocks);
                 root.document.execCommand('insertHTML', false, clean);
                 captureRich(ed);
             }

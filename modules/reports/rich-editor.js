@@ -222,6 +222,46 @@
         });
     }
 
+    // Line breaks that are typed newlines, not <br> or paragraphs: text in a
+    // <pre>, or under white-space:pre / pre-wrap / pre-line (web forms, records
+    // systems, chat). The clean below drops that styling, so the breaks are
+    // turned into <br> first or the pasted lines run together.
+    const PRE_TAGS = /^(?:PRE|TEXTAREA|LISTING|XMP|PLAINTEXT)$/;
+    function keepsNewlines(el, root) {
+        for (let e = el; e && e !== root && e.nodeType === 1; e = e.parentNode) {
+            if (PRE_TAGS.test(String(e.nodeName || '').toUpperCase())) return true;
+            const ws = /(?:^|;)\s*white-space\s*:\s*([a-z-]+)/i.exec(e.getAttribute('style') || '');
+            if (ws) return /^(?:pre|pre-wrap|pre-line|break-spaces)$/i.test(ws[1]);
+        }
+        return false;
+    }
+    function newlinesToBreaks(root, doc) {
+        const texts = [];
+        (function collect(n) {
+            Array.from(n.childNodes).forEach((c) => {
+                if (c.nodeType === 3) { if (/[\r\n]/.test(c.nodeValue)) texts.push(c); }
+                else if (c.nodeType === 1) collect(c);
+            });
+        })(root);
+        texts.forEach((t) => {
+            if (!keepsNewlines(t.parentNode, root)) return;
+            const frag = doc.createDocumentFragment();
+            t.nodeValue.split(/\r\n|\r|\n/).forEach((part, i) => {
+                if (i) frag.appendChild(doc.createElement('br'));
+                if (part) frag.appendChild(doc.createTextNode(part));
+            });
+            t.parentNode.replaceChild(frag, t);
+        });
+    }
+
+    /** Plain text → paragraphs: a blank line starts a paragraph, a newline is a line break. */
+    function plainToHtml(text) {
+        const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const t = String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/^\s*\n|\s+$/g, '');
+        if (!t.trim()) return '';
+        return t.split(/\n[ \t]*\n+/).map((para) => '<p>' + para.split('\n').map((l) => esc(l.replace(/[ \t]+$/, ''))).join('<br>') + '</p>').join('');
+    }
+
     /**
      * Allow-list clean of an HTML string. `doc` defaults to the page document;
      * parsing happens in an inert <template>, so nothing loads or runs.
@@ -232,6 +272,7 @@
         const tpl = d.createElement('template');
         tpl.innerHTML = String(html == null ? '' : html);
         const stats = { droppedImages: 0, stripRefs: !!(opts && opts.pasted), links: !!(opts && opts.links) };
+        if (opts && opts.pasted) newlinesToBreaks(tpl.content, d);
         walkClean(tpl.content, stats, d);
         const box = d.createElement('div');
         box.appendChild(tpl.content);
@@ -1209,7 +1250,19 @@
                 e.preventDefault(); e.stopImmediatePropagation();
                 const r = sanitize(html, doc, { pasted: true, links: keepLinks });
                 let body = r.html.replace(/^[\s\S]*?<body[^>]*>/i, '').replace(/<\/body>[\s\S]*$/i, '');
+                const flat = !/<(?:p|div|li|br|h[1-6]|tr|blockquote|pre)\b/i.test(body);
                 if (pasteFilter) { try { body = String(pasteFilter(body) || ''); } catch (_) {} }
+                // HTML with no paragraphs or breaks at all, while the plain text has
+                // line breaks: the lines were only newlines in the source. The
+                // plain text keeps them.
+                let plain = '';
+                try { plain = cd.getData('text/plain') || ''; } catch (_) {}
+                const words = (s) => String(s).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;|\u00a0/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+                if (flat && /\S[^\S\n]*\r?\n\s*\S/.test(plain) && words(body) === words(plain)) {
+                    let fromPlain = plainToHtml(plain);
+                    if (pasteFilter) { try { fromPlain = String(pasteFilter(fromPlain) || ''); } catch (_) {} }
+                    if (fromPlain.trim()) body = fromPlain;
+                }
                 if (body.trim()) insertHtml(body);
                 else if (imgs.length) { insertFiles(imgs); return; }
                 if (r.droppedImages) toast(textOnly ? 'Pictures in the pasted text were left out \u2014 the ' + noun + ' holds text only.' : 'Pictures in the pasted text could not come across. Use Picture on the toolbar to add them.', 'info');
@@ -1269,5 +1322,5 @@
         return ctl;
     }
 
-    return { FONT_SIZES, attach, toolbarHtml, sanitize, cleanStyle, cleanHtml, isRichReport, tableHtml, imgStyle, wrapOf, prepareImage, ensureCss: injectCss, CSS };
+    return { FONT_SIZES, attach, toolbarHtml, sanitize, cleanStyle, cleanHtml, isRichReport, tableHtml, imgStyle, wrapOf, prepareImage, newlinesToBreaks, plainToHtml, ensureCss: injectCss, CSS };
 });

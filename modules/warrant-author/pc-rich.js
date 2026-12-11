@@ -217,7 +217,14 @@
       }
       if (skip) continue;
       if (tag === 'br') {
-        if (cur) { push('\n'); lastSpace = true; }
+        if (cur) {
+          // A blank line (two breaks in a row) starts a new paragraph, the same
+          // as fromPlain(): pasted web/records text arrives that way, and a
+          // break-padded paragraph sets badly in a justified warrant.
+          const last = cur.runs[cur.runs.length - 1];
+          if (last && /\n *$/.test(last.text)) flush();
+          else { push('\n'); lastSpace = true; }
+        }
         continue;
       }
       if (tag === 'hr') { flush(); continue; }

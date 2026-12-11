@@ -34,6 +34,9 @@ P = R.parse('Typed directly<div>second line</div><div><br></div><div>third</div>
 eq(brief(P).map((p) => p.t), ['Typed directly', 'second line', 'third'], 'Chromium div lines; empty div dropped');
 P = R.parse('<p>line1<br>line2</p>');
 eq(brief(P)[0].t, 'line1\nline2', 'br kept as newline');
+P = R.parse('<p style="text-align:justify">one<br>two<br><br>three<br> <br><br><b>four</b></p>');
+eq(brief(P).map((p) => [p.t, p.a]), [['one\ntwo', 'justify'], ['three', 'justify'], ['four', 'justify']], 'blank line (br br) starts a paragraph, keeps alignment');
+eq(R.canonical('a<br><br>b'), '<p>a</p><p>b</p>', 'canonical splits on a blank line');
 P = R.parse('<p>  lots   of\n  space&nbsp;here &amp; &lt;x&gt; &#8212; &#x2019;</p>');
 eq(brief(P)[0].t, 'lots of space here & <x> \u2014 \u2019', 'whitespace collapse + entities');
 P = R.parse('<p><img src="x.png"> pic</p><table><tr><td>cell</td></tr></table><script>bad()</script>');

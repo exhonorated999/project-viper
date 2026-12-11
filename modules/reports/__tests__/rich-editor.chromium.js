@@ -51,6 +51,18 @@ async function pageTests() {
     r = S('<svg><script>__pwned=4</script></svg><math></math><p>m</p>');
     await tick();
     ok('sanitize: svg/math dropped', r.html === '<p>m</p>' && window.__pwned === 0, r.html);
+    // Pasted text whose line breaks are typed newlines (pre / white-space:pre-wrap)
+    const P = (h) => RE.sanitize(h, document, { pasted: true }).html;
+    r = { html: P('<div style="white-space: pre-wrap;">one\ntwo\n\nthree</div>') };
+    ok('paste: pre-wrap newlines become breaks', /one<br>two<br><br>three/.test(r.html), r.html);
+    r = { html: P('<pre>a <b>bold</b>\r\nb</pre>') };
+    ok('paste: <pre> newlines become breaks, bold kept', /a <(b|strong)[^>]*>bold<\/\1><br>b/.test(r.html), r.html);
+    r = { html: P('<div style="white-space:pre-wrap"><span style="white-space:normal">x\ny</span></div>') };
+    ok('paste: an inner white-space:normal still collapses', !/<br>/.test(r.html), r.html);
+    r = { html: P('<p>source\nwrap</p>') };
+    ok('paste: ordinary HTML source newlines are not breaks', !/<br>/.test(r.html), r.html);
+    r = { html: RE.sanitize('<pre>k\nl</pre>', document).html };
+    ok('paste: only pasted HTML is touched', !/<br>/.test(r.html), r.html);
     // Case-folder picture references (report-store.js)
     const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     r = S('<img src="' + png + '" data-vp-img="report-image-k1-ab12cd.png" data-vp-img-kind="reports" data-x="1">');

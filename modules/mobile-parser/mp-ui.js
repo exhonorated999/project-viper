@@ -172,6 +172,8 @@
         _msgActsExt() { return ''; }
         _chatHeadExt() { return ''; }
         _convoLoadedExt() {}
+        _tableLoadedExt() {}
+        _detailExt() { return ''; }
         _searchExt() { return false; }
         _ovCardsExt() { return ''; }
         _ovFillExt() {}
@@ -604,6 +606,7 @@
             this._fillCats();
             this._applyFilter();
             this._paintDock(ad.insightsFor(kind, this._all, ext, res.notes));
+            if (kind === 'message') this._tableLoadedExt(ext);
         }
 
         /** Category choices for App records: every category in the list, with its count. */
@@ -898,7 +901,7 @@
             const pk = this.st.person && this.st.person.key;
             const day = this.st.day;
             const cat = this._listKind === 'appdata' ? (this.st.cat || '') : '';
-            this._rows = this._all.filter(r => (!q || r.search.indexOf(q) >= 0) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day)
+            this._rows = this._all.filter(r => (!q || r.search.indexOf(q) >= 0 || this._searchExt(r, q)) && (!pk || r.personKey === pk) && (!day || ad.dayOf(r) === day)
                 && (!cat || (cat === '__none__' ? !r.category : r.category === cat)));
             const cnt = this._q('[data-mp-listcount]');
             if (cnt) cnt.textContent = this._rows.length === this._all.length
@@ -1065,6 +1068,7 @@
                     ${timeHtml}
                     ${rec.kind === 'app' ? `<div class="mp-iconrow" data-mp-iconbig>${this._iconHtml(this.m.appIconNow(ext, rec), true)}</div>` : ''}
                     ${mediaHtml}
+                    ${rec.kind === 'message' ? this._detailExt(rec) : ''}
                     ${rec.kind === 'message' && !this._isConvo() ? this._threadHtml(rec) : ''}
                     ${this._kv(rec.fields.map(f => [f[0], f[1], '', f[2]]))}
                     <div class="mp-notebox">

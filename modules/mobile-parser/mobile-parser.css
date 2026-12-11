@@ -1079,6 +1079,8 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
 .mp-tr-state.is-err { color: var(--mp-flag-edge); }
 .mp-tr-tag { display: inline-block; padding: 0 5px; font-size: 10px; color: var(--mp-text2); border: 1px solid var(--mp-line); border-radius: 4px; }
 .mp-tr-flip.is-on { color: var(--mp-accent); }
+.mp-trdet { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--mp-line); border-radius: 8px; background: var(--mp-bg2); font-size: 12.5px; }
+.mp-trdet-h { font-weight: 600; font-size: 12px; color: var(--mp-text2); }
 
 /* narrow windows: tighter rails (nothing is hidden) */
 @media (max-width: 1180px) {

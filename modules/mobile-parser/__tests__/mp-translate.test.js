@@ -101,14 +101,15 @@ for (const t of threads) { threadByKey.set(t.key, t); for (const r of t.records)
 const ext = { noteKey: 'cellebrite|c:/example/phone.ufdx', counts: { message: recs.length } };
 
 const slot = { innerHTML: '', isConnected: true, classList: { remove() {} }, querySelector: () => null };
+const detEl = { innerHTML: '' };
 const u = Object.create(UI.prototype);
 let chatPaints = 0;
 Object.assign(u, {
     st: { view: 'list', thread: TA, selId: null },
     m: { caseId: 'case-example-1', caseNumber: 'EX-0001', loadRecords: async () => ({ records: recs }) },
-    root: { isConnected: true, querySelector: (sel) => (sel === '[data-mp-trslot]' ? slot : null) },
+    root: { isConnected: true, querySelector: (sel) => (sel === '[data-mp-trslot]' ? slot : sel === '[data-mp-trdet]' ? detEl : null) },
     _paintChat() { chatPaints++; },
-    _listExt: ext, _all: recs, _threadOf: threadOf, _threadByKey: threadByKey, _convoOn: true,
+    _listExt: ext, _all: recs, _rows: recs, _threadOf: threadOf, _threadByKey: threadByKey, _convoOn: true,
 });
 const btn = (attrs) => ({ getAttribute: (k) => (attrs && k in attrs ? attrs[k] : null) });
 const input = (attr, value, checked) => ({ target: { value, checked, matches: (sel) => sel.split(',').some(s => s.trim() === '[' + attr + ']') } });
@@ -206,6 +207,51 @@ const html = (i) => u._msgTextHtml(R(i));
     ok('text differs from what was translated → not shown', !/EN\(/.test(html(2)), html(2));
     T.hashes.set(R(2).recordId, realH);
 
+    // ── record view: per-message language ──
+    const d1 = u._detailExt(R(1));
+    ok('record view: translation + label + detection wording', /data-mp-trdet/.test(d1) && /EN\(zh-Hans\)/.test(d1) && /not certified/.test(d1) && /detected on this computer \(high confidence\); it can be wrong/.test(d1), d1);
+    ok('record view: no card for messages without text or when off', u._detailExt(Object.assign({}, R(1), { text: '' })) === '' && u._detailExt({ kind: 'call', text: 'x' }) === '');
+    u.st.selId = R(7).recordId;
+    let d7 = u._detailExt(R(7));
+    ok('record view: uncertain message has no language and no Translate button', /no language assigned \(too short to tell\)/.test(d7) && !/tr-msg/.test(d7) && /data-mp-trmlang/.test(d7), d7);
+    await u._onChangeExt(input('data-mp-trmlang', 'zh-Hans'));
+    ok('message language stored', T.srv.overrides.msg[R(7).recordId] === 'zh-Hans', T.srv.overrides);
+    d7 = u._detailExt(R(7));
+    ok('record view: set by you + Translate this message', /set by you for this message/.test(d7) && /data-mp-act="tr-msg"/.test(d7) && /value="zh-Hans" selected/.test(d7), d7);
+    const me = events.filter(e => e.ev === 'TRANSLATION_LANGUAGE_OVERRIDE').slice(-1)[0];
+    ok('message override audited without the record id', me && me.data.scope === 'msg' && !JSON.stringify(me.data).includes('message:7'), me);
+    ok('bubble now shows a reason, not "no language assigned"', /not translated · no translation job run yet/.test(html(7)), html(7));
+    const before = host.calls.length;
+    await u._onClickExt('tr-msg', btn());
+    await until(() => T.pending.size === 0 && T.srv.rows[R(7).recordId], 3000);
+    ok('Translate this message: one text sent', host.calls.length === before + 1 && host.calls[before].n === 1, host.calls.slice(before));
+    ok('record view repainted with the translation', /EN\(zh-Hans\):好/.test(detEl.innerHTML), detEl.innerHTML);
+    await u._onChangeExt(input('data-mp-trmlang', ''));
+    ok('message language cleared → back to detection', !T.srv.overrides.msg[R(7).recordId] && /no language assigned/.test(html(7)));
+    u.st.selId = null;
+
+    // ── Table mode ──
+    const u2 = Object.create(UI.prototype);
+    Object.assign(u2, {
+        st: { view: 'list', selId: R(5).recordId },
+        m: u.m, root: { isConnected: true, querySelector: () => null },
+        _paintChat() {}, _listExt: ext, _all: recs, _rows: recs, _convoOn: false,
+    });
+    u2._tableLoadedExt(ext);
+    await until(() => u2._tr && u2._tr.srv && u2._tr.hashes);
+    ok('table: thread map built', u2._tr.threadOf.size === recs.length);
+    ok('table: record view shows the translation', /EN\(es\)/.test(u2._detailExt(R(5))), u2._detailExt(R(5)));
+    ok('table: filter matches English text', u2._searchExt(R(5), 'en(es)') === true);
+
+    // ── switched off for the case ──
+    u.st.selId = null;
+    await u._onClickExt('tr-case-off', btn());
+    ok('case off: original only', html(1) === '<div class="mp-msg-text">我们明天见面吧</div>', html(1));
+    ok('case off: bar says case and offers turn on', /off for this case/.test(slot.innerHTML) && /tr-case-on/.test(slot.innerHTML), slot.innerHTML);
+    ok('case off audited at case level', events.some(e => e.ev === 'TRANSLATION_SWITCHED' && e.data.level === 'case' && e.data.enabled === false));
+    await u._onClickExt('tr-case-on', btn());
+    ok('case on again: translations shown', /EN\(zh-Hans\)/.test(html(1)));
+
     // ── switched off for the extraction ──
     await u._onClickExt('tr-off', btn());
     ok('off for extraction: original only', html(1) === '<div class="mp-msg-text">我们明天见面吧</div>', html(1));
@@ -226,7 +272,7 @@ const html = (i) => u._msgTextHtml(R(i));
     const ov = { innerHTML: '', isConnected: true, classList: { remove() {} } };
     u._paintTok = 7;
     await u._ovFillExt({ querySelector: () => ov }, ext, 7);
-    ok('overview: languages + chosen + translated count', /Chinese \(Simplified\)/.test(ov.innerHTML) && /Chosen for translation: Chinese \(Simplified\), Spanish/.test(ov.innerHTML) && /6 messages translated/.test(ov.innerHTML), ov.innerHTML);
+    ok('overview: languages + chosen + translated count', /Chinese \(Simplified\)/.test(ov.innerHTML) && /Chosen for translation: Chinese \(Simplified\), Spanish/.test(ov.innerHTML) && /7 messages translated/.test(ov.innerHTML) /* 6 from the job + message 7 via "Translate this message" */, ov.innerHTML);
     ok('overview: can be wrong caveat', /It can be wrong/.test(ov.innerHTML));
 
     // ── source rules ──

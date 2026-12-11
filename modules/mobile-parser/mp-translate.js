@@ -83,6 +83,9 @@
 
         _trOff(srv) { return !srv || srv.enabled === false || (srv.enabled == null && srv.caseEnabled === false); },
 
+        /** Record id → conversation key (Conversations or Table mode). */
+        _trThreadOf() { return (this._tr && this._tr.threadOf) || this._threadOf || new Map(); },
+
         _trActive() {
             const T = this._tr;
             return !!(globalOn() && T && T.srv && T.dets && this._listExt && this._listExt.noteKey === T.noteKey && !this._trOff(T.srv));
@@ -170,7 +173,7 @@
                 if (this._tr === T) this._trRefresh();
             };
             if (fin || !this._trPullAt || Date.now() - this._trPullAt > 1200) pull();
-            else { this._trPaintSlot(); this._trPullT = setTimeout(pull, 1200); }
+            else { this._trPaintSlot(); this._trRepaintDetail(); this._trPullT = setTimeout(pull, 1200); }
         },
 
         _trPendingHas(rid) {
@@ -187,7 +190,7 @@
             const rid = r.recordId;
             const d = T.dets.get(rid);
             if (o.msg && o.msg[rid]) return { lang: o.msg[rid], by: 'msg', det: d };
-            const tk = this._threadOf ? this._threadOf.get(rid) : null;
+            const tk = this._trThreadOf().get(rid);
             const quiet = d && QUIET_REASONS[d.reason];
             const isEn = d && d.lang === 'en' && d.conf !== 'uncertain';
             if (o.thread && tk != null && o.thread[tk] && !quiet && !isEn) return { lang: o.thread[tk], by: 'thread', det: d };
@@ -242,7 +245,7 @@
 
         _trViewFor(r) {
             const p = this._trPrefs();
-            const tk = this._threadOf ? this._threadOf.get(r.recordId) : null;
+            const tk = this._trThreadOf().get(r.recordId);
             const base = (tk != null && p.threads[tk]) || p.mode;
             if (this._trFlips && this._trFlips.has(r.recordId)) return base === 'orig' ? 'en' : 'orig';
             return base;
@@ -320,16 +323,29 @@
             </div>`;
         },
 
-        _convoLoadedExt(ext) {
+        _convoLoadedExt(ext) { this._trBoot(ext, this._threadOf); },
+
+        /** Messages in Table mode: same detection and translations; shown in the record view. */
+        _tableLoadedExt(ext) {
+            if (!globalOn() || !LD()) { this._tr = null; return; }
+            const threadOf = new Map();
+            for (const t of A().threadsOf(this._all || [])) for (const r of t.records) threadOf.set(r.recordId, t.key);
+            this._trBoot(ext, threadOf);
+        },
+
+        _trBoot(ext, threadOf) {
             this._trFlips = this._trFlips || new Set();
             this._trListen();
             if (!globalOn() || !LD()) { this._tr = null; this._trPaintSlot(); return; }
             const T = this._trEnsure(ext);
+            T.threadOf = threadOf || new Map();
             this._trPaintSlot();
-            const all = this._all, threadOf = this._threadOf;
+            this._trRepaintDetail();
+            const all = this._all;
+            const boot = this._trBootTok = {};
             setTimeout(async () => {
-                if (this._tr !== T || !this._convoOn) return;
-                const det = this._trDetect(ext.noteKey, all, threadOf);
+                if (this._tr !== T || this._trBootTok !== boot || this._listExt !== ext) return;
+                const det = this._trDetect(ext.noteKey, all, T.threadOf);
                 T.dets = det.dets; T.summary = det.summary;
                 const pHash = T.hashes ? null : this._trHashAll(T, all);
                 await this._trLoad(!T.srv);
@@ -337,8 +353,58 @@
                 this._trRefresh();
                 if (pHash) { await pHash; if (this._tr === T) this._trRefresh(); }
                 await this._trCatalogLoad();
-                if (this._tr === T) this._trPaintSlot();
+                if (this._tr === T) { this._trPaintSlot(); this._trRepaintDetail(); }
             }, 0);
+        },
+
+        // ─── record view (Conversations dock and Table mode) ────────────
+
+        _detailExt(r) {
+            if (!r || r.kind !== 'message' || !r.text || !globalOn() || !LD()) return '';
+            return `<div class="mp-trdet" data-mp-trdet>${this._trDetInner(r)}</div>`;
+        },
+
+        _trDetInner(r) {
+            const T = this._tr;
+            const head = '<div class="mp-trdet-h">🌐 Language and translation</div>';
+            if (!T || !T.dets || !T.srv) return head + `<div class="mp-sub">${T && T.err ? esc(T.err) : 'Checking the language…'}</div>`;
+            if (this._trOff(T.srv)) return head + '<div class="mp-sub">Translation is off for this extraction. The message is shown as recorded.</div>';
+            const L = this._trLang(r);
+            const d = L.det;
+            const o = ((T.srv.overrides && T.srv.overrides.msg) || {})[r.recordId] || '';
+            let src;
+            if (L.by === 'msg') src = `${esc(langName(L.lang))} <span class="mp-sub">· set by you for this message</span>`;
+            else if (L.by === 'thread') src = `${esc(langName(L.lang))} <span class="mp-sub">· set by you for this conversation</span>`;
+            else if (!d || d.conf === 'uncertain') src = `<span class="mp-sub">no language assigned (${esc(LD().reasonText(d ? d.reason : 'not_determined'))})</span>`;
+            else src = `${esc(langName(d.lang))} <span class="mp-sub">· detected on this computer (${d.conf === 'high' ? 'high' : 'medium'} confidence${d.reason && d.reason !== 'ok' ? ', ' + esc(LD().reasonText(d.reason)) : ''}); it can be wrong</span>`;
+            const s = this._trState(r);
+            let body = '';
+            if (s && s.kind === 'ok') body = `<div class="mp-msg-text mp-tr-en" lang="en">${esc(s.row.text)}</div>${this._trLabel(s.row)}`;
+            else if (s && s.kind === 'pending') body = '<div class="mp-tr-state">pending · in job</div>';
+            else if (s && s.kind === 'en') body = '<div class="mp-tr-state">English · not translated</div>';
+            else if (s && s.kind === 'error') body = `<div class="mp-tr-state is-err">not translated · ${esc(s.reason)}</div>`;
+            else if (s && s.reason) body = `<div class="mp-tr-state">not translated · ${esc(s.reason)}</div>`;
+            const can = this._trNeed([r]).length > 0;
+            const packMissing = PACK_LANGS.includes(L.lang) && !(T.srv.packs && T.srv.packs[L.lang]) && (L.by !== 'det' || (d && d.conf !== 'uncertain'));
+            const opts = PACK_LANGS.map(l => `<option value="${l}" ${o === l ? 'selected' : ''}>${esc(langName(l))}</option>`).join('');
+            const inherit = L.by === 'thread' || (!o && ((T.srv.overrides.thread || {})[this._trThreadOf().get(r.recordId)])) ? 'As the conversation' : 'As detected';
+            return `${head}
+                <div class="mp-tr-row"><span class="mp-sub">Language:</span> <span>${src}</span></div>
+                ${body}
+                <div class="mp-tr-row">
+                    <label class="mp-tr-lbl">This message <select class="mp-tr-sel" data-mp-trmlang title="Set the language of this message only (instead of the conversation setting or the detection)"><option value="">${inherit}</option>${opts}<option value="en" ${o === 'en' ? 'selected' : ''}>English (do not translate)</option></select></label>
+                    ${can ? '<button class="mp-btn mp-btn-accent" data-mp-act="tr-msg" title="Translate this message on this computer">Translate this message</button>' : ''}
+                </div>
+                ${packMissing ? `<div class="mp-tr-row">${this._trPackStatus(L.lang)}</div>` : ''}
+                ${!can && s && s.kind === 'none' && L.by === 'det' && d && d.conf !== 'uncertain' && !(T.srv.confirm && T.srv.confirm.langs.includes(L.lang))
+                    ? '<div class="mp-sub">Confirm the languages in Messages › Conversations, or set this message\'s language, to translate it.</div>' : ''}`;
+        },
+
+        _trRepaintDetail() {
+            const el = this._q('[data-mp-trdet]');
+            if (!el) return;
+            const r = this._sel ? this._sel() : null;
+            if (r && r.kind === 'message') el.innerHTML = this._trDetInner(r);
         },
 
         _searchExt(r, q) {
@@ -487,6 +553,7 @@
                         ${T.reconfirm ? '<button class="mp-btn mp-btn-quiet" data-mp-act="tr-cancel">Cancel</button>' : '<button class="mp-btn mp-btn-quiet" data-mp-act="tr-dismiss">Not now</button>'}
                         <span class="mp-grow"></span>
                         <button class="mp-link" data-mp-act="tr-off" title="Do not suggest or show translations for this extraction">Turn off for this extraction</button>
+                        <button class="mp-link" data-mp-act="tr-case-off" title="Do not suggest or show translations in any extraction of this case">Turn off for the case</button>
                     </div></div>`;
                 return;
             }
@@ -521,7 +588,8 @@
                     ${jobHtml}
                 </div>
                 <div class="mp-sub">${c.ok.toLocaleString()} of ${plural(c.should, 'message', 'messages')} translated${c.err ? ` · ${c.err.toLocaleString()} not translated (the reason is under each message)` : ''}${c.waiting ? ` · ${c.waiting.toLocaleString()} wait for a language pack` : ''}${last && last.reused ? ` · last job reused ${last.reused.toLocaleString()} identical` : ''} · machine translation, offline · not certified
-                    · <button class="mp-link" data-mp-act="tr-off" title="Show messages as recorded only; translations are kept">Turn off for this extraction</button></div>
+                    · <button class="mp-link" data-mp-act="tr-off" title="Show messages as recorded only; translations are kept">Turn off for this extraction</button>
+                    · <button class="mp-link" data-mp-act="tr-case-off" title="Show messages as recorded only in every extraction of this case; translations are kept">Turn off for the case</button></div>
                 ${missing.map(l => `<div class="mp-tr-row"><b>${esc(langName(l))}:</b> ${this._trPackStatus(l)}</div>`).join('')}
             </div>`;
         },
@@ -529,6 +597,7 @@
         _trRefresh() {
             this._trPaintSlot();
             if (this._convoOn && this.st.view === 'list') this._trRepaintChat();
+            this._trRepaintDetail();
         },
 
         /** Repaint the open conversation keeping the first visible message where it was. */
@@ -643,6 +712,15 @@
                     return this._trCall('translationSwitch', Object.assign({ enabled: act === 'tr-on' }, nk), async () => { await this._trLoad(true); this._trRefresh(); });
                 case 'tr-case-on':
                     return this._trCall('translationSwitch', { enabled: null }, async () => { await this._trLoad(true); this._trRefresh(); });
+                case 'tr-case-off':
+                    // Case off; this extraction follows the case again (a separate extraction setting would win).
+                    return this._trCall('translationSwitch', { enabled: false }, () => this._trCall('translationSwitch', Object.assign({ enabled: null }, nk),
+                        async () => { await this._trLoad(true); this._trRefresh(); }));
+                case 'tr-msg': {
+                    const r = this._sel ? this._sel() : null;
+                    if (r && r.kind === 'message') return this._trStart('message', [r], '');
+                    return;
+                }
                 case 'tr-all': return this._trStart('extraction', this._all || [], '');
                 case 'tr-thread': {
                     const t = this._curThread();
@@ -672,13 +750,22 @@
 
         _onChangeExt(e) {
             const t = e.target;
-            if (!t.matches || !t.matches('[data-mp-trlang],[data-mp-trtlang],[data-mp-trtview]')) return prevChange.call(this, e);
+            if (!t.matches || !t.matches('[data-mp-trlang],[data-mp-trtlang],[data-mp-trtview],[data-mp-trmlang]')) return prevChange.call(this, e);
             const T = this._tr;
             if (!T || !T.srv) return;
             if (t.matches('[data-mp-trlang]')) {
                 T.pick = T.pick || new Set();
                 if (t.checked) T.pick.add(t.value); else T.pick.delete(t.value);
                 return this._trPaintSlot();
+            }
+            if (t.matches('[data-mp-trmlang]')) {
+                const r = this._sel ? this._sel() : null;
+                if (!r) return;
+                const ml = t.value && (PACK_LANGS.includes(t.value) || t.value === 'en') ? t.value : null;
+                return this._trCall('translationOverride', { noteKey: T.noteKey, scope: 'msg', ref: r.recordId, lang: ml }, (res) => {
+                    T.srv.overrides = res.overrides;
+                    this._trRefresh();
+                });
             }
             const th = this._curThread();
             if (!th) return;

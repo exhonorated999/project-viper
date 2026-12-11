@@ -282,7 +282,13 @@ function createPackManager(deps) {
             disabled: rows.filter(r => !r.enabled).length,
             available: available.length,
         };
-        return { packs: rows, available, summary, engine: { id: engine.id, version: engine.version, name: engine.name || engine.id, license: engine.license || null } };
+        // Every pack this build accepts (the language catalog shown in Settings).
+        const catalog = builtinList.map(b => ({
+            key: F.packKey(b.packId, b.version), packId: b.packId, version: b.version,
+            displayName: b.displayName, src: b.src, tgt: b.tgt, modelVersion: b.modelVersion,
+            file: b.file, sizeBytes: b.sizeBytes, bundled: !!b.bundled,
+        }));
+        return { packs: rows, available, catalog, summary, engine: { id: engine.id, version: engine.version, name: engine.name || engine.id, license: engine.license || null } };
     }
 
     // ── install ───────────────────────────────────────────────────

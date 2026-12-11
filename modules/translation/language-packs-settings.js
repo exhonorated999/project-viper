@@ -1,10 +1,12 @@
 /**
  * Settings › Language packs.
  *
- * The translation on/off switch (localStorage viperTranslationEnabled, off by
- * default), the installed packs with where each came from and its integrity
- * status, the packs that can be downloaded, "Install from file…" for
- * machines without internet, and licences.
+ * Contents: the translation on/off switch (localStorage viperTranslationEnabled,
+ * off by default), and the catalog of every language this VIPER build accepts,
+ * each shown as Included / Installed / Download. Packs that failed a check or
+ * are not on the list appear under "Other packs" with the reason. Also:
+ * "Install from file…" and "Get packs for an offline computer" (opens the
+ * release page in the browser), plus licences.
  *
  * Every check happens in the main process (modules/translation/pack-manager.js);
  * this page only shows what main reports. Mounts into #languagePacksMount.
@@ -15,12 +17,12 @@
     const LS_ENABLED = 'viperTranslationEnabled';
     const state = {
         data: null,          // last translation-packs-list reply
-        loading: false,
         busy: {},            // key | '__file' -> true while an action runs
         progress: {},        // key -> { received, total }
         errors: {},          // key -> { error, hint, url }
         tests: {},           // key -> test result (developer builds)
         licence: null,       // { key, displayName, licenses, license, notice } on view
+        filter: '',
     };
     let mountEl = null;
     let unsubscribe = null;
@@ -28,6 +30,7 @@
     const api = () => (typeof window !== 'undefined' && window.electronAPI) || {};
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const toast = (msg, kind) => {
+        // viperToast renders HTML.
         try { if (window.viperToast) return window.viperToast(esc(msg), kind || 'info'); } catch (_) { /* fall through */ }
         try { console.log('[language-packs]', msg); } catch (_) { /* ignore */ }
     };
@@ -58,12 +61,12 @@
 
     const BTN = 'px-2.5 py-1 text-xs rounded border border-gray-600 text-gray-300 hover:bg-gray-700/40 disabled:opacity-50';
     const BTN_PRIMARY = 'px-3 py-1.5 text-xs rounded bg-viper-purple/80 hover:bg-viper-purple text-white disabled:opacity-50';
+    const BTN_DL = 'px-2.5 py-1 text-xs rounded border border-viper-cyan/60 text-viper-cyan hover:bg-viper-cyan/10 disabled:opacity-50';
     const BTN_DANGER = 'px-2.5 py-1 text-xs rounded border border-red-700/60 text-red-300 hover:bg-red-900/30 disabled:opacity-50';
 
     async function refresh() {
         const fn = api().translationPacksList;
         if (typeof fn !== 'function') { state.data = { ok: false, error: 'Language packs need the VIPER desktop app.' }; render(); return; }
-        state.loading = true;
         try {
             const r = await fn();
             state.data = r || { ok: false, error: 'No reply.' };
@@ -73,7 +76,6 @@
         } catch (e) {
             state.data = { ok: false, error: String((e && e.message) || e) };
         }
-        state.loading = false;
         render();
     }
 
@@ -101,17 +103,17 @@
         </p>`;
     }
 
-    function tilesHtml(s) {
+    function tilesHtml(s, total) {
         const tile = (label, n, cls) => `
             <div class="bg-viper-dark/50 border border-gray-700/50 rounded-lg px-3 py-2">
                 <div class="text-lg font-semibold ${cls}">${esc(n)}</div>
                 <div class="text-[11px] uppercase tracking-wider text-gray-500">${esc(label)}</div>
             </div>`;
         return `<div class="grid grid-cols-4 gap-2 mt-4">
-            ${tile('Installed', s.installed || 0, 'text-white')}
+            ${tile('Languages', total || 0, 'text-white')}
             ${tile('Ready', s.ready || 0, 'text-green-400')}
             ${tile('Disabled', s.disabled || 0, (s.disabled ? 'text-amber-400' : 'text-gray-400'))}
-            ${tile('Available', s.available || 0, 'text-viper-cyan')}
+            ${tile('Can download', s.available || 0, 'text-viper-cyan')}
         </div>`;
     }
 
@@ -125,7 +127,18 @@
         return `<span class="text-amber-400">${esc(p.statusText || 'Disabled')}</span><div class="text-[11px] text-amber-300/80 mt-0.5">${esc(p.reason || '')}</div>`;
     }
 
-    function packRowHtml(p) {
+    function progressHtml(key) {
+        const pr = state.progress[key];
+        const pct = pr.total ? Math.min(100, Math.round(pr.received * 100 / pr.total)) : 0;
+        return `
+        <div class="flex items-center gap-2 justify-end">
+            <div class="w-28 h-1.5 bg-gray-700 rounded overflow-hidden"><div class="h-full bg-viper-cyan" style="width:${pct}%"></div></div>
+            <span class="text-[11px] text-gray-400 w-24 text-right">${pr.total ? esc(fmtSize(pr.received)) + ' / ' + esc(fmtSize(pr.total)) : 'Starting…'}</span>
+            <button class="${BTN}" data-lp-act="cancel" data-key="${esc(key)}">Cancel</button>
+        </div>`;
+    }
+
+    function packActions(p) {
         const k = esc(p.key);
         const busy = !!state.busy[p.key];
         const acts = [];
@@ -133,74 +146,103 @@
         if (p.canReimport) acts.push(`<button class="${BTN}" data-lp-act="reimport" data-key="${k}" ${busy ? 'disabled' : ''}>Re-import</button>`);
         if (p.canRestore) acts.push(`<button class="${BTN}" data-lp-act="restore" data-key="${k}" ${busy ? 'disabled' : ''}>Restore</button>`);
         if (p.canDismiss) acts.push(`<button class="${BTN}" data-lp-act="dismiss" data-key="${k}" ${busy ? 'disabled' : ''}>Dismiss</button>`);
-        if (p.canRemove) acts.push(`<button class="${BTN_DANGER}" data-lp-act="remove" data-key="${k}" ${busy || p.inUse ? 'disabled' : ''} ${p.inUse ? 'title="In use by a translation job"' : ''}>Remove</button>`);
-        const who = [p.installedBy ? 'by ' + p.installedBy : '', fmtWhen(p.installedAt)].filter(Boolean).join(' · ');
-        const t = state.tests[p.key];
-        const testLine = t ? `<tr><td colspan="6" class="pb-2 text-xs ${t.ok ? 'text-gray-300' : 'text-red-300'}">${t.ok
-            ? `Test: ${esc(t.input)} → <span class="text-white">${esc(t.output)}</span> <span class="text-gray-500">(${esc(t.ms)} ms, network attempts: ${esc(t.netAttempts)})</span>`
-            : 'Test failed: ' + esc(t.error)}</td></tr>` : '';
+        if (p.canRemove) acts.push(`<button class="${BTN_DANGER}" data-lp-act="remove" data-key="${k}" ${busy || p.inUse ? 'disabled' : ''} ${p.inUse ? 'title="In use by a translation job"' : ''}>${p.source === 'bundled' ? 'Turn off' : 'Remove'}</button>`);
+        return acts;
+    }
+
+    function extraLinesHtml(key, cols) {
+        let out = '';
+        const t = state.tests[key];
+        if (t) {
+            out += `<tr><td colspan="${cols}" class="pb-2 text-xs ${t.ok ? 'text-gray-300' : 'text-red-300'}">${t.ok
+                ? `Test: ${esc(t.input)} → <span class="text-white">${esc(t.output)}</span> <span class="text-gray-500">(${esc(t.ms)} ms, network attempts: ${esc(t.netAttempts)})</span>`
+                : 'Test failed: ' + esc(t.error)}</td></tr>`;
+        }
+        const err = state.errors[key];
+        if (err) {
+            out += `<tr><td colspan="${cols}" class="pb-2">
+                <div class="text-xs text-red-300">${esc(err.error)}</div>
+                ${err.hint ? `<div class="text-xs text-gray-400 mt-0.5">${esc(err.hint)}</div>` : ''}
+            </td></tr>`;
+        }
+        return out;
+    }
+
+    // One catalog row: c = entry from the built-in list, p = its installed row (if any).
+    function catalogRowHtml(c, p, canDownload) {
+        const k = esc(c.key);
+        let status;
+        if (p) {
+            const who = [p.installedBy ? 'by ' + p.installedBy : '', fmtWhen(p.installedAt)].filter(Boolean).join(' · ');
+            status = `<div class="text-gray-300">${esc(SOURCE_TEXT[p.source] || p.source || '')}</div>${integrityHtml(p)}`
+                + (who && p.source !== 'bundled' ? `<div class="text-[11px] text-gray-500 mt-0.5">Installed ${esc(who)}</div>` : '');
+        } else {
+            status = `<span class="text-gray-500">Not installed</span>`;
+        }
+        let right;
+        if (state.progress[c.key]) right = progressHtml(c.key);
+        else {
+            const acts = p ? packActions(p) : [];
+            if (canDownload) acts.push(`<button class="${BTN_DL}" data-lp-act="download" data-key="${k}">Download</button>`);
+            right = `<div class="flex gap-1.5 justify-end flex-wrap">${acts.join('')}</div>`;
+        }
         return `
         <tr class="border-t border-gray-700/50 align-top" data-lp-row="${k}">
             <td class="py-2 pr-3">
-                <div class="text-white">${esc(p.displayName || p.packId || p.key)}</div>
-                <div class="text-[11px] text-gray-500">${langPair(p)}${p.modelVersion ? ' · model ' + esc(p.modelVersion) : ''}${p.inUse ? ' · <span class="text-viper-cyan">in use</span>' : ''}</div>
+                <div class="text-white">${esc(c.displayName || c.packId)}</div>
+                <div class="text-[11px] text-gray-500">${langPair(c)}${c.modelVersion ? ' · model ' + esc(c.modelVersion) : ''} · <span title="File name on the download page">${esc(c.file || '')}</span>${p && p.inUse ? ' · <span class="text-viper-cyan">in use</span>' : ''}</div>
             </td>
-            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(SOURCE_TEXT[p.source] || p.source || '')}${p.fileName && p.source !== 'bundled' ? `<div class="text-[11px] text-gray-500 break-all">${esc(p.fileName)}</div>` : ''}</td>
-            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(p.version || '')}</td>
-            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(fmtSize(p.sizeBytes))}</td>
-            <td class="py-2 pr-3">${integrityHtml(p)}${who && p.source !== 'bundled' ? `<div class="text-[11px] text-gray-500 mt-0.5">Installed ${esc(who)}</div>` : ''}</td>
-            <td class="py-2 text-right whitespace-nowrap"><div class="flex gap-1.5 justify-end flex-wrap">${acts.join('')}</div></td>
-        </tr>${testLine}`;
+            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(c.version || '')}</td>
+            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(fmtSize(c.sizeBytes))}</td>
+            <td class="py-2 pr-3">${status}</td>
+            <td class="py-2 text-right whitespace-nowrap">${right}</td>
+        </tr>${extraLinesHtml(c.key, 5)}`;
     }
 
-    function installedHtml(packs) {
-        if (!packs.length) return `<p class="text-xs text-gray-500 mt-2">No language packs installed.</p>`;
+    function catalogHtml(d) {
+        const catalog = (d.catalog || []).slice();
+        const packs = d.packs || [];
+        const availKeys = new Set((d.available || []).map(a => a.key));
+        // A bundled or verified row wins over an older failed one for the same key.
+        const rowFor = (key) => {
+            const rows = packs.filter(p => p.key === key);
+            return rows.find(p => p.verified) || rows.find(p => p.source === 'bundled') || rows[0] || null;
+        };
+        catalog.sort((a, b) => (b.bundled - a.bundled) || String(a.displayName).localeCompare(String(b.displayName)));
+        const q = state.filter.trim().toLowerCase();
+        const shown = q ? catalog.filter(c => (c.displayName + ' ' + c.src + ' ' + c.file).toLowerCase().includes(q)) : catalog;
+        if (!catalog.length) return `<p class="text-xs text-gray-500 mt-2">This VIPER build lists no language packs.</p>`;
         return `
+        <div class="flex items-center gap-2 mt-2">
+            <input type="text" data-lp-filter value="${esc(state.filter)}" placeholder="Filter languages" class="w-56 px-2 py-1 bg-viper-card border border-gray-600 rounded text-gray-200 text-xs focus:border-viper-purple outline-none">
+            <span class="text-[11px] text-gray-500">${shown.length} of ${catalog.length}</span>
+        </div>
         <table class="w-full text-xs mt-2">
             <thead><tr class="text-left text-[11px] uppercase tracking-wider text-gray-500">
-                <th class="pb-1 pr-3 font-medium">Pack</th><th class="pb-1 pr-3 font-medium">Source</th>
-                <th class="pb-1 pr-3 font-medium">Version</th><th class="pb-1 pr-3 font-medium">Size</th>
-                <th class="pb-1 pr-3 font-medium">Integrity</th><th class="pb-1"></th>
+                <th class="pb-1 pr-3 font-medium">Language</th><th class="pb-1 pr-3 font-medium">Version</th>
+                <th class="pb-1 pr-3 font-medium">Size</th><th class="pb-1 pr-3 font-medium">Status</th><th class="pb-1"></th>
             </tr></thead>
-            <tbody>${packs.map(packRowHtml).join('')}</tbody>
+            <tbody>${shown.map(c => catalogRowHtml(c, rowFor(c.key), availKeys.has(c.key))).join('')}</tbody>
         </table>`;
     }
 
-    function availableRowHtml(a) {
-        const k = esc(a.key);
-        const pr = state.progress[a.key];
-        const err = state.errors[a.key];
-        let right;
-        if (pr) {
-            const pct = pr.total ? Math.min(100, Math.round(pr.received * 100 / pr.total)) : 0;
-            right = `
-            <div class="flex items-center gap-2 justify-end">
-                <div class="w-32 h-1.5 bg-gray-700 rounded overflow-hidden"><div class="h-full bg-viper-cyan" style="width:${pct}%"></div></div>
-                <span class="text-[11px] text-gray-400 w-24 text-right">${pr.total ? esc(fmtSize(pr.received)) + ' / ' + esc(fmtSize(pr.total)) : 'Starting…'}</span>
-                <button class="${BTN}" data-lp-act="cancel" data-key="${k}">Cancel</button>
-            </div>`;
-        } else {
-            right = `<button class="${BTN}" data-lp-act="download" data-key="${k}" ${a.url ? '' : 'disabled title="No download address in this build"'}>Download</button>`;
-        }
-        const errLine = err ? `
-            <tr><td colspan="4" class="pb-2">
-                <div class="text-xs text-red-300">${esc(err.error)}</div>
-                ${err.hint ? `<div class="text-xs text-gray-400 mt-0.5">${esc(err.hint)}</div>` : ''}
-            </td></tr>` : '';
+    // Failed installs and packs that are not on this build's list.
+    function otherHtml(d) {
+        const keys = new Set((d.catalog || []).map(c => c.key));
+        const other = (d.packs || []).filter(p => !keys.has(p.key) || p.status === 'failed');
+        if (!other.length) return '';
+        const rows = other.map(p => `
+        <tr class="border-t border-gray-700/50 align-top" data-lp-row="${esc(p.key)}">
+            <td class="py-2 pr-3">
+                <div class="text-white">${esc(p.displayName || p.packId || p.key)}</div>
+                <div class="text-[11px] text-gray-500">${langPair(p)}${p.version ? ' · ' + esc(p.version) : ''}${p.fileName ? ' · <span class="break-all">' + esc(p.fileName) + '</span>' : ''}</div>
+            </td>
+            <td class="py-2 pr-3">${integrityHtml(p)}</td>
+            <td class="py-2 text-right whitespace-nowrap"><div class="flex gap-1.5 justify-end flex-wrap">${packActions(p).join('')}</div></td>
+        </tr>${extraLinesHtml(p.key, 3)}`).join('');
         return `
-        <tr class="border-t border-gray-700/50 align-top" data-lp-avail="${k}">
-            <td class="py-2 pr-3"><div class="text-white">${esc(a.displayName || a.packId)}</div>
-                <div class="text-[11px] text-gray-500">${langPair(a)} · ${esc(a.file || '')}${a.bundled ? ' · normally included with VIPER' : ''}</div></td>
-            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(a.version || '')}</td>
-            <td class="py-2 pr-3 text-gray-300 whitespace-nowrap">${esc(fmtSize(a.sizeBytes))}</td>
-            <td class="py-2 text-right whitespace-nowrap">${right}</td>
-        </tr>${errLine}`;
-    }
-
-    function availableHtml(avail) {
-        if (!avail.length) return `<p class="text-xs text-gray-500 mt-2">Every pack this VIPER build accepts is installed.</p>`;
-        return `
-        <table class="w-full text-xs mt-2"><tbody>${avail.map(availableRowHtml).join('')}</tbody></table>`;
+        <h4 class="text-sm font-medium text-amber-300 mt-5">Other packs (not used)</h4>
+        <table class="w-full text-xs mt-2"><tbody>${rows}</tbody></table>`;
     }
 
     function licencesHtml(d) {
@@ -233,22 +275,23 @@
                 <button class="${BTN} mt-2" data-lp-act="refresh">Try again</button>`;
             return;
         }
-        const packs = d.packs || [];
-        const avail = d.available || [];
+        // Keep focus/caret in the filter box across re-renders.
+        const fEl = mountEl.querySelector && mountEl.querySelector('[data-lp-filter]');
+        const hadFocus = !!(fEl && typeof document !== 'undefined' && document.activeElement === fEl);
         mountEl.innerHTML = `
         ${toggleHtml()}
-        ${tilesHtml(d.summary || {})}
+        ${tilesHtml(d.summary || {}, (d.catalog || []).length)}
         <div class="flex flex-wrap gap-2 mt-4">
             <button class="${BTN_PRIMARY}" data-lp-act="install-file" ${state.busy.__file ? 'disabled' : ''}>${state.busy.__file ? 'Checking…' : 'Install from file…'}</button>
+            <button class="${BTN}" data-lp-act="open-download-page" ${d.releasePage ? '' : 'disabled'} title="Opens the language pack download page in your web browser">Get packs for an offline computer</button>
             <button class="${BTN}" data-lp-act="open-folder">Open pack folder</button>
             <button class="${BTN}" data-lp-act="refresh">Refresh</button>
         </div>
 
-        <h4 class="text-sm font-medium text-white mt-5">Installed</h4>
-        ${installedHtml(packs)}
-
-        <h4 class="text-sm font-medium text-white mt-5">Available packs</h4>
-        ${availableHtml(avail)}
+        <h4 class="text-sm font-medium text-white mt-5">Languages</h4>
+        <p class="text-xs text-gray-500 mt-1">Every language this VIPER version can translate into English. Download adds a language on this computer.</p>
+        ${catalogHtml(d)}
+        ${otherHtml(d)}
 
         <details class="mt-4">
             <summary class="text-xs text-gray-400 cursor-pointer hover:text-gray-300">What VIPER checks</summary>
@@ -257,10 +300,15 @@
                 <li>Every file inside the pack must match its listed size and SHA-256. Packs are checked again each time they are listed or loaded.</li>
                 <li>The pack must be made for this translation engine (${esc(d.engine ? d.engine.name + ' ' + d.engine.version : 'unknown')}).</li>
                 <li>Packs that fail any check stay listed as disabled, with the reason. Install, remove and failed checks are written to the audit log.</li>
+                <li>New languages are added by VIPER updates; a pack that is not on this version's list is not used.</li>
             </ul>
         </details>
-        <p class="text-xs text-gray-500 mt-3">No internet on this machine? Download the .vlpack file on another computer, copy it over on a USB drive, then use “Install from file…”. VIPER runs the same checks either way.</p>
+        <p class="text-xs text-gray-500 mt-3">No internet on this machine? Click “Get packs for an offline computer” on a computer with internet (or open the download page there), download the .vlpack file named in the list above, copy it over on a USB drive, then use “Install from file…”. VIPER runs the same checks either way.</p>
         ${licencesHtml(d)}`;
+        if (hadFocus) {
+            const n = mountEl.querySelector('[data-lp-filter]');
+            if (n) { try { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } catch (_) { /* ignore */ } }
+        }
     }
 
     // ── actions ──────────────────────────────────────────────────
@@ -292,6 +340,13 @@
                 if (r && !r.ok) toast(r.error || 'Could not open the pack folder.', 'error');
                 return;
             }
+            case 'open-download-page': {
+                const fn = a.translationPackOpenDownloadPage;
+                const r = typeof fn === 'function' ? await fn() : { ok: false, error: 'Not available.' };
+                if (r && r.ok) toast('Opened the language pack download page in your browser.', 'info');
+                else toast((r && r.error) || 'Could not open the download page.', 'error');
+                return;
+            }
             case 'reimport': {
                 const r = await run(key, () => a.translationPackReimport(key));
                 report(r, 'Pack installed.');
@@ -308,7 +363,7 @@
                 return refresh();
             }
             case 'remove': {
-                const p = ((state.data && state.data.packs) || []).find(x => x.key === key);
+                const p = ((state.data && state.data.packs) || []).find(x => x.key === key && x.canRemove);
                 const name = p ? (p.displayName + ' ' + p.version) : key;
                 const msg = p && p.source === 'bundled'
                     ? `Turn off ${name}?\n\nIt is included with VIPER, so it stays on disk. You can turn it back on with Restore.`
@@ -367,12 +422,17 @@
         render();
     }
 
+    function onInput(ev) {
+        const t = ev.target;
+        if (!t || !t.hasAttribute || !t.hasAttribute('data-lp-filter')) return;
+        state.filter = String(t.value || '');
+        render();
+    }
+
     function onProgress(m) {
-        if (!m || !m.key) return;
-        if (m.done) return;   // the download call's own reply finishes the row
+        if (!m || !m.key || m.done) return;   // the download call's own reply finishes the row
         state.progress[m.key] = { received: m.received || 0, total: m.total || 0 };
-        const row = mountEl && mountEl.querySelector ? mountEl.querySelector(`[data-lp-avail="${String(m.key).replace(/["\\]/g, '')}"]`) : null;
-        if (row) render();
+        render();
     }
 
     function mount(el) {
@@ -380,6 +440,7 @@
         if (!mountEl) return false;
         mountEl.addEventListener('click', onClick);
         mountEl.addEventListener('change', onChange);
+        mountEl.addEventListener('input', onInput);
         const sub = api().onTranslationPackProgress;
         if (typeof sub === 'function' && !unsubscribe) unsubscribe = sub(onProgress);
         render();

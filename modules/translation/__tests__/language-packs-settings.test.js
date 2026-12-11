@@ -38,6 +38,7 @@ function makeEnv(listReply, overrides) {
         translationPackRemove: async (k) => { calls.push(['remove', k]); return { ok: true, message: 'Removed.' }; },
         translationPackRestore: async (k) => { calls.push(['restore', k]); return { ok: true }; },
         translationPackOpenFolder: async () => { calls.push(['open']); return { ok: true }; },
+        translationPackOpenDownloadPage: async () => { calls.push(['open-page']); return { ok: true, url: 'https://example.invalid/x' }; },
         translationPackLicense: async (k) => { calls.push(['licence', k]); return { ok: true, key: k, displayName: 'Engine', license: 'MPL <2.0>', notice: '' }; },
         translationPackTest: async (k) => { calls.push(['test', k]); return { ok: true, input: '你好', output: 'Hello', ms: 5, netAttempts: 0 }; },
         translationSetEnabled: async (v) => { calls.push(['enabled', v]); return { ok: true }; },
@@ -68,8 +69,14 @@ const BASE = {
         { key: 'failed:1:1', packId: 'evil', version: '9', displayName: 'Evil <script>', src: 'xx', tgt: 'en', source: 'file', fileName: 'evil<1>.vlpack', status: 'unknown', statusText: 'Not on the list', reason: 'Disabled — not on the list of language packs this VIPER build accepts.', enabled: false, verified: false, canReimport: true, canDismiss: true },
     ],
     available: [
-        { key: 'zh-hant-en@2.0', packId: 'zh-hant-en', version: '2.0', displayName: 'Chinese (Traditional) → English', src: 'zh-Hant', tgt: 'en', file: 'zh-hant-en-2.0.vlpack', sizeBytes: 37271803, bundled: true, url: 'https://example.invalid/zh-hant-en-2.0.vlpack' },
+        { key: 'zh-hant-en@2.0', packId: 'zh-hant-en', version: '2.0', displayName: 'Chinese (Traditional) → English', src: 'zh-Hant', tgt: 'en', file: 'zh-hant-en-2.0.vlpack', sizeBytes: 37271803, bundled: false, url: 'https://example.invalid/zh-hant-en-2.0.vlpack' },
     ],
+    catalog: [
+        { key: 'vi-en@1.0', packId: 'vi-en', version: '1.0', displayName: 'Vietnamese → English', src: 'vi', tgt: 'en', modelVersion: '1.0', file: 'vi-en-1.0.vlpack', sizeBytes: 20971520, bundled: false },
+        { key: 'zh-hant-en@2.0', packId: 'zh-hant-en', version: '2.0', displayName: 'Chinese (Traditional) → English', src: 'zh-Hant', tgt: 'en', modelVersion: '2.0', file: 'zh-hant-en-2.0.vlpack', sizeBytes: 37271803, bundled: false },
+        { key: 'zh-hans-en@2.0', packId: 'zh-hans-en', version: '2.0', displayName: 'Chinese (Simplified) → English', src: 'zh-Hans', tgt: 'en', modelVersion: '2.0', file: 'zh-hans-en-2.0.vlpack', sizeBytes: 48998853, bundled: true },
+    ],
+    releasePage: 'https://example.invalid/releases/tag/language-packs',
 };
 
 (async () => {
@@ -90,6 +97,19 @@ const BASE = {
     ok('pack names escaped', /Evil &lt;script&gt;/.test(html) && !/Evil <script>/.test(html) && /evil&lt;1&gt;\.vlpack/.test(html));
     ok('failed row has Re-import + Dismiss', /data-lp-act="reimport" data-key="failed:1:1"/.test(html) && /data-lp-act="dismiss" data-key="failed:1:1"/.test(html));
     ok('available row has Download', /data-lp-act="download" data-key="zh-hant-en@2.0"/.test(html));
+    // ── catalog ──────────────────────────────────────────────────
+    const rowIdx = (k) => html.indexOf(`data-lp-row="${k}"`);
+    ok('catalog lists every language', rowIdx('vi-en@1.0') > 0 && rowIdx('zh-hant-en@2.0') > 0 && rowIdx('zh-hans-en@2.0') > 0);
+    ok('catalog: bundled first, then by name', rowIdx('zh-hans-en@2.0') < rowIdx('zh-hant-en@2.0') && rowIdx('zh-hant-en@2.0') < rowIdx('vi-en@1.0'));
+    const viRow = html.slice(rowIdx('vi-en@1.0'), html.indexOf('</tr>', rowIdx('vi-en@1.0')));
+    ok('not-installed row says Not installed', /Not installed/.test(viRow) && /20\.0 MB/.test(viRow) && /vi-en-1\.0\.vlpack/.test(viRow));
+    ok('no Download unless in available list', !/data-lp-act="download" data-key="vi-en@1.0"/.test(html));
+    const hansRow = html.slice(rowIdx('zh-hans-en@2.0'), html.indexOf('</tr>', rowIdx('zh-hans-en@2.0')));
+    ok('bundled row: Included + Turn off (not Remove)', /Included with VIPER/.test(hansRow) && />Turn off</.test(hansRow) && !/>Remove</.test(hansRow));
+    ok('catalog count + filter box', /data-lp-filter/.test(html) && /3 of 3/.test(html));
+    ok('tiles: Languages = catalog size', /text-white">3</.test(html) && /Can download/.test(html));
+    ok('failed pack under Other packs', /Other packs \(not used\)/.test(html) && html.indexOf('Other packs') < rowIdx('failed:1:1'));
+    ok('Get packs for an offline computer enabled', /data-lp-act="open-download-page"\s+title/.test(html) && /Get packs for an offline computer/.test(html));
     ok('Install from file + Open pack folder', /Install from file…/.test(html) && /Open pack folder/.test(html));
     ok('USB note', /USB drive/.test(html));
     ok('What VIPER checks', /What VIPER checks/.test(html) && /hash file shipped beside the pack is ignored/.test(html));
@@ -122,6 +142,13 @@ const BASE = {
     ok('reimport called', e.calls.some(c => c[0] === 'reimport'));
     await e.mod._onAction('open-folder');
     ok('open folder called', e.calls.some(c => c[0] === 'open'));
+    await e.mod._onAction('open-download-page');
+    ok('open download page called via main', e.calls.some(c => c[0] === 'open-page') && e.toasts.some(t => /download page/.test(t[0]) && t[1] === 'info'));
+    e.mountEl.listeners.input({ target: { value: 'viet', hasAttribute: (a) => a === 'data-lp-filter' } });
+    ok('filter narrows catalog', /1 of 3/.test(e.mountEl.innerHTML) && /data-lp-row="vi-en@1.0"/.test(e.mountEl.innerHTML) && !/data-lp-row="zh-hans-en@2.0"/.test(e.mountEl.innerHTML));
+    ok('filter value kept + escaped', /value="viet"/.test(e.mountEl.innerHTML));
+    e.mountEl.listeners.input({ target: { value: '', hasAttribute: (a) => a === 'data-lp-filter' } });
+    ok('filter cleared', /3 of 3/.test(e.mountEl.innerHTML));
     await e.mod._onAction('licence', 'engine');
     ok('licence shown escaped', /MPL &lt;2\.0&gt;/.test(e.mountEl.innerHTML));
     await e.mod._onAction('licence', 'engine');
@@ -169,6 +196,21 @@ const BASE = {
     const e7 = makeEnv(BASE, { translationPacksList: undefined });
     await tick();
     ok('no desktop API message', /need the VIPER desktop app/.test(e7.mountEl.innerHTML));
+
+    // No release page → button disabled; missing API → error toast.
+    const noPage = JSON.parse(JSON.stringify(BASE)); delete noPage.releasePage;
+    const e8 = makeEnv(noPage, { translationPackOpenDownloadPage: undefined });
+    await tick();
+    ok('no release page → button disabled', /data-lp-act="open-download-page" disabled/.test(e8.mountEl.innerHTML));
+    await e8.mod._onAction('open-download-page');
+    ok('no open-page API → error toast', e8.toasts.some(t => t[1] === 'error'));
+
+    // Catalog key with an installed failed row and no verified row → Other packs + catalog Status.
+    const badCat = JSON.parse(JSON.stringify(BASE));
+    badCat.packs.push({ key: 'vi-en@1.0', packId: 'vi-en', version: '1.0', displayName: 'Vietnamese → English', src: 'vi', tgt: 'en', source: 'download', status: 'failed', statusText: 'Hash mismatch', reason: 'Disabled — SHA-256 does not match.', enabled: false, verified: false, canReimport: true, canDismiss: true });
+    const e9 = makeEnv(badCat);
+    await tick();
+    ok('failed catalog pack also listed under Other packs', (e9.mountEl.innerHTML.match(/data-lp-row="vi-en@1.0"/g) || []).length === 2 && /Hash mismatch/.test(e9.mountEl.innerHTML));
 
     // Nothing in the page script reaches the network itself.
     ok('no fetch/XHR in page script', !/\bfetch\s*\(|XMLHttpRequest|WebSocket/.test(SRC));

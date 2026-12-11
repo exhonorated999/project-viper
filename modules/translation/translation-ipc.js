@@ -2,7 +2,7 @@
  * Translation IPC (main process) — Settings › Language packs.
  *
  * Channels (all ipcMain.handle):
- *   translation-packs-list                 → { packs, available, summary, engine, rootDir }
+ *   translation-packs-list                 → { packs, available, catalog, summary, engine, rootDir, releasePage }
  *   translation-pack-install-file  {filePath?}  (file picker when no path)
  *   translation-pack-reimport      key     re-run install on the file a failed entry came from
  *   translation-pack-download      key     progress on 'translation-pack-progress'
@@ -10,6 +10,7 @@
  *   translation-pack-remove        key     IN_USE while a job uses it
  *   translation-pack-restore       key     bundled pack turned back on
  *   translation-pack-open-folder
+ *   translation-pack-open-download-page   opens the language-packs release page in the browser
  *   translation-pack-license       key | 'engine'
  *   translation-set-enabled        bool    audit only (the setting lives in localStorage)
  *   translation-pack-test          key     developer builds only: translate one example line
@@ -19,9 +20,27 @@
  */
 'use strict';
 
-const TEST_LINES = {
-    'zh-Hans': '你好，明天见。',      // example text
-    'zh-Hant': '你好，明天見。',      // example text
+const TEST_LINES = {          // example text, one short line per language
+    'zh-Hans': '你好，明天见。',
+    'zh-Hant': '你好，明天見。',
+    es: 'Hola, nos vemos mañana.',
+    ar: 'مرحبا، أراك غدا.',
+    vi: 'Xin chào, hẹn gặp lại ngày mai.',
+    ru: 'Привет, увидимся завтра.',
+    ko: '안녕하세요, 내일 봐요.',
+    ja: 'こんにちは、また明日。',
+    pt: 'Olá, até amanhã.',
+    fr: 'Bonjour, à demain.',
+    fa: 'سلام، فردا می‌بینمت.',
+    hi: 'नमस्ते, कल मिलते हैं।',
+    ur: 'ہیلو، کل ملتے ہیں۔',
+    tl: 'Kumusta, kita tayo bukas.',
+    uk: 'Привіт, побачимося завтра.',
+    tr: 'Merhaba, yarın görüşürüz.',
+    th: 'สวัสดี แล้วพบกันพรุ่งนี้',
+    de: 'Hallo, bis morgen.',
+    it: 'Ciao, a domani.',
+    pl: 'Cześć, do zobaczenia jutro.',
 };
 
 function registerTranslationIpc(ipcMain, mgr, opts) {
@@ -34,6 +53,7 @@ function registerTranslationIpc(ipcMain, mgr, opts) {
     const auditWrite = o.audit || (() => {});
     const isDev = typeof o.isDev === 'function' ? o.isDev : () => !!o.isDev;
     const engineLicense = o.engineLicense || (() => null);
+    const releasePage = o.releasePage || null;
     const downloads = new Map();     // key -> AbortController
 
     const strip = (r) => {
@@ -50,6 +70,7 @@ function registerTranslationIpc(ipcMain, mgr, opts) {
             r.rootDir = mgr.rootDir;
             r.downloading = [...downloads.keys()];
             r.canTest = isDev() && !!host;
+            r.releasePage = releasePage;
             return r;
         } catch (e) { return fail(e); }
     });
@@ -128,6 +149,17 @@ function registerTranslationIpc(ipcMain, mgr, opts) {
             require('fs').mkdirSync(mgr.rootDir, { recursive: true });
             const err = await shell.openPath(mgr.rootDir);
             return err ? { ok: false, error: err } : { ok: true };
+        } catch (e) { return fail(e); }
+    });
+
+    // Opens the fixed release page (compiled-in constant) in the user's browser,
+    // so packs can be fetched on another computer and carried over on USB.
+    // Nothing from the page is passed through.
+    ipcMain.handle('translation-pack-open-download-page', async () => {
+        try {
+            if (!/^https:\/\//.test(String(releasePage || ''))) return { ok: false, code: 'UNAVAILABLE', error: 'This build has no download page.' };
+            await shell.openExternal(releasePage);
+            return { ok: true, url: releasePage };
         } catch (e) { return fail(e); }
     });
 

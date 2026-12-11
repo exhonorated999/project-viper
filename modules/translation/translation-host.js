@@ -54,7 +54,10 @@ function createTranslationHost(deps) {
             else p.reject(Object.assign(new Error(msg.error), { code: msg.code }));
         });
         c.on('exit', (code) => {
-            if (child === c) { child = null; ready = null; loaded.clear(); }
+            // A child replaced by stop() + a new start(): stop() already failed its
+            // requests, and the pending map now belongs to the new child.
+            if (child !== c) return;
+            child = null; ready = null; loaded.clear();
             failAll(Object.assign(new Error('The translation engine stopped (exit ' + code + ').'), { code: 'EXITED' }));
         });
     }

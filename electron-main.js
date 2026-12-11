@@ -4151,7 +4151,7 @@ const _translation = (() => {
   });
   require('./modules/translation/translation-ipc.js').registerTranslationIpc(ipcMain, mgr, {
     host, dialog, shell, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
-    audit: auditWrite, isDev: () => !app.isPackaged,
+    audit: auditWrite, isDev: () => !app.isPackaged, releasePage: PL.RELEASE_PAGE,
     engineLicense: () => {
       try {
         return {

@@ -73,6 +73,13 @@ function extractTo(p, dir) { new AdmZip(p.buf).extractAllTo(dir, true); }
     ok('format: zip-slip path not allowed', !F.isAllowedPath('../evil') && !F.isAllowedPath('model/../x') && !F.isAllowedPath('model/sub/x') && F.isAllowedPath('model/a.bin'));
     ok('format: builder is deterministic', pack('zh-Hans').sha256 === good.sha256);
     ok('format: real pack list has no placeholder hashes', realList.BUILTIN_PACKS.every(b => /^[0-9a-f]{64}$/.test(b.sha256) && !/^0+$/.test(b.sha256) && /^[0-9a-f]{64}$/.test(b.manifestSha256) && b.sizeBytes > 0));
+    {
+        const keys = realList.BUILTIN_PACKS.map(b => b.packId + '@' + b.version);
+        ok('pack list: unique keys + files', new Set(keys).size === keys.length && new Set(realList.BUILTIN_PACKS.map(b => b.file)).size === keys.length);
+        ok('pack list: bundled = zh-Hans, zh-Hant, es, ar', realList.BUILTIN_PACKS.filter(b => b.bundled).map(b => b.src).sort().join(',') === 'ar,es,zh-Hans,zh-Hant');
+        ok('pack list: all target English', realList.BUILTIN_PACKS.every(b => b.tgt === 'en'));
+        ok('pack list: release page is the https language-packs tag', /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/tag\/language-packs$/.test(realList.RELEASE_PAGE) && realList.DOWNLOAD_BASE.startsWith('https://'));
+    }
 
     // ── valid install from file ──
     {
@@ -88,6 +95,7 @@ function extractTo(p, dir) { new AdmZip(p.buf).extractAllTo(dir, true); }
         ok('install: files extracted under rootDir', fs.existsSync(path.join(base, 'language-packs', 'zh-Hans-en', '1.0.0', 'model', 'model.bin')));
         ok('install: no staging dir left', !fs.readdirSync(path.join(base, 'language-packs')).some(n => n.startsWith('.staging-')));
         ok('install: nothing available to download now', l.available.length === 0);
+        ok('list: catalog has every built-in entry (no hashes/urls leaked)', Array.isArray(l.catalog) && l.catalog.length === 1 && l.catalog[0].key === 'zh-Hans-en@1.0.0' && l.catalog[0].file && l.catalog[0].sizeBytes > 0 && !('sha256' in l.catalog[0]) && !('url' in l.catalog[0]), l.catalog);
 
         const res = await mgr.resolveForLoad('zh-Hans', 'en');
         ok('load: resolves files + expected manifest hash from the built-in list', res && res.expectedManifestSha256 === good.manifestSha256 && fs.existsSync(res.files.model) && fs.existsSync(res.files.vocab) && res.hashes['model/model.bin'] === sha(Buffer.from('example model bytes for zh-Hans')), res);

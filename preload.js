@@ -514,6 +514,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   translationPackRemove: (key) => ipcRenderer.invoke('translation-pack-remove', key),
   translationPackRestore: (key) => ipcRenderer.invoke('translation-pack-restore', key),
   translationPackOpenFolder: () => ipcRenderer.invoke('translation-pack-open-folder'),
+  translationPackOpenDownloadPage: () => ipcRenderer.invoke('translation-pack-open-download-page'),
   translationPackLicense: (key) => ipcRenderer.invoke('translation-pack-license', key),
   translationPackTest: (key) => ipcRenderer.invoke('translation-pack-test', key),
   translationSetEnabled: (enabled) => ipcRenderer.invoke('translation-set-enabled', !!enabled),

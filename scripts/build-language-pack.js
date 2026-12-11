@@ -32,7 +32,12 @@ const BUILDER = { name: 'build-language-pack', version: '1.0.0' };
 const RS = 'https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models/records';
 const CDN = 'https://firefox-settings-attachments.cdn.mozilla.net/';
 const MPL_PATH = path.join(__dirname, '..', 'modules', 'translation', 'engine', 'bergamot', 'LICENSE');
-const NAMES = { 'zh-Hans': 'Chinese (Simplified)', 'zh-Hant': 'Chinese (Traditional)', en: 'English' };
+const NAMES = {
+    'zh-Hans': 'Chinese (Simplified)', 'zh-Hant': 'Chinese (Traditional)', en: 'English',
+    es: 'Spanish', ar: 'Arabic', vi: 'Vietnamese', ru: 'Russian', ko: 'Korean', ja: 'Japanese',
+    pt: 'Portuguese', fr: 'French', fa: 'Persian (Farsi)', hi: 'Hindi', ur: 'Urdu', tl: 'Tagalog',
+    uk: 'Ukrainian', tr: 'Turkish', th: 'Thai', de: 'German', it: 'Italian', pl: 'Polish',
+};
 const ENGINE_MIN = '0.6.0';
 const FIXED_ZIP_TIME = new Date(Date.UTC(2026, 0, 1, 0, 0, 0));
 

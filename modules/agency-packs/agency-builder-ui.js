@@ -6,9 +6,12 @@
  * word for word, with the officer's answers in it.
  *
  * The tab opens on a list of the case's agency warrants (warrant-list.js); each
- * one is a saved form that can be reopened. "Create Word documents" writes the
- * filled .docx files into Downloads and marks the warrant created; it stays in
- * the list. (Status after that — served, returned — is tracked in the Warrants tab.)
+ * one is a saved form that can be reopened. "Create Word documents" saves the
+ * filled .docx files into the case's Working Documents (cases/<cn>/Warrants/Working,
+ * Field Security, edits in Word saved back into the case) and marks the warrant
+ * created; it stays in the list. "Copy to Downloads" is the old behaviour, and the
+ * only one when no case number is known. (Status after that — served, returned —
+ * is tracked in the Warrants tab.)
  *
  *   ViperAgencyBuilderUI.cachedAvailable()      → bool (a Builder pack was installed, last we knew)
  *   ViperAgencyBuilderUI.refreshAvailability()  → Promise<packs[]>, updates the cached flag
@@ -157,7 +160,7 @@
         if (!S) return;
         const e = WL().readIndex(LS(), S.ctx.caseId).find(x => x.id === id);
         if (!e) return;
-        const outs = e.outputs.length ? ' Word documents already created in Downloads are not deleted.' : '';
+        const outs = e.outputs.length ? ' Word documents already created (in the case\'s Working Documents or Downloads) are not deleted.' : '';
         if (root.confirm && !root.confirm(`Delete “${WL().title(e)}” from this case?${outs}`)) return;
         WL().remove(LS(), S.ctx.caseId, id);
         try { await ImageStore.removePrefix(WL().imagePrefix(S.ctx.caseId, id)); } catch (_) { /* pruned next visit */ }
@@ -398,7 +401,7 @@
                 <div class="wa-empty-title">No agency warrants yet</div>
                 <div class="wa-empty-body">
                     Start a warrant on your agency's own forms. Answers are filled from this case, and the finished
-                    warrant is created as a Word document in your Downloads folder.
+                    warrant is saved as a Word document in the case (Warrants tab → Working Documents).
                     <div class="mt-4 flex justify-center">${newBtn('New agency warrant')}</div>
                 </div></div>`;
         }
@@ -663,18 +666,25 @@
             }).join('')}</div></div>`;
     }
 
+    // Documents go into the case when there is one to put them in (and a VIPER new
+    // enough to open them from there); otherwise into Downloads as before.
+    const toCase = () => !!(S && S.ctx && String(S.ctx.caseNumber || '').trim() && typeof api().workingDocOpen === 'function');
+
     function actionsHtml() {
         const blanks = countBlanks();
         const n = S.templateIds.length;
+        const s = n === 1 ? '' : 's';
+        const inCase = toCase();
         // Sticky to the top: the case page scrolls inside #tabContent, whose large bottom padding
         // would leave a bottom-sticky bar floating mid-screen. top:-2rem cancels its p-8 so nothing
         // scrolls by above the bar.
         return `<div data-ab-actions class="${CARD} flex items-center gap-3 flex-wrap sticky z-20 backdrop-blur bg-viper-dark/90 shadow-lg" style="top:-2rem">
             <button data-ab-act="create" class="${BTN_ORANGE} flex items-center gap-1.5" ${S.busy ? 'disabled' : ''}
-                title="Create the filled Word document${n === 1 ? '' : 's'} in your Downloads folder. The warrant stays in this list so you can come back to it.">
+                title="${inCase ? `Save the filled Word document${s} in this case (Warrants tab → Working Documents).` : `Create the filled Word document${s} in your Downloads folder.`} The warrant stays in this list so you can come back to it.">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-                Create Word document${n === 1 ? '' : 's'}</button>
-            <span class="text-xs text-gray-500">Saved to Downloads</span>
+                Create Word document${s}</button>
+            <span class="text-xs text-gray-500">${inCase ? 'Saved to the case — Working Documents' : 'Saved to Downloads'}</span>
+            ${inCase ? `<button data-ab-act="create-downloads" class="${BTN_GHOST} !py-0.5 !text-xs" ${S.busy ? 'disabled' : ''} title="Create the filled Word document${s} in your Downloads folder instead of the case.">Copy to Downloads</button>` : ''}
             <span data-ab-blanks class="text-xs ${blanks ? 'text-amber-300/90' : 'text-gray-500'}">${blanksText(blanks)}</span>
             ${S.busy ? '<span class="text-xs text-viper-cyan">Creating…</span>' : ''}
         </div>`;
@@ -700,19 +710,23 @@
     function outputRows(files) {
         return files.map(f => `<div class="flex items-center gap-2 text-sm text-gray-200">
             <svg class="w-4 h-4 text-sky-300 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
-            <span class="truncate" title="${esc(f.path || f.name)}">${esc(f.name)}</span>
-            <span class="ml-auto flex items-center gap-1 shrink-0">
-                <button data-ab-act="open-out" data-path="${esc(f.path)}" class="${BTN_CYAN} !py-0.5 !text-xs" ${f.path ? '' : 'disabled'}>Open in Word</button>
-                <button data-ab-act="show-out" data-path="${esc(f.path)}" class="${BTN_GHOST} !py-0.5 !text-xs" ${f.path ? '' : 'disabled'}>Show in folder</button>
+            <span class="truncate" title="${esc(f.where === 'case' ? f.name + ' — in the case (Warrants tab → Working Documents)' : (f.path || f.name))}">${esc(f.name)}</span>
+            ${f.where === 'case' ? '<span class="text-[11px] text-gray-500 shrink-0">in the case</span>' : ''}
+            <span class="ml-auto flex items-center gap-1 shrink-0">${f.where === 'case'
+                ? `<button data-ab-act="open-case" data-name="${esc(f.name)}" class="${BTN_CYAN} !py-0.5 !text-xs">Open in Word</button>`
+                : `<button data-ab-act="open-out" data-path="${esc(f.path)}" class="${BTN_CYAN} !py-0.5 !text-xs" ${f.path ? '' : 'disabled'}>Open in Word</button>
+                <button data-ab-act="show-out" data-path="${esc(f.path)}" class="${BTN_GHOST} !py-0.5 !text-xs" ${f.path ? '' : 'disabled'}>Show in folder</button>`}
             </span></div>`).join('');
     }
 
     function resultHtml() {
         const r = S.result;
-        if (r && r.kind === 'downloads') {
+        if (r && (r.kind === 'downloads' || r.kind === 'case')) {
+            const n = r.files.length, s = n === 1 ? '' : 's';
             return `<div class="${CARD} border-emerald-500/40">
-                <div class="text-sm text-emerald-300 font-semibold mb-2">Created ${r.files.length} Word document${r.files.length === 1 ? '' : 's'} in Downloads</div>
+                <div class="text-sm text-emerald-300 font-semibold mb-2">${r.kind === 'case' ? `Saved ${n} Word document${s} in the case` : `Created ${n} Word document${s} in Downloads`}</div>
                 <div class="space-y-1.5">${outputRows(r.files)}</div>
+                ${r.kind === 'case' ? '<div class="text-xs text-gray-500 mt-2">They are in the Warrants tab under Working Documents. Changes you save in Word go back into the case.</div>' : ''}
                 <div class="text-xs text-gray-500 mt-2">The warrant stays in the Agency Templates list — open it again any time to change answers and create new copies.</div></div>`;
         }
         if (r && r.kind === 'file') {
@@ -847,8 +861,21 @@
             if (act === 'open-warrant') { openWarrant(b.getAttribute('data-id')); return; }
             if (act === 'delete-warrant') { deleteWarrant(b.getAttribute('data-id')); return; }
             if (act === 'back') { showList(); return; }
-            if (act === 'create') { build('downloads'); return; }
+            if (act === 'create') { build(toCase() ? 'case' : 'downloads'); return; }
+            if (act === 'create-downloads') { build('downloads'); return; }
             if (act === 'blank') { build('blank'); return; }
+            if (act === 'open-case') {
+                const name = b.getAttribute('data-name');
+                const cn = String((S && S.ctx && S.ctx.caseNumber) || '').trim();
+                const fn = api().workingDocOpen;
+                if (!name || !cn) return;
+                if (typeof fn !== 'function') { toast('Restart VIPER to open documents from the case.', 'error'); return; }
+                Promise.resolve(fn(cn, name)).then(r => {
+                    if (!r || !r.success) { toast(esc((r && r.error) || 'Could not open the document.'), 'error'); return; }
+                    if (!r.alreadyOpen) toast(`Opening ${esc(name)} in Word. Every save you make there goes into the case.`, 'info');
+                }, () => toast('Could not open the document.', 'error'));
+                return;
+            }
             if (act === 'open-out' || act === 'show-out') {
                 const p = b.getAttribute('data-path');
                 const fn = api().agencyPackOpenOutput;
@@ -1144,8 +1171,11 @@
             });
         } catch (e) { r = { success: false, error: (e && e.message) || String(e) }; }
         // Record the files even if the officer has already gone back to the list.
-        if (mode === 'downloads' && r && r.success && !r.canceled && warrantRef.caseId && warrantRef.id) {
-            WL().addOutputs(LS(), warrantRef.caseId, warrantRef.id, Array.isArray(r.files) ? r.files : [], new Date().toISOString());
+        const made = (mode === 'case')
+            ? (r && Array.isArray(r.saved) ? r.saved : []).filter(n => typeof n === 'string' && n).map(name => ({ name, where: 'case' }))
+            : (r && Array.isArray(r.files) ? r.files : []);
+        if ((mode === 'downloads' || mode === 'case') && r && r.success && !r.canceled && warrantRef.caseId && warrantRef.id) {
+            WL().addOutputs(LS(), warrantRef.caseId, warrantRef.id, made, new Date().toISOString());
         }
         if (S !== st || S.view !== 'edit' || S.warrantId !== warrantRef.id) {
             if (S === st && S.view === 'list') S.el.innerHTML = listViewHtml();
@@ -1154,10 +1184,10 @@
         S.busy = false;
         if (!r || !r.success) { rerenderActions(); toast((r && r.error) || 'Could not build the documents.', 'error'); return; }
         if (r.canceled) { rerenderActions(); return; }
-        if (mode === 'downloads') {
-            const files = Array.isArray(r.files) ? r.files : [];
-            S.result = { kind: 'downloads', files };
-            toast(`Created ${files.length} Word document${files.length === 1 ? '' : 's'} in Downloads.`, 'success');
+        if (mode === 'downloads' || mode === 'case') {
+            S.result = { kind: mode, files: made };
+            const n = made.length, s = n === 1 ? '' : 's';
+            toast(mode === 'case' ? `Saved ${n} Word document${s} in the case — Warrants tab, Working Documents.` : `Created ${n} Word document${s} in Downloads.`, 'success');
         } else {
             S.result = { kind: 'file', filePath: r.filePath, count: r.count, zipped: r.zipped };
             toast(mode === 'blank' ? 'Blank forms saved.' : 'Documents saved.', 'success');

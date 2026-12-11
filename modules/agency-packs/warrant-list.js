@@ -11,7 +11,7 @@
  *     agencyBuilderDraft_<caseId>             the single form of earlier versions (migrated)
  *
  *   entry: { id, packId, packName, templateIds[], templateNames[], county, status: 'draft'|'created',
- *            createdAt, updatedAt, outputs: [{ name, path, at }] }
+ *            createdAt, updatedAt, outputs: [{ name, path, at, where? }] }   where 'case' = Working Documents
  *
  * Pictures in a form live in IndexedDB under "<caseId>|<warrantId>|<hash>" (earlier versions
  * used "<caseId>|<hash>"). orphanImageKeys() says which stored pictures nothing uses any more.
@@ -46,11 +46,19 @@
         return 'aw' + t + Math.random().toString(36).slice(2, 8);
     }
 
+    // where 'case': saved in the case's Working Documents (opened by name, no path);
+    // otherwise a file in Downloads at path.
+    function outputOf(o, at) {
+        const x = { name: String(o.name), path: o.where === 'case' ? '' : str(o.path), at: typeof at === 'string' ? at : str(o.at) };
+        if (o.where === 'case') x.where = 'case';
+        return x;
+    }
+
     function normalizeEntry(e) {
         if (!e || typeof e !== 'object' || !/^[A-Za-z0-9_-]{1,64}$/.test(str(e.id))) return null;
         const outputs = (Array.isArray(e.outputs) ? e.outputs : [])
             .filter(o => o && typeof o.name === 'string' && o.name)
-            .map(o => ({ name: o.name, path: str(o.path), at: str(o.at) }))
+            .map(outputOf)
             .slice(-MAX_OUTPUTS);
         return {
             id: e.id,
@@ -118,7 +126,7 @@
         const list = readIndex(storage, caseId);
         const e = list.find(x => x.id === id);
         if (!e) return null;
-        (files || []).forEach(f => { if (f && f.name) e.outputs.push({ name: String(f.name), path: str(f.path), at }); });
+        (files || []).forEach(f => { if (f && f.name) e.outputs.push(outputOf(f, at)); });
         e.outputs = e.outputs.slice(-MAX_OUTPUTS);
         e.status = 'created';
         e.updatedAt = at;

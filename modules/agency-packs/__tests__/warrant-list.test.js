@@ -64,6 +64,9 @@ eq([n.templateIds, n.status, n.updatedAt, n.outputs], [['t1'], 'draft', '2026-01
   const c = W.addOutputs(s, 'c1', 'a', files, '2026-11-04T00:00:00Z');
   eq([c.status, c.updatedAt, c.outputs.length, c.outputs[1]], ['created', '2026-11-04T00:00:00Z', 2, { name: 'y.docx', path: 'D:/y.docx', at: '2026-11-04T00:00:00Z' }], 'outputs recorded, status created');
   eq(W.addOutputs(s, 'c1', 'zz', files, 'x'), null, 'outputs for unknown warrant');
+  const cc = W.addOutputs(s, 'c1', 'b', [{ name: 'Case SW.docx', where: 'case', path: 'C:/ignored.docx' }, { name: 'z.docx', where: 'elsewhere', path: 'D:/z.docx' }], '2026-11-04T01:00:00Z');
+  eq(cc.outputs, [{ name: 'Case SW.docx', path: '', at: '2026-11-04T01:00:00Z', where: 'case' }, { name: 'z.docx', path: 'D:/z.docx', at: '2026-11-04T01:00:00Z' }], 'case outputs keep where, no path; other where values dropped');
+  eq(W.readIndex(s, 'c1').find(e => e.id === 'b').outputs[0].where, 'case', 'where survives a reload');
   for (let i = 0; i < 30; i++) W.addOutputs(s, 'c1', 'a', [{ name: 'f' + i + '.docx' }], 'z');
   const capped = W.readIndex(s, 'c1').find(e => e.id === 'a').outputs;
   eq([capped.length, capped[capped.length - 1].name], [W.MAX_OUTPUTS, 'f29.docx'], 'outputs capped, newest kept');

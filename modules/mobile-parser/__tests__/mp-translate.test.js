@@ -62,6 +62,7 @@ const call = (ch) => (a) => handlers[ch](null, a);
 const catalog = [
     { key: 'zh-Hans-en@1.0.0', src: 'zh-Hans', tgt: 'en', sizeBytes: 40e6 },
     { key: 'es-en@1.0.0', src: 'es', tgt: 'en', sizeBytes: 20e6 },
+    { key: 'vi-en@1.0.0', src: 'vi', tgt: 'en', sizeBytes: 30e6 },
 ];
 globalThis.electronAPI = {
     translationCaseLoad: call('translation-case-load'),
@@ -200,6 +201,33 @@ const html = (i) => u._msgTextHtml(R(i));
     ok('header offers Translate conversation', /Translate conversation \(4\)/.test(u._chatHeadExt(threadByKey.get(TA))));
     await u._onChangeExt(input('data-mp-trtlang', ''));
     ok('override cleared → translation shown again', /EN\(zh-Hans\)/.test(html(1)));
+
+    // ── language selects mark which packs are installed ──
+    {
+        const hd = u._chatHeadExt(threadByKey.get(TA));
+        const sel = (hd.match(/<select[^>]*data-mp-trtlang[\s\S]*?<\/select>/) || [''])[0];
+        const gi = sel.indexOf('<optgroup label="Installed: ready to translate (3)">');
+        const gn = sel.indexOf('<optgroup label="Not installed: add the pack in Settings › Language packs (17)">');
+        ok('select: installed group first, then not-installed group', gi > 0 && gn > gi, sel);
+        const inst = sel.slice(gi, gn), rest = sel.slice(gn);
+        ok('select: installed packs marked ✓', /✓ Chinese \(Simplified\)/.test(inst) && /✓ Chinese \(Traditional\)/.test(inst) && /✓ Spanish/.test(inst) && (inst.match(/<option /g) || []).length === 3, inst);
+        ok('select: other languages say pack not installed', /value="vi" >Vietnamese · pack not installed/.test(rest) && /Arabic · pack not installed/.test(rest) && !/✓/.test(rest) && (rest.match(/<option /g) || []).length === 17, rest);
+        ok('select: English (do not translate) and As detected kept', /<option value="">As detected<\/option><option value="en" >English \(do not translate\)<\/option>/.test(sel), sel);
+        u._trPackRows = [{ src: 'ar', tgt: 'en', verified: true, enabled: false }, { src: 'ru', tgt: 'en', verified: false, enabled: false }];
+        const sel2 = u._chatHeadExt(threadByKey.get(TA));
+        ok('select: turned-off and failed packs are not shown as installed', /Arabic · pack turned off/.test(sel2) && /Russian · pack failed its check/.test(sel2), sel2);
+        ok('pack status: turned off → Settings, no Download', /installed but turned off/.test(u._trPackStatus('ar')) && !/tr-dl/.test(u._trPackStatus('ar')));
+        ok('pack status: failed → Settings', /failed its check/.test(u._trPackStatus('ru')));
+        u._trPackRows = null;
+        const dsel = u._detailExt(R(1));
+        ok('record view select marks packs too', /data-mp-trmlang/.test(dsel) && /✓ Chinese \(Simplified\)/.test(dsel) && /Vietnamese · pack not installed/.test(dsel), dsel);
+        await u._onChangeExt(input('data-mp-trtlang', 'vi'));
+        const hv = u._chatHeadExt(threadByKey.get(TA));
+        ok('conversation set to a language with no pack → header says so + Download', /mp-tr-packnote/.test(hv) && /Vietnamese: <span class="mp-sub">language pack not installed/.test(hv) && /data-mp-act="tr-dl" data-key="vi-en@1\.0\.0"/.test(hv) && /value="vi" selected/.test(hv), hv);
+        ok('no pack → nothing to translate in that conversation', !/tr-thread/.test(hv), hv);
+        await u._onChangeExt(input('data-mp-trtlang', ''));
+        ok('ready language: no pack note in header', !/mp-tr-packnote/.test(u._chatHeadExt(threadByKey.get(TA))));
+    }
 
     // ── stale text ──
     const realH = T.hashes.get(R(2).recordId);

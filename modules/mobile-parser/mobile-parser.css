@@ -1073,6 +1073,9 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
 .mp-tr-thead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 6px; font-size: 12px; }
 .mp-tr-lbl { display: inline-flex; align-items: center; gap: 4px; color: var(--mp-text2); }
 .mp-tr-sel { padding: 2px 6px; font-size: 12px; color: var(--mp-text); background: var(--mp-bg2); border: 1px solid var(--mp-line); border-radius: 6px; }
+.mp-tr-sel optgroup { font-style: normal; font-weight: 600; color: var(--mp-text3); background: var(--mp-bg2); }
+.mp-tr-sel option { font-weight: 400; color: var(--mp-text); background: var(--mp-bg2); }
+.mp-tr-packnote { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--mp-text2); }
 .mp-tr-split { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--mp-line); }
 .mp-tr-label { margin-top: 2px; font-size: 10.5px; font-style: italic; color: var(--mp-text3); }
 .mp-tr-state { margin-top: 3px; font-size: 10.5px; color: var(--mp-text3); }

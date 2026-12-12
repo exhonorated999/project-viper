@@ -148,7 +148,38 @@
             try {
                 const r = await a.translationPacksList();
                 if (r && Array.isArray(r.catalog)) this._trCatalog = r.catalog;
+                if (r && Array.isArray(r.packs)) this._trPackRows = r.packs;
             } catch (_) {}
+        },
+
+        /** 'ready' (installed, verified, on) · 'off' (installed, turned off) · 'failed' (failed its check) · 'missing'. */
+        _trPackInfo(lang) {
+            const T = this._tr;
+            if (T && T.srv && T.srv.packs && T.srv.packs[lang]) return 'ready';
+            const rows = (this._trPackRows || []).filter(p => p && p.src === lang && (p.tgt || 'en') === 'en');
+            if (rows.some(p => p.verified && !p.enabled)) return 'off';
+            if (rows.some(p => !p.verified)) return 'failed';
+            return 'missing';
+        },
+
+        /**
+         * Language choices for the conversation / message language selects:
+         * languages with a pack ready on this computer first (✓), then the ones
+         * this VIPER version knows but that have no pack ready here — each
+         * marked, so a choice never suggests a pack is installed when it is not.
+         */
+        _trLangOpts(sel) {
+            const byName = (a, b) => String(langName(a)).localeCompare(String(langName(b)));
+            const NOTE = { off: 'pack turned off', failed: 'pack failed its check', missing: 'pack not installed' };
+            const opt = (l, txt) => `<option value="${l}" ${sel === l ? 'selected' : ''}>${esc(txt)}</option>`;
+            const ready = [], other = [];
+            for (const l of PACK_LANGS) { const s = this._trPackInfo(l); (s === 'ready' ? ready : other).push([l, s]); }
+            ready.sort((a, b) => byName(a[0], b[0]));
+            other.sort((a, b) => byName(a[0], b[0]));
+            let h = `<option value="en" ${sel === 'en' ? 'selected' : ''}>English (do not translate)</option>`;
+            if (ready.length) h += `<optgroup label="Installed: ready to translate (${ready.length})">${ready.map(([l]) => opt(l, '✓ ' + langName(l))).join('')}</optgroup>`;
+            if (other.length) h += `<optgroup label="Not installed: add the pack in Settings › Language packs (${other.length})">${other.map(([l, s]) => opt(l, `${langName(l)} · ${NOTE[s]}`)).join('')}</optgroup>`;
+            return h;
         },
 
         _trListen() {
@@ -314,17 +345,20 @@
                 if (s && s.kind === 'ok') done++;
                 else if (s && s.kind !== 'pending' && T.srv.packs && T.srv.packs[s.lang]) need++;
             }
-            const opts = PACK_LANGS.map(l => `<option value="${l}" ${ov === l ? 'selected' : ''}>${esc(langName(l))}</option>`).join('');
+            const opts = this._trLangOpts(ov);
             const vopts = MODES.map(([k, l]) => `<option value="${k}" ${tv === k ? 'selected' : ''}>${l}</option>`).join('');
             let act = '';
             if (need) act = `<button class="mp-btn mp-btn-accent" data-mp-act="tr-thread" title="Translate the messages of this conversation that have a language assigned">Translate conversation (${need.toLocaleString()})</button>`;
             else if (should && done === should) act = `<span class="mp-sub">✓ ${plural(done, 'message', 'messages')} translated</span>`;
             else if (!should && !T.srv.confirm) act = '<span class="mp-sub">Confirm the languages above, or set this conversation\'s language, to translate it.</span>';
+            const ovPack = ov && ov !== 'en' && PACK_LANGS.includes(ov) && this._trPackInfo(ov) !== 'ready'
+                ? `<span class="mp-tr-packnote">${esc(langName(ov))}: ${this._trPackStatus(ov)}</span>` : '';
             return `<div class="mp-tr-thead">
                 <span class="mp-sub" title="Found by VIPER's language detection on this computer; it can be wrong">🌐 ${parts.length ? esc(parts.join(' · ')) : 'no language detected'}${und ? ` · ${und.toLocaleString()} not assigned` : ''}</span>
-                <label class="mp-tr-lbl">Language <select class="mp-tr-sel" data-mp-trtlang title="Set the language of this conversation's messages (instead of the detection)"><option value="">As detected</option>${opts}<option value="en" ${ov === 'en' ? 'selected' : ''}>English (do not translate)</option></select></label>
+                <label class="mp-tr-lbl">Language <select class="mp-tr-sel" data-mp-trtlang title="Set the language of this conversation's messages (instead of the detection). ✓ = language pack installed on this computer."><option value="">As detected</option>${opts}</select></label>
                 <label class="mp-tr-lbl">Show <select class="mp-tr-sel" data-mp-trtview title="How this conversation is shown"><option value="">Default (${modeName})</option>${vopts}</select></label>
                 ${act}
+                ${ovPack}
             </div>`;
         },
 
@@ -358,7 +392,7 @@
                 this._trRefresh();
                 if (pHash) { await pHash; if (this._tr === T) this._trRefresh(); }
                 await this._trCatalogLoad();
-                if (this._tr === T) { this._trPaintSlot(); this._trRepaintDetail(); }
+                if (this._tr === T) this._trRefresh();
             }, 0);
         },
 
@@ -391,13 +425,13 @@
             else if (s && s.reason) body = `<div class="mp-tr-state">not translated · ${esc(s.reason)}</div>`;
             const can = this._trNeed([r]).length > 0;
             const packMissing = PACK_LANGS.includes(L.lang) && !(T.srv.packs && T.srv.packs[L.lang]) && (L.by !== 'det' || (d && d.conf !== 'uncertain'));
-            const opts = PACK_LANGS.map(l => `<option value="${l}" ${o === l ? 'selected' : ''}>${esc(langName(l))}</option>`).join('');
+            const opts = this._trLangOpts(o);
             const inherit = L.by === 'thread' || (!o && ((T.srv.overrides.thread || {})[this._trThreadOf().get(r.recordId)])) ? 'As the conversation' : 'As detected';
             return `${head}
                 <div class="mp-tr-row"><span class="mp-sub">Language:</span> <span>${src}</span></div>
                 ${body}
                 <div class="mp-tr-row">
-                    <label class="mp-tr-lbl">This message <select class="mp-tr-sel" data-mp-trmlang title="Set the language of this message only (instead of the conversation setting or the detection)"><option value="">${inherit}</option>${opts}<option value="en" ${o === 'en' ? 'selected' : ''}>English (do not translate)</option></select></label>
+                    <label class="mp-tr-lbl">This message <select class="mp-tr-sel" data-mp-trmlang title="Set the language of this message only (instead of the conversation setting or the detection). ✓ = language pack installed on this computer."><option value="">${inherit}</option>${opts}</select></label>
                     ${can ? '<button class="mp-btn mp-btn-accent" data-mp-act="tr-msg" title="Translate this message on this computer">Translate this message</button>' : ''}
                 </div>
                 ${packMissing ? `<div class="mp-tr-row">${this._trPackStatus(L.lang)}</div>` : ''}
@@ -613,6 +647,9 @@
             const T = this._tr;
             if (T.srv.packs && T.srv.packs[lang]) return '<span class="mp-tr-ok">language pack ready</span>';
             if (!PACK_LANGS.includes(lang)) return `<span class="mp-sub">no language pack for ${esc(langName(lang))} in this version of VIPER</span>`;
+            const info = this._trPackInfo(lang);
+            if (info === 'off') return '<span class="mp-sub">language pack installed but turned off — turn it on in Settings › Language packs</span>';
+            if (info === 'failed') return '<span class="mp-sub">language pack failed its check — see Settings › Language packs</span>';
             const c = (this._trCatalog || []).find(x => x.src === lang && x.tgt === 'en');
             if (!this._trCatalog) return '<span class="mp-sub">checking language packs…</span>';
             if (!c) return `<span class="mp-sub">no language pack for ${esc(langName(lang))} in this version of VIPER</span>`;

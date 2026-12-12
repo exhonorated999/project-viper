@@ -532,6 +532,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   translationSwitch: (a) => ipcRenderer.invoke('translation-switch', a || {}),
   translationJobStart: (a) => ipcRenderer.invoke('translation-job-start', a || {}),
   translationJobCancel: (a) => ipcRenderer.invoke('translation-job-cancel', a || {}),
+  translationCorrect: (a) => ipcRenderer.invoke('translation-correct', a || {}),
+  translationRevert: (a) => ipcRenderer.invoke('translation-correction-revert', a || {}),
+  translationViewChanged: (a) => ipcRenderer.invoke('translation-view-changed', a || {}),
   onTranslationJobProgress: (callback) => {
     const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
     ipcRenderer.on('translation-job-progress', listener);

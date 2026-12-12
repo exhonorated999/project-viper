@@ -134,6 +134,11 @@ const EVENT_TYPES = Object.freeze({
   TRANSLATION_JOB_STARTED:          'translation_job_started',
   TRANSLATION_JOB_FINISHED:         'translation_job_finished',
   TRANSLATION_JOB_STOPPED:          'translation_job_stopped',
+  // Investigator corrections (correction id, language, pack, reason given
+  // yes/no, word counts) and view changes (Original / English / Side by side).
+  TRANSLATION_CORRECTED:            'translation_corrected',
+  TRANSLATION_CORRECTION_REVERTED:  'translation_correction_reverted',
+  TRANSLATION_VIEW_CHANGED:         'translation_view_changed',
 
   // Audit log itself (meta)
   AUDIT_LOG_EXPORTED:   'audit_log_exported',

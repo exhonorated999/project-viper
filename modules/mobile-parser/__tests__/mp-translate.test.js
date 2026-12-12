@@ -72,6 +72,9 @@ globalThis.electronAPI = {
     translationSwitch: call('translation-switch'),
     translationJobStart: call('translation-job-start'),
     translationJobCancel: call('translation-job-cancel'),
+    translationCorrect: call('translation-correct'),
+    translationRevert: call('translation-correction-revert'),
+    translationViewChanged: call('translation-view-changed'),
     translationPacksList: async () => ({ ok: true, catalog }),
     onTranslationJobProgress: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
 };
@@ -80,6 +83,7 @@ globalThis.electronAPI = {
 require('../mp-adapters.js');
 require('../mp-ui.js');
 require('../../translation/lang-detect.js');
+globalThis.ViperWordDiff = require('../../translation/word-diff.js');
 require('../mp-translate.js');
 const UI = globalThis.MobileParserUI;
 const A = globalThis.MobileParserAdapters;
@@ -172,16 +176,28 @@ const html = (i) => u._msgTextHtml(R(i));
     await u._onClickExt('tr-mode', btn({ 'data-mode': 'en' }));
     ok('English view: English only', /EN\(zh-Hans\)/.test(html(1)) && !/>我们明天见面吧</.test(html(1)), html(1));
     ok('view saved per case', JSON.parse(lsMap.get('viperTranslationView_case-example-1')).mode === 'en');
+    await wait(20);
+    {
+        const ve = events.filter(e => e.ev === 'TRANSLATION_VIEW_CHANGED');
+        ok('module view change audited (mode + previous, no text)', ve.length === 1 && ve[0].data.scope === 'module' && ve[0].data.mode === 'en' && ve[0].data.previous === 'side', ve);
+    }
     u._onClickExt('tr-flip', btn({ 'data-rid': R(1).recordId }));
     ok('flip: this message shows the original', !/mp-tr-en/.test(html(1)) && /EN\(zh-Hans\)/.test(html(2)), html(1));
     ok('flip button wording', /Show English/.test(u._msgActsExt(R(1))) && /Show original/.test(u._msgActsExt(R(2))));
     u._onClickExt('tr-mode', btn({ 'data-mode': 'side' }));
     ok('changing the view clears flips', u._trFlips.size === 0 && /mp-tr-split/.test(html(1)));
+    await wait(20);
+    ok('flips are not audited (session only)', events.filter(e => e.ev === 'TRANSLATION_VIEW_CHANGED').length === 2);
     u._onClickExt('tr-mode', btn({ 'data-mode': 'orig' }));
     ok('Original view: no English', !/EN\(/.test(html(1)) && /lang="zh-Hans"/.test(html(1)));
     u._onClickExt('tr-mode', btn({ 'data-mode': 'side' }));
     u._onChangeExt(input('data-mp-trtview', 'en'));
     ok('conversation view applies to its messages', !/>我们明天见面吧</.test(html(1)) && /mp-tr-split/.test(html(5)), html(5));
+    await wait(20);
+    {
+        const te = events.filter(e => e.ev === 'TRANSLATION_VIEW_CHANGED').slice(-1)[0];
+        ok('conversation view change audited without the thread id', te && te.data.scope === 'thread' && te.data.mode === 'en' && te.data.previous === 'follow' && !JSON.stringify(te.data).includes('alpha-77'), te);
+    }
     u._onChangeExt(input('data-mp-trtview', ''));
     ok('conversation view back to default', /mp-tr-split/.test(html(1)));
 
@@ -258,6 +274,75 @@ const html = (i) => u._msgTextHtml(R(i));
     ok('message language cleared → back to detection', !T.srv.overrides.msg[R(7).recordId] && /no language assigned/.test(html(7)));
     u.st.selId = null;
 
+    // ── investigator corrections ──
+    {
+        const rid = R(1).recordId;
+        const fake = { ta: null, rs: null };
+        const realQ = u.root.querySelector;
+        u.root.querySelector = (sel) => (sel === '[data-mp-tredit]' ? fake.ta : sel === '[data-mp-trreason]' ? fake.rs : realQ(sel));
+        u.st.selId = rid;
+        const d0 = u._detailExt(R(1));
+        ok('corr: record view offers Edit English, no Revert yet', /data-mp-act="tr-edit"/.test(d0) && !/tr-revert/.test(d0), d0);
+        await u._onClickExt('tr-edit', btn());
+        ok('corr: form opens with the current English', u._trEdit && u._trEdit.rid === rid && /data-mp-tredit/.test(detEl.innerHTML) && /EN\(zh-Hans\):我们明天见面吧<\/textarea>/.test(detEl.innerHTML), detEl.innerHTML);
+        const formHtml = detEl.innerHTML;
+        u._trRepaintDetail();
+        ok('corr: background repaint keeps the open form', detEl.innerHTML === formHtml);
+        fake.ta = { value: '   ' }; fake.rs = { value: '' };
+        const nToast = toasts.length;
+        await u._onClickExt('tr-edit-save', btn());
+        ok('corr: empty English refused, nothing saved', toasts.length === nToast + 1 && toasts[toasts.length - 1].kind === 'error' && !events.some(e => e.ev === 'TRANSLATION_CORRECTED'));
+        toasts.pop();   // expected error toast
+        fake.ta = { value: 'Let us meet tomorrow' }; fake.rs = { value: 'Context <from thread>' };
+        await u._onClickExt('tr-edit-save', btn());
+        await until(() => !u._trEdit, 2000);
+        const row = T.srv.rows[rid];
+        ok('corr: saved, machine output kept', row && row.corr && row.corr.text === 'Let us meet tomorrow' && row.text === 'EN(zh-Hans):我们明天见面吧' && row.corr.by === 'tester', row);
+        const cev = events.filter(e => e.ev === 'TRANSLATION_CORRECTED');
+        ok('corr: audited with counts only (no text, reason or record id)', cev.length === 1 && cev[0].data.reason_given === true && cev[0].data.words_added > 0
+            && !/meet|Context|message:1|我们/.test(JSON.stringify(cev[0].data)), cev);
+        ok('corr: bubble shows corrected English + corrected label', /lang="en">Let us meet tomorrow</.test(html(1)) && /corrected by investigator/.test(html(1)) && /not certified/.test(html(1)), html(1));
+        ok('corr: duplicate text in another message not affected', /EN\(zh-Hans\):我们明天见面吧/.test(html(4)) && !/corrected by investigator/.test(html(4)));
+        const d1c = detEl.innerHTML;
+        ok('corr: record view shows the change from machine output', /Change from machine output/.test(d1c) && /<b class="mp-tr-ins"><u>Let us meet tomorrow<\/u><\/b>/.test(d1c) && /<s class="mp-tr-del">EN\(zh-Hans\):我们明天见面吧<\/s>/.test(d1c), d1c);
+        ok('corr: who / reason (escaped) / machine kept', /Corrected by tester/.test(d1c) && /Reason: Context &lt;from thread&gt;/.test(d1c) && /Machine output retained in VIPER/.test(d1c) && /Machine output \(kept\)/.test(d1c), d1c);
+        ok('corr: Revert + history', /data-mp-act="tr-revert"/.test(d1c) && /Correction history \(1\)/.test(d1c));
+        ok('corr: search finds corrected and machine English', u._searchExt(R(1), 'let us meet') === true && u._searchExt(R(1), 'en(zh-hans):我们') === true);
+        // same text again → refused as unchanged
+        await u._onClickExt('tr-edit', btn());
+        fake.ta = { value: 'Let us meet tomorrow' }; fake.rs = { value: 'Context <from thread>' };
+        await u._onClickExt('tr-edit-save', btn());
+        ok('corr: unchanged correction not saved again', events.filter(e => e.ev === 'TRANSLATION_CORRECTED').length === 1 && u._trEdit && u._trEdit.rid === rid
+            && toasts.length && toasts[toasts.length - 1].m === 'Nothing changed.', toasts.slice(-1));
+        if (toasts.length && toasts[toasts.length - 1].m === 'Nothing changed.') toasts.pop();   // expected
+        await u._onClickExt('tr-edit-cancel', btn());
+        ok('corr: cancel closes the form', !u._trEdit && !/data-mp-tredit/.test(detEl.innerHTML));
+        // reload from disk: correction persisted
+        const fresh = await service.caseLoad({ caseNumber: u.m.caseNumber, noteKey: ext.noteKey });
+        ok('corr: persisted in the case store', fresh && fresh.rows && fresh.rows[rid] && fresh.rows[rid].corr && fresh.rows[rid].corr.text === 'Let us meet tomorrow', fresh && fresh.rows && fresh.rows[rid]);
+        // revert: declined, then confirmed
+        const conf = [];
+        let answer = false;
+        globalThis.viperConfirm = async (m, o) => { conf.push(o); return answer; };
+        await u._onClickExt('tr-revert', btn());
+        ok('corr: revert declined → still corrected', T.srv.rows[rid].corr && conf.length === 1 && conf[0].okText === 'Revert to machine');
+        answer = true;
+        await u._onClickExt('tr-revert', btn());
+        delete globalThis.viperConfirm;
+        ok('corr: reverted → machine English, plain label', !T.srv.rows[rid].corr && /lang="en">EN\(zh-Hans\):我们明天见面吧</.test(html(1)) && !/corrected by investigator/.test(html(1)), html(1));
+        const rev = events.filter(e => e.ev === 'TRANSLATION_CORRECTION_REVERTED');
+        ok('corr: revert audited', rev.length === 1 && !/message:1/.test(JSON.stringify(rev[0].data)), rev);
+        ok('corr: history keeps both entries', /Correction history \(2\)/.test(detEl.innerHTML) && /Reverted to machine by tester/.test(detEl.innerHTML), detEl.innerHTML);
+        // correct again so the report section below has a corrected message
+        await u._onClickExt('tr-edit', btn());
+        fake.ta = { value: 'EN(zh-Hans):我们明天见面吧 soon' }; fake.rs = { value: '' };
+        await u._onClickExt('tr-edit-save', btn());
+        await until(() => !u._trEdit, 2000);
+        ok('corr: second correction lists the earlier one', T.srv.rows[rid].corr && T.srv.rows[rid].corr.earlier.length === 1 && /Reason: not given/.test(detEl.innerHTML) && /1 earlier correction/.test(detEl.innerHTML), T.srv.rows[rid].corr);
+        u.root.querySelector = realQ;
+        u.st.selId = null;
+    }
+
     // ── Table mode ──
     const u2 = Object.create(UI.prototype);
     Object.assign(u2, {
@@ -308,7 +393,7 @@ const html = (i) => u._msgTextHtml(R(i));
     globalThis.document = {
         createElement: () => {
             const el = { attrs: {}, className: '', innerHTML: '', listeners: {}, removed: false,
-                state: { layout: 'side', ro: { engineLine: true, provenanceLine: true, notes: true } },
+                state: { layout: 'side', ro: { engineLine: true, provenanceLine: true, notes: true, diff: true } },
                 setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { this.listeners[t] = fn; }, remove() { this.removed = true; },
                 querySelector(sel) {
                     if (sel.startsWith('input[name="mp-trrep-layout"]')) return { value: this.state.layout };
@@ -348,7 +433,8 @@ const html = (i) => u._msgTextHtml(R(i));
     let p = u._pushExt(ext);
     await until(() => made.length === 1);
     const dlg = made[0];
-    ok('push: dialog shown with counts', /Report with translations/.test(dlg.innerHTML) && /4 flagged messages: 2 translated · 1 English · 1 not translated/.test(dlg.innerHTML), dlg.innerHTML.slice(0, 600));
+    ok('push: dialog shown with counts', /Report with translations/.test(dlg.innerHTML) && /4 flagged messages: 2 translated \(1 corrected by an investigator\) · 1 English · 1 not translated/.test(dlg.innerHTML), dlg.innerHTML.slice(0, 600));
+    ok('push: word-level changes option, on by default', /<input type="checkbox" data-mp-ro="diff" checked>/.test(dlg.innerHTML));
     ok('push: dialog has both buttons + caveat', /data-mp-r="html"/.test(dlg.innerHTML) && /data-mp-r="pdf"/.test(dlg.innerHTML)
         && dlg.innerHTML.includes(TRR.CAVEAT) && /Investigator notes \(1\)/.test(dlg.innerHTML));
     ok('push: side by side is the default', /value="side" checked/.test(dlg.innerHTML));
@@ -371,7 +457,7 @@ const html = (i) => u._msgTextHtml(R(i));
     clickR(made[3], 'html');
     const rh = await p;
     const tq = rh && rh.translation;
-    ok('push: HTML → translation request, no PDF', tq && tq.pdf === false && tq.layout === 'side' && tq.engineLine && tq.provenanceLine && tq.notes && tq.noteKey === ext.noteKey, tq);
+    ok('push: HTML → translation request, no PDF', tq && tq.pdf === false && tq.layout === 'side' && tq.engineLine && tq.provenanceLine && tq.notes && tq.diff === true && tq.noteKey === ext.noteKey, tq);
     const its = tq && tq.sections.sms && tq.sections.sms.items;
     ok('push: only messages, keyed by trimmed flag key (Cellebrite id)', tq && tq.sections.sms.keyField === 'id' && !tq.sections.calls
         && its && Object.keys(its).sort().join(',') === '1,5,8,9', tq && tq.sections);
@@ -389,10 +475,10 @@ const html = (i) => u._msgTextHtml(R(i));
     // PDF + options
     p = u._pushExt(ext);
     await until(() => made.length === 5);
-    made[4].state = { layout: 'stacked', ro: { engineLine: false, provenanceLine: true, notes: false } };
+    made[4].state = { layout: 'stacked', ro: { engineLine: false, provenanceLine: true, notes: false, diff: false } };
     clickR(made[4], 'pdf');
     const rp = (await p).translation;
-    ok('push: PDF + stacked + options', rp.pdf === true && rp.layout === 'stacked' && rp.engineLine === false && rp.provenanceLine === true && rp.notes === false, rp);
+    ok('push: PDF + stacked + options', rp.pdf === true && rp.layout === 'stacked' && rp.engineLine === false && rp.provenanceLine === true && rp.notes === false && rp.diff === false, rp);
 
     // DataPilot keys
     const extDp = Object.assign({}, ext, { engine: 'datapilot' });

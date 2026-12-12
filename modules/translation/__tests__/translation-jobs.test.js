@@ -238,6 +238,80 @@ const items = [
         ok('unlocked → decrypts', cl2.ok && cl2.rows['message:1'].text === 'EN(zh-Hans):我们明天见');
     }
     {
+        // Corrections: append-only, machine output kept, revert, audit without text.
+        const { svc, events, store } = mk();
+        await svc.start({ caseNumber: 'CASE-10', noteKey: NK, items: items.slice(0, 4) });
+        await svc.idle();
+        const cl0 = await svc.caseLoad({ caseNumber: 'CASE-10', noteKey: NK });
+        const m1 = cl0.rows['message:1'];
+        ok('no correction yet', m1.corr === null && m1.corrHist.length === 0 && m1.corrOther === 0, m1);
+        const c1 = svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: m1.h, text: '  See you tomorrow  ', reason: 'Investigator reading' });
+        ok('correct ok, text trimmed, machine kept', c1.ok && c1.row.corr.text === 'See you tomorrow' && c1.row.text === m1.text && c1.row.corr.by === 'tester' && c1.row.corr.reason === 'Investigator reading', c1);
+        const dup = svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: m1.h, text: 'See you tomorrow', reason: 'Investigator reading' });
+        ok('same text + reason again → UNCHANGED', dup.ok === false && dup.code === 'UNCHANGED', dup);
+        const inc = await svc.caseLoad({ caseNumber: 'CASE-10', noteKey: NK, since: cl0.since });
+        ok('caseLoad since returns the corrected row (row itself older)', inc.rows['message:1'] && inc.rows['message:1'].corr, Object.keys(inc.rows));
+        const c2 = svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: m1.h, text: 'See you tomorrow, then.' });
+        ok('second correction current, earlier listed, no reason ok', c2.ok && c2.row.corr.text === 'See you tomorrow, then.' && c2.row.corr.reason === ''
+            && c2.row.corr.earlier.length === 1 && c2.row.corr.earlier[0].by === 'tester' && c2.row.corrHist.length === 2, c2.row);
+        const st = svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: 'deadbeef', text: 'x' });
+        ok('stale hash → STALE', st.ok === false && st.code === 'STALE', st);
+        ok('no machine row → NO_TRANSLATION', svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:404', text: 'x' }).code === 'NO_TRANSLATION');
+        ok('empty → EMPTY', svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', text: '   ' }).code === 'EMPTY');
+        ok('too long → TOO_LONG', svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', text: 'a'.repeat(20001) }).code === 'TOO_LONG');
+        ok('bad rid → BAD_INPUT', svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 5, text: 'a' }).code === 'BAD_INPUT');
+        const rv = svc.revert({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: m1.h });
+        ok('revert → machine again, history keeps all 3 entries', rv.ok && rv.row.corr === null && rv.row.corrHist.length === 3 && rv.row.corrHist[2].revert === true && rv.row.corrHist[2].text === null, rv.row);
+        ok('revert twice → NO_CORRECTION', svc.revert({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1' }).code === 'NO_CORRECTION');
+        const c3 = svc.correct({ caseNumber: 'CASE-10', noteKey: NK, rid: 'message:1', h: m1.h, text: 'See you tomorrow' });
+        ok('correct after revert → current again; earlier = 2 (reverted ones stay in history)', c3.ok && c3.row.corr.text === 'See you tomorrow' && c3.row.corr.earlier.length === 2 && c3.row.corrHist.length === 4, c3.row);
+        const ce = events.filter(e => e.ev === 'TRANSLATION_CORRECTED');
+        const re = events.filter(e => e.ev === 'TRANSLATION_CORRECTION_REVERTED');
+        ok('corrections + revert audited', ce.length === 3 && re.length === 1 && ce[0].data.reason_given === true && ce[1].data.reason_given === false
+            && ce[0].data.language === 'zh-Hans' && ce[0].data.pack === 'zh-Hans-en@1.0.0' && re[0].data.reverted_correction_id === c2.row.corr.id, [ce, re]);
+        ok('audit word counts', ce[1].data.words_added >= 1 && typeof ce[1].data.words_removed === 'number', ce[1].data);
+        const aj = JSON.stringify(events);
+        ok('audit has no correction text, reason or record id', !aj.includes('tomorrow') && !aj.includes('Investigator reading') && !aj.includes('message:1') && !aj.includes('我们'));
+        // Corrections stored apart from the machine rows; machine row unchanged.
+        const doc = store.load('CASE-10', NK);
+        ok('stored append-only list, machine row untouched', doc.corrections['message:1'].length === 4 && store.current(doc, 'message:1').text === m1.text);
+        ok('history records correct + revert', doc.history.filter(h => h.type === 'correct').length === 3 && doc.history.filter(h => h.type === 'revert').length === 1);
+        // Survives reload from disk.
+        store.clearCache();
+        const cl2 = await svc.caseLoad({ caseNumber: 'CASE-10', noteKey: NK });
+        ok('correction survives reload', cl2.rows['message:1'].corr && cl2.rows['message:1'].corr.text === 'See you tomorrow');
+        // Re-translation with a different original text → correction does not apply to the new machine output.
+        const changed = [{ rid: 'message:1', text: '我们后天见', lang: 'zh-Hans' }];
+        await svc.start({ caseNumber: 'CASE-10', noteKey: NK, items: changed });
+        await svc.idle();
+        const cl3 = await svc.caseLoad({ caseNumber: 'CASE-10', noteKey: NK });
+        ok('new machine output → no current correction, older ones counted as other', cl3.rows['message:1'].corr === null && cl3.rows['message:1'].corrOther === 4, cl3.rows['message:1']);
+        // View changes: audited, no thread key.
+        const v1 = svc.viewChanged({ caseNumber: 'CASE-10', noteKey: NK, scope: 'module', mode: 'en', previous: 'side' });
+        const v2 = svc.viewChanged({ caseNumber: 'CASE-10', noteKey: NK, scope: 'thread', mode: '', previous: 'orig', ref: 'thread-key-55' });
+        const v3 = svc.viewChanged({ caseNumber: 'CASE-10', noteKey: NK, scope: 'module', mode: 'weird' });
+        const v4 = svc.viewChanged({ caseNumber: '../x', scope: 'module', mode: 'en' });
+        const ve = events.filter(e => e.ev === 'TRANSLATION_VIEW_CHANGED');
+        ok('view changes audited (module + thread follow)', v1.ok && v2.ok && ve.length === 2 && ve[0].data.mode === 'en' && ve[0].data.previous === 'side'
+            && ve[0].data.scope === 'module' && ve[1].data.scope === 'thread' && ve[1].data.mode === 'follow' && ve[1].data.previous === 'orig', ve);
+        ok('bad view / bad case refused', v3.ok === false && v4.ok === false && v4.code === 'BAD_CASE');
+        ok('view audit has no thread key', !JSON.stringify(ve).includes('thread-key-55'));
+    }
+    {
+        // Corrections under Field Security: encrypted; locked → refused.
+        const sst = { enabled: true, unlocked: true };
+        const dir = path.join(tmp, 'sec2');
+        const { svc, store } = mk({ security: fakeSecurity(sst), dir });
+        await svc.start({ caseNumber: 'CASE-11', noteKey: NK, items: items.slice(3, 4) });
+        await svc.idle();
+        const r = svc.correct({ caseNumber: 'CASE-11', noteKey: NK, rid: 'message:4', text: 'See you tomorrow, friend' });
+        const raw = fs.readFileSync(store.fileFor('CASE-11', NK));
+        ok('correction encrypted on disk', r.ok && raw.slice(0, 6).toString() === 'VIPENC' && !raw.toString('utf8').includes('friend'));
+        sst.unlocked = false;
+        ok('locked → correct refused', svc.correct({ caseNumber: 'CASE-11', noteKey: NK, rid: 'message:4', text: 'x' }).code === 'LOCKED');
+        ok('locked → revert refused', svc.revert({ caseNumber: 'CASE-11', noteKey: NK, rid: 'message:4' }).code === 'LOCKED');
+    }
+    {
         // Bad input.
         const { svc } = mk();
         const r = await svc.caseLoad({ caseNumber: '../etc', noteKey: NK });

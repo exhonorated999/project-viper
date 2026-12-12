@@ -200,6 +200,9 @@ function registerTranslationIpc(ipcMain, mgr, opts) {
  *   translation-switch       {caseNumber, noteKey?, enabled:true|false|null}
  *   translation-job-start    {caseNumber, noteKey, scope, scopeLabel, items:[{rid,text,lang}]}
  *   translation-job-cancel   {jobId}
+ *   translation-correct      {caseNumber, noteKey, rid, h, text, reason}
+ *   translation-correction-revert {caseNumber, noteKey, rid, h, reason?}
+ *   translation-view-changed {caseNumber, noteKey?, scope:'module'|'thread', mode, previous}
  *   push: 'translation-job-progress'  (job counts only — never text)
  */
 function registerCaseTranslationIpc(ipcMain, service, opts) {
@@ -220,6 +223,9 @@ function registerCaseTranslationIpc(ipcMain, service, opts) {
     ipcMain.handle('translation-override', wrap(a => service.setOverride(a), true));
     ipcMain.handle('translation-switch', wrap(a => service.setEnabled(Object.assign({}, a, { noteKey: needKey(a) ? a.noteKey : null })), false));
     ipcMain.handle('translation-job-start', wrap(a => service.start(a), true));
+    ipcMain.handle('translation-correct', wrap(a => service.correct(a), true));
+    ipcMain.handle('translation-correction-revert', wrap(a => service.revert(a), true));
+    ipcMain.handle('translation-view-changed', wrap(a => service.viewChanged(Object.assign({}, a, { noteKey: needKey(a) ? a.noteKey : null })), false));
     ipcMain.handle('translation-job-cancel', async (event, raw) => {
         try { return service.cancel(arg(raw)); } catch (e) { return fail(e); }
     });

@@ -13,8 +13,13 @@
  * Errors are kept per message with the reason; the job continues.
  * Audit entries carry counts, languages, pack ids and the job id — never
  * message text or translations.
+ *
+ * Corrections: the investigator's English is stored next to the machine row
+ * (append-only; revert adds an entry). The machine output is never changed.
  */
 'use strict';
+
+const WordDiff = require('./word-diff.js');
 
 const BATCH = 16;
 const SAVE_EVERY_MS = 3000;
@@ -62,11 +67,27 @@ function createTranslationService(deps) {
                  startedAt: j.startedAt, finishedAt: j.finishedAt || null, startedBy: j.startedBy, perLang: j.perLang || {} };
     }
 
-    function rowOut(r) {
-        return { h: r.h, src: r.src, tgt: r.tgt, text: r.text, status: r.status, error: r.error || null, pack: r.pack,
-                 packVersion: r.packVersion, modelVersion: r.modelVersion, engine: r.engine, engineVersion: r.engineVersion,
-                 jobId: r.jobId, at: r.at };
+    function corrOut(e) {
+        return { id: e.id, text: e.revert ? null : e.text, reason: e.reason || '', by: e.by, at: e.at, revert: !!e.revert };
     }
+
+    /** Row for the page. `corr` = current correction (or null); `corrHist` = every entry for this machine output. */
+    function rowOut(r, doc, rid) {
+        const o = { h: r.h, src: r.src, tgt: r.tgt, text: r.text, status: r.status, error: r.error || null, pack: r.pack,
+                 packVersion: r.packVersion, modelVersion: r.modelVersion, engine: r.engine, engineVersion: r.engineVersion,
+                 jobId: r.jobId, at: r.at, corr: null, corrHist: [], corrOther: 0 };
+        if (doc && rid && store.correction) {
+            const c = store.correction(doc, rid, r);
+            if (c.cur) o.corr = Object.assign(corrOut(c.cur), { earlier: c.earlier.map(e => ({ by: e.by, at: e.at })) });
+            o.corrHist = c.history.map(corrOut);
+            o.corrOther = c.other;
+        }
+        return o;
+    }
+    const lastCorrAt = (doc, rid) => {
+        const l = doc.corrections && doc.corrections[rid];
+        return l && l.length ? String(l[l.length - 1].at) : '';
+    };
 
     // ── case load ─────────────────────────────────────────────────────
     async function caseLoad(a) {
@@ -83,7 +104,7 @@ function createTranslationService(deps) {
             const stamp = iso();
             for (const rid of Object.keys(doc.rows)) {
                 const c = store.current(doc, rid);
-                if (c && (!since || String(c.at) >= since)) rows[rid] = rowOut(c);
+                if (c && (!since || String(c.at) >= since || lastCorrAt(doc, rid) >= since)) rows[rid] = rowOut(c, doc, rid);
             }
             const ready = await readyPacks();
             const jobs = doc.jobs.slice(-10).map(j => publicJob(live.get(j.id) || j));
@@ -163,6 +184,85 @@ function createTranslationService(deps) {
             }
             audit('TRANSLATION_SWITCHED', { case_number: a.caseNumber, extraction: a.noteKey ? extId(a.noteKey) : null, level, enabled });
             return { ok: true, enabled };
+        } catch (e) { return fail(e); }
+    }
+
+    // ── investigator corrections ──────────────────────────────────────
+    const MAX_REASON = 500;
+    const okRid = (rid) => typeof rid === 'string' && rid.length > 0 && rid.length < 400;
+
+    /** The current machine row the investigator is looking at; `h` guards against a re-translation in between. */
+    function machineRow(doc, a) {
+        const row = store.current(doc, a.rid);
+        if (!row || row.status !== 'ok') return { error: { ok: false, code: 'NO_TRANSLATION', error: 'This message has no machine translation to correct.' } };
+        if (typeof a.h === 'string' && a.h && a.h !== row.h) return { error: { ok: false, code: 'STALE', error: 'The original text or its translation changed. Close and open the message again.' } };
+        return { row };
+    }
+
+    function correct(a) {
+        try {
+            if (!okRid(a.rid)) return { ok: false, code: 'BAD_INPUT', error: 'Invalid message.' };
+            const text = typeof a.text === 'string' ? a.text.replace(/\r\n?/g, '\n').trim() : '';
+            if (!text) return { ok: false, code: 'EMPTY', error: 'The corrected English is empty.' };
+            if (text.length > MAX_TEXT) return { ok: false, code: 'TOO_LONG', error: 'The corrected English is too long.' };
+            const reason = typeof a.reason === 'string' ? a.reason.trim().slice(0, MAX_REASON) : '';
+            const doc = store.load(a.caseNumber, a.noteKey);
+            const m = machineRow(doc, a);
+            if (m.error) return m.error;
+            const row = m.row;
+            const before = store.correction(doc, a.rid, row);
+            if (before.cur && before.cur.text === text && (before.cur.reason || '') === reason) return { ok: false, code: 'UNCHANGED', error: 'Nothing changed.' };
+            const entry = store.addCorrection(doc, a.rid, {
+                id: 'tc_' + now().toString(36) + '_' + (++seq).toString(36),
+                h: row.h, src: row.src, machine: row.text, machineAt: row.at, pack: row.pack, packVersion: row.packVersion,
+                text, reason, by: user(), at: iso(), revert: false,
+            });
+            hist(doc, { type: 'correct', ref: a.rid, id: entry.id });
+            store.save(a.caseNumber, a.noteKey);
+            const c = WordDiff.counts(WordDiff.diff(row.text, text));
+            audit('TRANSLATION_CORRECTED', { case_number: a.caseNumber, extraction: extId(a.noteKey), correction_id: entry.id,
+                language: row.src, pack: row.pack, reason_given: !!reason, words_removed: c.del, words_added: c.ins,
+                earlier_corrections: before.earlier.length + (before.cur ? 1 : 0) });
+            return { ok: true, row: rowOut(row, doc, a.rid) };
+        } catch (e) { return fail(e); }
+    }
+
+    function revert(a) {
+        try {
+            if (!okRid(a.rid)) return { ok: false, code: 'BAD_INPUT', error: 'Invalid message.' };
+            const reason = typeof a.reason === 'string' ? a.reason.trim().slice(0, MAX_REASON) : '';
+            const doc = store.load(a.caseNumber, a.noteKey);
+            const m = machineRow(doc, a);
+            if (m.error) return m.error;
+            const row = m.row;
+            const before = store.correction(doc, a.rid, row);
+            if (!before.cur) return { ok: false, code: 'NO_CORRECTION', error: 'This message has no correction to revert.' };
+            const entry = store.addCorrection(doc, a.rid, {
+                id: 'tc_' + now().toString(36) + '_' + (++seq).toString(36),
+                h: row.h, src: row.src, machine: row.text, machineAt: row.at, pack: row.pack, packVersion: row.packVersion,
+                text: null, reason, by: user(), at: iso(), revert: true, reverts: before.cur.id,
+            });
+            hist(doc, { type: 'revert', ref: a.rid, id: entry.id, reverts: before.cur.id });
+            store.save(a.caseNumber, a.noteKey);
+            audit('TRANSLATION_CORRECTION_REVERTED', { case_number: a.caseNumber, extraction: extId(a.noteKey), correction_id: entry.id,
+                reverted_correction_id: before.cur.id, language: row.src, pack: row.pack, reason_given: !!reason });
+            return { ok: true, row: rowOut(row, doc, a.rid) };
+        } catch (e) { return fail(e); }
+    }
+
+    // ── view changes (module Original / English / Side by side, per conversation) ──
+    const VIEW_MODES = ['orig', 'en', 'side'];
+    function viewChanged(a) {
+        try {
+            const scope = a.scope === 'thread' ? 'thread' : 'module';
+            const mode = VIEW_MODES.includes(a.mode) ? a.mode : (scope === 'thread' && !a.mode ? 'follow' : null);
+            if (!mode) return { ok: false, code: 'BAD_INPUT', error: 'Invalid view.' };
+            const prev = VIEW_MODES.includes(a.previous) ? a.previous : (a.previous ? null : 'follow');
+            if (!store.safeCase(a.caseNumber)) return { ok: false, code: 'BAD_CASE', error: 'Invalid case number.' };
+            // No thread key in the audit (may hold phone numbers).
+            audit('TRANSLATION_VIEW_CHANGED', { case_number: a.caseNumber, extraction: a.noteKey ? extId(a.noteKey) : null,
+                scope, mode, previous: prev });
+            return { ok: true };
         } catch (e) { return fail(e); }
     }
 
@@ -324,7 +424,7 @@ function createTranslationService(deps) {
     function running() { return Array.from(live.values()).map(publicJob); }
     function idle() { return chain; }
 
-    return { caseLoad, confirm, dismiss, setOverride, setEnabled, start, cancel, running, idle };
+    return { caseLoad, confirm, dismiss, setOverride, setEnabled, correct, revert, viewChanged, start, cancel, running, idle };
 }
 
 module.exports = { createTranslationService, BATCH };

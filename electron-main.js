@@ -16028,6 +16028,7 @@ function _trReportSnapshot(caseNumber, translation, sections, textOf) {
   return TR.buildSnapshot({
     req, sections, textOf, doc, loadError,
     current: (d, rid) => store.current(d, rid), textHash: (t) => store.textHash(t),
+    correction: (d, rid, row) => store.correction(d, rid, row),
     packList: PL.BUILTIN_PACKS, engine: PL.ENGINE, langName, now: new Date().toISOString(),
   });
 }

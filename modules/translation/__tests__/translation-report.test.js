@@ -140,6 +140,27 @@ ok('engine in snapshot', S.engine && S.engine.id === PL.ENGINE.id);
     ok('no entry / no text handled', /\(no text\)/.test(blank) && /Not translated/.test(blank));
 }
 
+// ─── corrections (unit) ────────────────────────────────────────────────
+{
+    const c = (machineText, text, extra) => Object.assign({ state: 'ok', machineText, text, corrected: { by: 'Det. A', at: '2026-02-01T01:02:03.000Z', reason: '', earlier: [] } }, extra || {});
+    ok('correctionHtml: not corrected → empty', TR.correctionHtml(E[0], {}) === '');
+    const same = TR.correctionHtml(c('Hello there', 'Hello there'), {});
+    ok('correctionHtml: identical → "No word changes"', /No word changes/.test(same) && !/tr-del|tr-ins/.test(same));
+    ok('correctionHtml: reason absent → "not given"', /Reason: not given · Machine output retained in VIPER\./.test(same));
+    const d = TR.correctionHtml(c('meet at the old bridge', 'meet at the new bridge'), {});
+    ok('correctionHtml: removed struck, added bold underlined, order', /<s class="tr-del">old<\/s>/.test(d) && /<b class="tr-ins"><u>new<\/u><\/b>/.test(d) && d.indexOf('tr-del') < d.indexOf('tr-ins'));
+    ok('correctionHtml: diff off', !/tr-diff/.test(TR.correctionHtml(c('a b', 'a c'), { diff: false })));
+    const ev = TR.correctionHtml(c('<x> a', '<y> a', { corrected: { by: '<b>', at: 'x', reason: '<i>', earlier: [{ by: 'P', at: '2026-01-01T00:00:00.000Z' }, { by: 'Q', at: '2026-01-02T00:00:00.000Z' }] } }), {});
+    ok('correctionHtml: escapes words, user, reason', !/<x>|<y>|<b>|<i>/.test(ev) && /&lt;x&gt;/.test(ev) && /&lt;y&gt;/.test(ev));
+    ok('correctionHtml: plural earlier line', /2 earlier corrections: P, 2026-01-01 00:00:00 UTC; Q, 2026-01-02 00:00:00 UTC/.test(ev));
+    const legendOff = TR.legendText({ counts: { corrected: 0 } });
+    const legendOn = TR.legendText({ counts: { corrected: 2 }, options: { diff: true } });
+    ok('legend: corrected sentence only when corrections exist', !/corrected/.test(legendOff) && legendOn.includes(TR.LABEL_CORRECTED) && legendOn.includes(TR.DIFF_LEGEND));
+    ok('legend: diff off drops diff sentence', !TR.legendText({ counts: { corrected: 1 }, options: { diff: false } }).includes(TR.DIFF_LEGEND));
+    ok('sanitizeRequest: diff default on, false kept', TR.sanitizeRequest({ noteKey: 'k', sections: { s: { items: { 1: {} } } } }).diff === true
+        && TR.sanitizeRequest({ noteKey: 'k', diff: false, sections: { s: { items: { 1: {} } } } }).diff === false);
+}
+
 // ─── decorate ──────────────────────────────────────────────────────────
 {
     const base = '<!DOCTYPE html><html><head><title>t</title></head><body>\n<h1>Report</h1>\n<!--viper-translation-summary-->\n<p>cost $& $1 $$</p>\n</body></html>';
@@ -314,6 +335,39 @@ const warrantPayload = (translation, bundleId) => ({
     const MF = makeMain(null, { success: false, error: 'render failed' });
     const r4 = await MF.handlers['warrant-export-flags-bundle']({}, warrantPayload(trReq(true), 'cw_pdffail'));
     ok('pdf failure: html still saved, error returned', r4.success && !r4.reportPdfPath && r4.pdfError === 'render failed' && fs.existsSync(r4.reportHtmlPath));
+
+    // Investigator correction → corrected English, label, word diff, machine text kept in report.json.
+    {
+        const d = M.store.load(CASE, NOTE_KEY);
+        const base = { h: M.store.textHash('你好，明天见'), src: 'zh-Hans', machine: 'Hello, see you tomorrow', revert: false };
+        M.store.addCorrection(d, 'message:11', Object.assign({ id: 'tc_1', text: 'Hi, see you tomorrow', reason: '', by: 'Det. Earlier', at: '2026-01-04T08:00:00.000Z' }, base));
+        M.store.addCorrection(d, 'message:11', Object.assign({ id: 'tc_2', text: 'Hello, see you tomorrow night', reason: 'context: <evening>', by: 'Det. Example', at: '2026-01-04T09:00:00.000Z' }, base));
+        M.store.save(CASE, NOTE_KEY);
+        const rc = await M.handlers['warrant-export-flags-bundle']({}, warrantPayload(trReq(false), 'cw_corr'));
+        const hc = fs.readFileSync(rc.reportHtmlPath, 'utf8');
+        const jc = JSON.parse(fs.readFileSync(rc.reportJsonPath, 'utf8'));
+        const e0 = jc.translation.sections.sms[0];
+        ok('corr: report.json keeps both texts', e0.text === 'Hello, see you tomorrow night' && e0.machineText === 'Hello, see you tomorrow' && e0.corrected && e0.corrected.id === 'tc_2' && e0.corrected.earlier.length === 1, e0);
+        ok('corr: counts.corrected', jc.translation.counts.corrected === 1 && jc.translation.counts.translated === 2, jc.translation.counts);
+        ok('corr: double-bordered corrected label', hc.includes('<div class="tr-label tr-label-corr">Machine translation, corrected by investigator · not certified</div>'));
+        ok('corr: diff shows added word', /Change from machine output/.test(hc) && /<b class="tr-ins"><u>night<\/u><\/b>/.test(hc));
+        ok('corr: corrected-by line, reason escaped', hc.includes('Corrected by Det. Example · 2026-01-04 09:00:00 UTC · Reason: context: &lt;evening&gt; · Machine output retained in VIPER.'));
+        ok('corr: earlier corrections line', hc.includes('1 earlier correction: Det. Earlier, 2026-01-04 08:00:00 UTC'));
+        ok('corr: legend explains the diff', hc.includes(TR.DIFF_LEGEND) && /English corrected by an investigator is marked/.test(hc));
+        ok('corr: summary count', /\(1 corrected by an investigator\)/.test(hc));
+        const noDiff = trReq(false); noDiff.diff = false;
+        const rn = await M.handlers['warrant-export-flags-bundle']({}, warrantPayload(noDiff, 'cw_corr_nodiff'));
+        const hn = fs.readFileSync(rn.reportHtmlPath, 'utf8');
+        ok('corr: diff option off → no diff, no diff legend, line kept', !/Change from machine output/.test(hn) && !hn.includes(TR.DIFF_LEGEND) && /Corrected by Det\. Example/.test(hn));
+        // Revert → machine output again.
+        M.store.addCorrection(d, 'message:11', Object.assign({ id: 'tc_3', text: null, reverts: 'tc_2', reason: '', by: 'Det. Example', at: '2026-01-04T10:00:00.000Z' }, base, { revert: true }));
+        M.store.save(CASE, NOTE_KEY);
+        const rr = await M.handlers['warrant-export-flags-bundle']({}, warrantPayload(trReq(false), 'cw_corr_rev'));
+        const jr = JSON.parse(fs.readFileSync(rr.reportJsonPath, 'utf8'));
+        const hr = fs.readFileSync(rr.reportHtmlPath, 'utf8');
+        ok('corr: after revert → machine English, plain label', jr.translation.sections.sms[0].text === 'Hello, see you tomorrow' && !jr.translation.sections.sms[0].corrected && jr.translation.counts.corrected === 0 && !/class="tr-label tr-label-corr"/.test(hr) && !/Change from machine output/.test(hr), { e: jr.translation.sections.sms[0], c: jr.translation.counts });
+        ok('corr: earlier report keeps its snapshot', JSON.parse(fs.readFileSync(rc.reportJsonPath, 'utf8')).translation.sections.sms[0].text === 'Hello, see you tomorrow night');
+    }
 
     // Field Security locked → stated per message, nothing invented.
     const ML = makeMain(SEC_LOCKED);

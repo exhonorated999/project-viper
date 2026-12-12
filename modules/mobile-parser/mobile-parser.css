@@ -1084,6 +1084,20 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
 .mp-tr-flip.is-on { color: var(--mp-accent); }
 .mp-trdet { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--mp-line); border-radius: 8px; background: var(--mp-bg2); font-size: 12.5px; }
 .mp-trdet-h { font-weight: 600; font-size: 12px; color: var(--mp-text2); }
+/* investigator corrections */
+.mp-tr-label.is-corr { font-style: normal; color: var(--mp-text2); padding: 1px 5px; border: 3px double var(--mp-line2); border-radius: 4px; display: inline-block; }
+.mp-tr-edit { display: flex; flex-direction: column; gap: 6px; }
+.mp-tr-editl { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--mp-text2); }
+.mp-tr-ta, .mp-tr-reason { width: 100%; box-sizing: border-box; padding: 5px 7px; font: inherit; font-size: 12.5px; color: var(--mp-text); background: var(--mp-bg); border: 1px solid var(--mp-line2); border-radius: 6px; }
+.mp-tr-ta { min-height: 72px; resize: vertical; white-space: pre-wrap; }
+.mp-tr-diffh { margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--mp-text3); }
+.mp-tr-diff { white-space: pre-wrap; line-height: 1.5; }
+.mp-tr-del { color: var(--mp-text3); text-decoration: line-through; }
+.mp-tr-ins { font-weight: 700; }
+.mp-tr-ins u { text-decoration-thickness: 1px; }
+.mp-tr-mach { padding: 6px 8px; border: 1px dashed var(--mp-line); border-radius: 6px; }
+.mp-tr-hist summary { cursor: pointer; font-size: 11.5px; color: var(--mp-text2); }
+.mp-tr-histrow { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--mp-line); font-size: 11.5px; color: var(--mp-text2); }
 /* push to Evidence: report with translations (options dialog) */
 .mp-trrep { max-width: 560px; }
 .mp-trrep-opts { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }

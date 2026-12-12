@@ -22,7 +22,8 @@
  * Uncertain messages are never given a language by the software; the
  * investigator sets one (per message or per thread).
  *
- * Thresholds are named constants, PROPOSED for Justin's approval.
+ * Thresholds are named constants. Approved Dec 2026 (thresholds below and
+ * the extraction-majority fallback for shared-character Chinese).
  * UMD: window.ViperLangDetect in the renderer, module.exports in Node.
  */
 (function (root) {
@@ -30,7 +31,7 @@
 
     const VERSION = 'viper-langdetect-1';
 
-    // ── thresholds (PROPOSED) ─────────────────────────────────────────
+    // ── thresholds (approved) ─────────────────────────────────────────
     const MIN_HAN = 2;               // '好' alone is too short
     const MIN_LETTERS_OTHER = 2;     // other scripts
     const MIN_LATIN_WORDS = 2;       // 'hola' alone is too short

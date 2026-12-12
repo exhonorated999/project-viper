@@ -13,15 +13,21 @@
  *     confirm: { langs, by, at } | null, dismissed: { by, at } | null,
  *     overrides: { thread: { key: lang }, msg: { recordId: lang } },
  *     enabled: true | false | null,                        // extraction switch (null = case default)
- *     jobs: [ … last 50 … ], history: [ investigator events, append-only ] }
+ *     jobs: [ … last 50 … ], history: [ investigator events, append-only ],
+ *     corrections: { recordId: [entry, …] } }             // investigator-owned, append-only
  *   row: { h, src, tgt, text, status: ok|error, error, engine, engineVersion,
  *          pack, packVersion, modelVersion, jobId, at }
+ *   correction entry: { id, h, src, machine, machineAt, pack, packVersion, text, reason, by, at,
+ *          revert: false } — or a revert { …, text: null, revert: true, reverts: id }.
+ *          It applies to the machine row with the same h, src and machine text;
+ *          a re-translation that changes the English leaves it in history only.
  */
 'use strict';
 
 const FORMAT = 'viper-translations';
 const MAX_JOBS = 50;
 const MAX_HISTORY = 2000;
+const MAX_CORRECTIONS = 50;     // per record
 
 function createTranslationStore(deps) {
     const d = deps || {};
@@ -78,7 +84,7 @@ function createTranslationStore(deps) {
 
     function blank(noteKey) {
         return { format: FORMAT, v: 1, noteKey, rows: {}, confirm: null, dismissed: null,
-                 overrides: { thread: {}, msg: {} }, enabled: null, jobs: [], history: [] };
+                 overrides: { thread: {}, msg: {} }, enabled: null, jobs: [], history: [], corrections: {} };
     }
 
     function assertOpen() {
@@ -98,6 +104,7 @@ function createTranslationStore(deps) {
         doc.overrides.msg = doc.overrides.msg || {};
         doc.jobs = doc.jobs || [];
         doc.history = doc.history || [];
+        doc.corrections = doc.corrections && typeof doc.corrections === 'object' ? doc.corrections : {};
         cache.set(file, doc);
         return doc;
     }
@@ -132,6 +139,37 @@ function createTranslationStore(deps) {
         return row;
     }
 
+    // ── investigator corrections (append-only; latest applicable entry is current) ──
+    /** Does a correction entry belong to this machine translation row? */
+    function corrApplies(e, row) {
+        return !!(e && row && e.h === row.h && e.src === row.src && e.machine === row.text);
+    }
+
+    /** Append a correction or revert entry for a record. Old entries are kept (capped). */
+    function addCorrection(doc, rid, entry) {
+        const list = doc.corrections[rid] || (doc.corrections[rid] = []);
+        list.push(entry);
+        if (list.length > MAX_CORRECTIONS) list.splice(0, list.length - MAX_CORRECTIONS);
+        return entry;
+    }
+
+    /**
+     * Corrections for the record's current machine translation:
+     *   { cur: entry | null,              // latest, unless it was reverted
+     *     earlier: [entry, …],            // older corrections of the same machine output
+     *     history: [entry, …],            // every entry for this machine output, oldest first (incl. reverts)
+     *     other: n }                      // entries made to an earlier machine translation
+     */
+    function correction(doc, rid, row) {
+        const list = (doc && doc.corrections && doc.corrections[rid]) || [];
+        if (!row || row.status !== 'ok' || !list.length) return { cur: null, earlier: [], history: [], other: list.length };
+        const mine = list.filter(e => corrApplies(e, row));
+        const last = mine[mine.length - 1];
+        const cur = last && !last.revert ? last : null;
+        const earlier = mine.filter(e => !e.revert && e !== cur);
+        return { cur, earlier, history: mine, other: list.length - mine.length };
+    }
+
     function caseFile(caseNumber) { return path.join(dirFor(caseNumber), 'case.json'); }
     function loadCase(caseNumber) {
         assertOpen();
@@ -153,7 +191,7 @@ function createTranslationStore(deps) {
     /** Drop cached documents (after Field Security lock/unlock or a case move). */
     function clearCache() { cache.clear(); }
 
-    return { load, save, current, addRow, textHash, keyHash, fileFor, loadCase, saveCase, clearCache, safeCase };
+    return { load, save, current, addRow, addCorrection, correction, textHash, keyHash, fileFor, loadCase, saveCase, clearCache, safeCase };
 }
 
 module.exports = { createTranslationStore, FORMAT };

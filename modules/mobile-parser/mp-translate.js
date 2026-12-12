@@ -12,7 +12,10 @@
  *     "Machine translation (engine, pack) · not certified", or why there is
  *     none (pending · in job / not translated · reason / en);
  *   • a per-message ⇄ button (Show original / Show English) for this session;
- *   • the conversation filter also matches the English text;
+ *   • the record view: language, "Edit English" (investigator correction with
+ *     an optional reason; machine output kept), "Revert to machine", the
+ *     word-level change from the machine output and the correction history;
+ *   • the conversation filter also matches the English text (corrected and machine);
  *   • an Overview card "Languages in messages".
  *
  * Rules: evidence is never changed — translations are kept in the case
@@ -53,6 +56,8 @@
     const globalOn = () => { try { return root.localStorage.getItem(ENABLED_KEY) === 'true'; } catch (_) { return false; } };
     const hex = (buf) => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
     const langName = (l) => (LD() ? LD().name(l) : l);
+    const WD = () => root.ViperWordDiff;
+    const fmtAt = (s) => (s ? String(s).replace('T', ' ').slice(0, 19) + ' UTC' : '');
 
     const prevClick = UI.prototype._onClickExt;
     const prevChange = UI.prototype._onChangeExt;
@@ -292,8 +297,17 @@
             const pack = String(row.pack || '').replace('@', ' ');
             const tip = `Machine translation made on this computer by ${eng.trim()} with language pack ${pack}${row.modelVersion ? ' (model ' + row.modelVersion + ')' : ''}`
                 + `${row.at ? ' on ' + row.at.replace('T', ' ').slice(0, 19) + ' UTC' : ''}. Not a certified translation: have a qualified translator check anything you rely on.`;
+            if (row.corr) {
+                const c = row.corr;
+                const ctip = `The English was corrected by ${c.by || 'an investigator'}${c.at ? ' on ' + fmtAt(c.at) : ''}${c.reason ? '. Reason: ' + c.reason : ''}. `
+                    + 'The machine output is kept in VIPER. ' + tip;
+                return `<div class="mp-tr-label is-corr" title="${esc(ctip)}">Machine translation from ${esc(langName(row.src))}, corrected by investigator (${esc(c.by || 'investigator')}${c.at ? ', ' + esc(fmtAt(c.at).slice(0, 10)) : ''}) · not certified</div>`;
+            }
             return `<div class="mp-tr-label" title="${esc(tip)}">Machine translation from ${esc(langName(row.src))} (${esc(eng.trim())}, ${esc(pack)}) · not certified</div>`;
         },
+
+        /** The English shown: the investigator's correction when there is one, else the machine output. */
+        _trEn(row) { return row.corr && typeof row.corr.text === 'string' ? row.corr.text : row.text; },
 
         // ─── hooks used by mp-ui.js ─────────────────────────────────────
 
@@ -306,7 +320,7 @@
             if (s.kind === 'en') return orig('en') + (view !== 'orig' && s.show ? '<div class="mp-tr-state"><span class="mp-tr-tag" title="Detected as English; not translated">en</span></div>' : '');
             if (view === 'orig') return orig(la);
             if (s.kind === 'ok') {
-                const en = `<div class="mp-msg-text mp-tr-en" lang="en">${esc(s.row.text)}</div>${this._trLabel(s.row)}`;
+                const en = `<div class="mp-msg-text mp-tr-en" lang="en">${esc(this._trEn(s.row))}</div>${this._trLabel(s.row)}`;
                 return view === 'en' ? en : orig(la) + `<div class="mp-tr-split">${en}</div>`;
             }
             if (!s.show || !s.reason && s.kind === 'none') return orig(la);
@@ -418,7 +432,7 @@
             else src = `${esc(langName(d.lang))} <span class="mp-sub">· detected on this computer (${d.conf === 'high' ? 'high' : 'medium'} confidence${d.reason && d.reason !== 'ok' ? ', ' + esc(LD().reasonText(d.reason)) : ''}); it can be wrong</span>`;
             const s = this._trState(r);
             let body = '';
-            if (s && s.kind === 'ok') body = `<div class="mp-msg-text mp-tr-en" lang="en">${esc(s.row.text)}</div>${this._trLabel(s.row)}`;
+            if (s && s.kind === 'ok') body = this._trOkBody(r, s.row);
             else if (s && s.kind === 'pending') body = '<div class="mp-tr-state">pending · in job</div>';
             else if (s && s.kind === 'en') body = '<div class="mp-tr-state">English · not translated</div>';
             else if (s && s.kind === 'error') body = `<div class="mp-tr-state is-err">not translated · ${esc(s.reason)}</div>`;
@@ -439,18 +453,87 @@
                     ? '<div class="mp-sub">Confirm the languages in Messages › Conversations, or set this message\'s language, to translate it.</div>' : ''}`;
         },
 
-        _trRepaintDetail() {
+        _trRepaintDetail(force) {
             const el = this._q('[data-mp-trdet]');
             if (!el) return;
             const r = this._sel ? this._sel() : null;
+            // Do not rebuild an open correction form on background updates (cursor and focus would be lost).
+            if (!force && r && this._trEdit && this._trEdit.rid === r.recordId) return;
             if (r && r.kind === 'message') el.innerHTML = this._trDetInner(r);
+        },
+
+        /** Keep what the investigator typed in the correction form. */
+        _trEditSync() {
+            const ed = this._trEdit;
+            if (!ed) return;
+            const ta = this._q('[data-mp-tredit]'), rs = this._q('[data-mp-trreason]');
+            if (ta && typeof ta.value === 'string') ed.text = ta.value;
+            if (rs && typeof rs.value === 'string') ed.reason = rs.value;
+        },
+
+        /** Record view for a translated message: English, correction form, change from machine output, history. */
+        _trOkBody(r, row) {
+            const c = row.corr;
+            const ed = this._trEdit && this._trEdit.rid === r.recordId ? this._trEdit : null;
+            let h = '';
+            if (ed) {
+                this._trEditSync();
+                h += `<div class="mp-tr-edit">
+                    <label class="mp-tr-editl">English for this message
+                        <textarea class="mp-tr-ta" data-mp-tredit rows="4" maxlength="${MAX_TEXT}" lang="en">${esc(ed.text)}</textarea></label>
+                    <label class="mp-tr-editl">Reason (optional; kept with the correction and printed in reports)
+                        <input class="mp-tr-reason" data-mp-trreason maxlength="500" value="${esc(ed.reason)}"></label>
+                    <div class="mp-tr-row">
+                        <button class="mp-btn mp-btn-accent" data-mp-act="tr-edit-save">Save correction</button>
+                        <button class="mp-btn" data-mp-act="tr-edit-cancel">Cancel</button>
+                    </div>
+                    <div class="mp-sub">The machine output is kept. The correction is recorded with your name and the time.</div>
+                </div>`;
+            } else {
+                h += `<div class="mp-msg-text mp-tr-en" lang="en">${esc(this._trEn(row))}</div>${this._trLabel(row)}`;
+            }
+            if (c && !ed) {
+                const w = WD();
+                const ops = w ? w.diff(row.text, c.text) : null;
+                h += '<div class="mp-tr-diffh">Change from machine output</div>';
+                if (ops) h += w.same(ops) ? '<div class="mp-tr-diff mp-sub">No word changes</div>'
+                    : `<div class="mp-tr-diff" lang="en">${w.toHtml(ops, { esc, delClass: 'mp-tr-del', insClass: 'mp-tr-ins' })}</div>`;
+                h += `<div class="mp-sub">Corrected by ${esc(c.by || 'investigator')} · ${esc(fmtAt(c.at))} · Reason: ${c.reason ? esc(c.reason) : 'not given'} · Machine output retained in VIPER.</div>`;
+                if (c.earlier && c.earlier.length) {
+                    h += `<div class="mp-sub">${plural(c.earlier.length, 'earlier correction', 'earlier corrections')}: ${esc(c.earlier.map(e => (e.by || 'investigator') + ', ' + fmtAt(e.at)).join('; '))}</div>`;
+                }
+                h += `<div class="mp-tr-mach"><div class="mp-tr-diffh">Machine output (kept)</div><div class="mp-msg-text" lang="en">${esc(row.text)}</div>${this._trLabel(Object.assign({}, row, { corr: null }))}</div>`;
+            }
+            if (!ed) {
+                h += `<div class="mp-tr-row"><button class="mp-btn" data-mp-act="tr-edit" title="Correct the English. The machine output is kept.">Edit English</button>
+                    ${c ? '<button class="mp-btn" data-mp-act="tr-revert" title="Show the machine translation again. Your correction stays in the history.">Revert to machine</button>' : ''}</div>`;
+            }
+            const hist = row.corrHist || [];
+            if (hist.length) {
+                h += `<details class="mp-tr-hist"><summary>Correction history (${hist.length.toLocaleString()})</summary>${hist.slice().reverse().map(e => `<div class="mp-tr-histrow">${e.revert
+                    ? `Reverted to machine by ${esc(e.by || 'investigator')} · ${esc(fmtAt(e.at))}`
+                    : `Corrected by ${esc(e.by || 'investigator')} · ${esc(fmtAt(e.at))}${e.reason ? ' · Reason: ' + esc(e.reason) : ''}<div class="mp-msg-text" lang="en">${esc(e.text)}</div>`}</div>`).join('')}</details>`;
+            }
+            if (row.corrOther) {
+                h += `<div class="mp-sub">${plural(row.corrOther, 'correction entry belongs', 'correction entries belong')} to an earlier machine translation of this message (kept in VIPER, not shown here).</div>`;
+            }
+            return h;
+        },
+
+        _trAuditView(scope, mode, previous) {
+            const a = api();
+            if (typeof a.translationViewChanged !== 'function' || mode === previous) return;
+            const T = this._tr;
+            Promise.resolve(a.translationViewChanged({ caseNumber: this.m.caseNumber, noteKey: T ? T.noteKey : undefined, scope, mode, previous }))
+                .catch(() => {});
         },
 
         _searchExt(r, q) {
             if (!this._trActive()) return false;
             const rv = this._trRowFor(r);
             if (!rv || rv.wait || rv.row.status !== 'ok' || !rv.row.text) return false;
-            if (rv.row._lc == null) rv.row._lc = String(rv.row.text).toLowerCase();
+            // Both the current English (corrected) and the machine output are searched.
+            if (rv.row._lc == null) rv.row._lc = ((rv.row.corr ? String(this._trEn(rv.row)) + '\n' : '') + String(rv.row.text)).toLowerCase();
             return rv.row._lc.indexOf(q) >= 0;
         },
 
@@ -541,7 +624,7 @@
             return {
                 translation: {
                     noteKey: ext.noteKey, layout: o.layout, engineLine: o.engineLine, provenanceLine: o.provenanceLine,
-                    notes: o.notes, pdf: o.pdf, createdBy,
+                    notes: o.notes, diff: o.diff, pdf: o.pdf, createdBy,
                     extraction: { label: ext.label || '', vendorLabel: ext.vendorLabel || '', sourcePath: ext.sourcePath || '' },
                     sections,
                 },
@@ -568,6 +651,7 @@
             const pv = r.provenance || {};
             return {
                 section: r.flag.section, key: String(r.flag.key).trim(), state,
+                corrected: !!(s && s.kind === 'ok' && s.row.corr),
                 req: {
                     rid: r.recordId, lang, langBy: L.by, state, reason,
                     time: { display: (r.time && r.time.display) || '', basis: (r.time && r.time.basisLabel) || '' },
@@ -582,10 +666,11 @@
         _trReportDialog(ext, items) {
             return new Promise((resolve) => {
                 if (typeof this._closeModal === 'function') this._closeModal();
-                const c = { ok: 0, en: 0, other: 0, notes: 0 };
+                const c = { ok: 0, en: 0, other: 0, notes: 0, corr: 0 };
                 for (const it of items) {
                     if (it.state === 'ok') c.ok++; else if (it.state === 'en') c.en++; else c.other++;
                     if (it.req.note) c.notes++;
+                    if (it.corrected) c.corr++;
                 }
                 const ov = document.createElement('div');
                 ov.className = 'mp-modal';
@@ -593,7 +678,7 @@
                 ov.innerHTML = `
                     <div class="mp-modal-card glass-card mp-trrep" role="dialog" aria-label="Report with translations">
                         <div class="mp-modal-h"><h3>🌐 Report with translations</h3><button class="mp-x" data-mp-r="cancel" title="Close (Esc)">×</button></div>
-                        <p class="mp-sub">${plural(items.length, 'flagged message', 'flagged messages')}: ${c.ok.toLocaleString()} translated · ${c.en.toLocaleString()} English · ${c.other.toLocaleString()} not translated.
+                        <p class="mp-sub">${plural(items.length, 'flagged message', 'flagged messages')}: ${c.ok.toLocaleString()} translated${c.corr ? ` (${c.corr.toLocaleString()} corrected by an investigator)` : ''} · ${c.en.toLocaleString()} English · ${c.other.toLocaleString()} not translated.
                             Every message is shown as recorded; each translation sits next to it, marked “Machine translation · not certified”.</p>
                         <div class="mp-trrep-opts">
                             <div class="mp-trrep-h">Layout</div>
@@ -601,6 +686,7 @@
                             <label class="mp-trrep-o"><input type="radio" name="mp-trrep-layout" value="stacked"> Stacked (Original above English)</label>
                             <div class="mp-trrep-h">Include</div>
                             <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="engineLine" checked> Engine, language pack and job under each translation</label>
+                            <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="diff" checked> Word-level changes for corrected translations (struck-through = removed, bold underlined = added)</label>
                             <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="provenanceLine" checked> Where each message was found (tool, file, location)</label>
                             <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="notes" ${c.notes ? 'checked' : 'disabled'}> Investigator notes ${c.notes ? `(${c.notes.toLocaleString()})` : '(none on these messages)'}</label>
                         </div>
@@ -624,7 +710,7 @@
                     const lay = ov.querySelector('input[name="mp-trrep-layout"]:checked');
                     const on = (k) => { const x = ov.querySelector(`[data-mp-ro="${k}"]`); return !!(x && x.checked); };
                     const v = { layout: lay && lay.value === 'stacked' ? 'stacked' : 'side', engineLine: on('engineLine'),
-                                provenanceLine: on('provenanceLine'), notes: on('notes'), pdf: what === 'pdf' };
+                                provenanceLine: on('provenanceLine'), notes: on('notes'), diff: on('diff'), pdf: what === 'pdf' };
                     finish(v);
                     this._closeModal();
                 });
@@ -863,8 +949,10 @@
                 case 'tr-mode': {
                     const m = b.getAttribute('data-mode');
                     if (!MODES.some(x => x[0] === m)) return;
+                    const prevMode = this._trPrefs().mode;
                     this._trPrefs().mode = m;
                     this._trSavePrefs();
+                    this._trAuditView('module', m, prevMode);
                     if (this._trFlips) this._trFlips.clear();
                     return this._trRefresh();
                 }
@@ -903,6 +991,49 @@
                     const r = this._sel ? this._sel() : null;
                     if (r && r.kind === 'message') return this._trStart('message', [r], '');
                     return;
+                }
+                case 'tr-edit': {
+                    const r = this._sel ? this._sel() : null;
+                    const s = r && r.kind === 'message' ? this._trState(r) : null;
+                    if (!s || s.kind !== 'ok') return;
+                    this._trEdit = { rid: r.recordId, h: s.row.h, text: this._trEn(s.row), reason: '' };
+                    this._trRepaintDetail(true);
+                    const ta = this._q('[data-mp-tredit]');
+                    if (ta && typeof ta.focus === 'function') ta.focus();
+                    return;
+                }
+                case 'tr-edit-cancel':
+                    this._trEdit = null;
+                    return this._trRepaintDetail(true);
+                case 'tr-edit-save': {
+                    const ed = this._trEdit;
+                    if (!ed || ed.busy) return;
+                    this._trEditSync();
+                    if (!String(ed.text || '').trim()) { toast('The corrected English is empty.', 'error'); return; }
+                    ed.busy = true;
+                    return this._trCall('translationCorrect', { noteKey: T.noteKey, rid: ed.rid, h: ed.h, text: ed.text, reason: ed.reason }, (res) => {
+                        T.srv.rows[ed.rid] = res.row;
+                        if (this._trEdit === ed) this._trEdit = null;
+                        toast('Correction saved. The machine output is kept.', 'success');
+                        this._trRefresh();
+                    }).then(() => { ed.busy = false; });
+                }
+                case 'tr-revert': {
+                    const r = this._sel ? this._sel() : null;
+                    const s = r && r.kind === 'message' ? this._trState(r) : null;
+                    if (!s || s.kind !== 'ok' || !s.row.corr) return;
+                    const ask = typeof root.viperConfirm === 'function'
+                        ? root.viperConfirm(esc('Show the machine translation for this message again? Your correction stays in the correction history.'), { okText: 'Revert to machine' })
+                        : Promise.resolve(true);
+                    return Promise.resolve(ask).then((yes) => {
+                        if (!yes) return null;
+                        return this._trCall('translationRevert', { noteKey: T.noteKey, rid: r.recordId, h: s.row.h }, (res) => {
+                            T.srv.rows[r.recordId] = res.row;
+                            this._trEdit = null;
+                            toast('Showing the machine translation again. The correction is kept in the history.', 'success');
+                            this._trRefresh();
+                        });
+                    });
                 }
                 case 'tr-all': return this._trStart('extraction', this._all || [], '');
                 case 'tr-thread': {
@@ -954,8 +1085,10 @@
             if (!th) return;
             if (t.matches('[data-mp-trtview]')) {
                 const p = this._trPrefs();
+                const prevView = p.threads[th.key] || '';
                 if (MODES.some(m => m[0] === t.value)) p.threads[th.key] = t.value; else delete p.threads[th.key];
                 this._trSavePrefs();
+                this._trAuditView('thread', p.threads[th.key] || '', prevView);
                 return this._trRepaintChat();
             }
             const lang = t.value && (PACK_LANGS.includes(t.value) || t.value === 'en') ? t.value : null;

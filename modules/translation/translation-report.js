@@ -30,6 +30,9 @@
 const CAVEAT = 'Machine translation for investigative use only; not a certified translation. ' +
     'A certified translation by a qualified translator is required before this content is relied on in court.';
 const LABEL = 'Machine translation · not certified';
+const LABEL_CORRECTED = 'Machine translation, corrected by investigator · not certified';
+const DIFF_LEGEND = 'Struck-through words were removed from the machine output by the investigator. Bold underlined words were added by the investigator.';
+const WordDiff = require('./word-diff.js');
 const FORMAT = 'viper-translation-report';
 const MAX_TEXT = 20000;               // same cut as translation-store / mp-translate (hash must match)
 const MAX_ITEMS = 20000;              // per section
@@ -72,6 +75,7 @@ function sanitizeRequest(t) {
         engineLine: t.engineLine !== false,
         provenanceLine: t.provenanceLine !== false,
         notes: t.notes !== false,
+        diff: t.diff !== false,
         pdf: t.pdf === true,
         createdBy: str(t.createdBy, 200),
         extraction: isObj(t.extraction) ? {
@@ -115,18 +119,22 @@ function sanitizeRequest(t) {
  *   sections   { sectionId: items[] } exactly as the report shows them
  *   textOf     (sectionId, item) → the message text shown in the report
  *   doc        translation-store doc for req.noteKey (or null), current(doc, rid)
+ *   correction (doc, rid, row) → { cur, earlier } investigator correction of that machine row (optional)
  *   loadError  why doc is null (e.g. Field Security locked), shown per message
- * Entries are aligned with the report's items (like citations).
+ * Entries are aligned with the report's items (like citations). A corrected
+ * entry keeps both texts: `text` = the investigator's English, `machineText`
+ * = the machine output; the word-level difference is computed when rendered.
  */
 function buildSnapshot(o) {
     const { req, sections, textOf, doc, current, textHash, packList, engine, langName, now } = o;
+    const correctionOf = typeof o.correction === 'function' ? o.correction : null;
     const name = typeof langName === 'function' ? langName : (l) => l;
     const snap = {
-        format: FORMAT, v: 1, asOf: now || new Date().toISOString(), caveat: CAVEAT, label: LABEL,
-        layout: req.layout, options: { engineLine: req.engineLine, provenanceLine: req.provenanceLine, notes: req.notes },
+        format: FORMAT, v: 1, asOf: now || new Date().toISOString(), caveat: CAVEAT, label: LABEL, labelCorrected: LABEL_CORRECTED,
+        layout: req.layout, options: { engineLine: req.engineLine, provenanceLine: req.provenanceLine, notes: req.notes, diff: req.diff !== false },
         createdBy: req.createdBy, extraction: req.extraction,
         engine: engine ? { id: engine.id, version: engine.version, name: engine.name || engine.id } : null,
-        packs: [], counts: { messages: 0, translated: 0, notTranslated: 0, english: 0, notes: 0 }, sections: {},
+        packs: [], counts: { messages: 0, translated: 0, corrected: 0, notTranslated: 0, english: 0, notes: 0 }, sections: {},
     };
     const usedPacks = new Map();
     for (const sid of Object.keys(req.sections)) {
@@ -153,11 +161,22 @@ function buildSnapshot(o) {
                     snap.counts.translated++;
                     const pk = String(row.pack || '');
                     if (pk && !usedPacks.has(pk)) usedPacks.set(pk, row);
-                    return Object.assign(base, {
+                    const out = Object.assign(base, {
                         state: 'ok', text: row.text, sourceSha256: h, pack: pk, packVersion: row.packVersion || '',
                         modelVersion: row.modelVersion || '', engine: row.engine || '', engineVersion: row.engineVersion || '',
                         jobId: row.jobId || '', translatedAt: row.at || '',
                     });
+                    const c = correctionOf ? correctionOf(doc, m.rid, row) : null;
+                    if (c && c.cur && typeof c.cur.text === 'string') {
+                        snap.counts.corrected++;
+                        out.machineText = row.text;
+                        out.text = c.cur.text;
+                        out.corrected = {
+                            id: str(c.cur.id, 100), by: str(c.cur.by, 200), at: str(c.cur.at, 40), reason: str(c.cur.reason, 500),
+                            earlier: (c.earlier || []).slice(-50).map(e => ({ by: str(e.by, 200), at: str(e.at, 40) })),
+                        };
+                    }
+                    return out;
                 }
                 snap.counts.notTranslated++;
                 return Object.assign(base, { state: 'none', reason: 'the text in this report differs from the text that was translated' });
@@ -192,9 +211,13 @@ const fmtUtc = (iso) => {
 const engineName = (id, v) => (/^bergamot/i.test(String(id || '')) ? 'Bergamot' : String(id || 'engine')) + (v ? ' ' + v : '');
 
 function legendText(snap) {
-    return snap && snap.layout === 'stacked'
+    const base = snap && snap.layout === 'stacked'
         ? 'Original: the message as recorded (top). English: machine translation made offline by VIPER (below), marked “' + LABEL + '”.'
         : 'Original: the message as recorded (left column). English: machine translation made offline by VIPER (right column), marked “' + LABEL + '”.';
+    const corr = snap && snap.counts && snap.counts.corrected;
+    if (!corr) return base;
+    return base + ' English corrected by an investigator is marked “' + LABEL_CORRECTED + '”.'
+        + (snap.options && snap.options.diff === false ? '' : ' ' + DIFF_LEGEND);
 }
 
 /** Translation summary for the report header. */
@@ -204,7 +227,7 @@ function summaryHtml(snap, fonts) {
     const rows = [
         ['Created by', snap.createdBy], ['Extraction', [snap.extraction.label, snap.extraction.vendorLabel].filter(Boolean).join(' · ')],
         ['Source', snap.extraction.sourcePath], ['Translations as of', fmtUtc(snap.asOf)],
-        ['Messages', `${c.messages.toLocaleString()} · ${c.translated.toLocaleString()} translated · ${c.notTranslated.toLocaleString()} not translated · ${c.english.toLocaleString()} English`],
+        ['Messages', `${c.messages.toLocaleString()} · ${c.translated.toLocaleString()} translated${c.corrected ? ` (${c.corrected.toLocaleString()} corrected by an investigator)` : ''} · ${c.notTranslated.toLocaleString()} not translated · ${c.english.toLocaleString()} English`],
         ['Engine', snap.engine ? `${snap.engine.name} ${snap.engine.version} (${snap.engine.id}), on this computer, offline` : ''],
     ].filter(r => r[1]).map(r => `<div class="kv-row"><div class="kv-label">${esc(r[0])}</div><div class="kv-value">${esc(r[1])}</div></div>`).join('');
     const packs = snap.packs.length ? `<table class="tr-packs"><thead><tr><th>Language pack</th><th>Pack id / version</th><th>Model</th><th>Pack SHA-256</th></tr></thead><tbody>${
@@ -226,6 +249,28 @@ function langLine(e) {
     if (!e.lang || e.lang === 'und') return 'Language: not assigned';
     const by = e.langBy === 'msg' ? 'set by the investigator for this message' : e.langBy === 'thread' ? 'set by the investigator for this conversation' : 'detected on this computer';
     return `Language: ${e.langName || e.lang} (${by})`;
+}
+
+/**
+ * Investigator correction under the English: the word-level change from the
+ * machine output (computed here, never stored), who corrected it, when, why,
+ * and earlier corrections. '' when the English is the machine output.
+ */
+function correctionHtml(e, opts) {
+    const c = e && e.corrected;
+    if (!c) return '';
+    let diff = '';
+    if (!opts || opts.diff !== false) {
+        const ops = WordDiff.diff(String(e.machineText || ''), String(e.text || ''));
+        diff = `<div class="tr-diff-h">Change from machine output</div>` + (WordDiff.same(ops)
+            ? `<div class="tr-diff tr-diff-none">No word changes</div>`
+            : `<div class="tr-diff">${WordDiff.toHtml(ops, { esc, delClass: 'tr-del', insClass: 'tr-ins' })}</div>`);
+    }
+    const line = `<div class="tr-corr-line">Corrected by ${esc(c.by || 'unknown user')} · ${esc(fmtUtc(c.at))} · Reason: ${c.reason ? esc(c.reason) : 'not given'} · Machine output retained in VIPER.</div>`;
+    const earlier = Array.isArray(c.earlier) && c.earlier.length
+        ? `<div class="tr-corr-line tr-corr-earlier">${c.earlier.length} earlier correction${c.earlier.length === 1 ? '' : 's'}: ${c.earlier.map(x => `${esc((x && x.by) || 'unknown user')}, ${esc(fmtUtc(x && x.at))}`).join('; ')}</div>`
+        : '';
+    return diff + line + earlier;
 }
 
 /**
@@ -257,9 +302,10 @@ function messageHtml({ n, entry, original, head, extraHtml, snap }) {
     let body;
     if (e.state === 'ok') {
         const engineLine = opts.engineLine === false ? '' : `<div class="tr-engine">${esc(engineName(e.engine, e.engineVersion))} · pack ${esc(String(e.pack || '').replace('@', ' '))}${e.modelVersion ? ' · model ' + esc(e.modelVersion) : ''}${e.jobId ? ' · job ' + esc(e.jobId) : ''}${e.translatedAt ? ' · translated ' + esc(fmtUtc(e.translatedAt)) : ''}</div>`;
+        const label = e.corrected ? `<div class="tr-label tr-label-corr">${esc(LABEL_CORRECTED)}</div>` : `<div class="tr-label">${esc(LABEL)}</div>`;
         body = `<div class="tr-cols tr-${snap && snap.layout === 'stacked' ? 'stacked' : 'side'}">
             <div class="tr-col"><div class="tr-col-h">Original (${esc(e.langName || e.lang)})</div><div class="tr-text"${origLang}>${origBody}</div></div>
-            <div class="tr-col"><div class="tr-col-h">English</div><div class="tr-text" lang="en">${esc(e.text)}</div><div class="tr-label">${esc(LABEL)}</div>${engineLine}</div>
+            <div class="tr-col"><div class="tr-col-h">English</div><div class="tr-text" lang="en">${esc(e.text)}</div>${label}${engineLine}${correctionHtml(e, opts)}</div>
           </div>`;
     } else if (e.state === 'en') {
         body = `<div class="tr-full"><div class="tr-text" lang="en">${origBody}</div><div class="tr-state">Language: English, no translation needed</div></div>`;
@@ -294,6 +340,15 @@ function css() {
   .tr-col-h { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #374151; margin-bottom: 3px; }
   .tr-text { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
   .tr-label { display: inline-block; margin-top: 6px; border: 1px solid #111827; padding: 1px 6px; font-size: 10px; font-weight: 700; color: #111827; }
+  .tr-label.tr-label-corr { border: 3px double #111827; }
+  .tr-diff-h { margin-top: 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #374151; }
+  .tr-diff { font-size: 12px; white-space: pre-wrap; word-break: break-word; border: 1px dashed #9ca3af; padding: 3px 6px; margin-top: 2px; }
+  .tr-diff s.tr-del { text-decoration: line-through; color: #374151; }
+  .tr-diff b.tr-ins { font-weight: 700; color: #111827; }
+  .tr-diff b.tr-ins u { text-decoration: underline; }
+  .tr-diff-none { font-style: italic; color: #374151; }
+  .tr-corr-line { margin-top: 4px; font-size: 10px; color: #111827; word-break: break-word; }
+  .tr-corr-earlier { color: #4b5563; }
   .tr-engine { margin-top: 4px; font-size: 10px; color: #4b5563; word-break: break-word; }
   .tr-full { border: 1px solid #9ca3af; padding: 6px 10px; }
   .tr-state { margin-top: 5px; font-size: 11px; font-style: italic; color: #374151; }
@@ -504,7 +559,7 @@ function textForFonts(html) {
 }
 
 module.exports = {
-    CAVEAT, LABEL, FORMAT, FONTS, MAX_TEXT,
-    sanitizeRequest, buildSnapshot, messageHtml, summaryHtml, legendText, decorate, css,
+    CAVEAT, LABEL, LABEL_CORRECTED, DIFF_LEGEND, FORMAT, FONTS, MAX_TEXT,
+    sanitizeRequest, buildSnapshot, messageHtml, correctionHtml, summaryHtml, legendText, decorate, css,
     cmapRanges, covers, cjkCodePoints, needsCjk, subsetFont, createReportFonts, textForFonts, esc,
 };

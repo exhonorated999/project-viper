@@ -275,6 +275,130 @@ const html = (i) => u._msgTextHtml(R(i));
     ok('overview: languages + chosen + translated count', /Chinese \(Simplified\)/.test(ov.innerHTML) && /Chosen for translation: Chinese \(Simplified\), Spanish/.test(ov.innerHTML) && /7 messages translated/.test(ov.innerHTML) /* 6 from the job + message 7 via "Translate this message" */, ov.innerHTML);
     ok('overview: can be wrong caveat', /It can be wrong/.test(ov.innerHTML));
 
+    // ── push to Evidence: report options ──
+    const made = [];
+    globalThis.document = {
+        createElement: () => {
+            const el = { attrs: {}, className: '', innerHTML: '', listeners: {}, removed: false,
+                state: { layout: 'side', ro: { engineLine: true, provenanceLine: true, notes: true } },
+                setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { this.listeners[t] = fn; }, remove() { this.removed = true; },
+                querySelector(sel) {
+                    if (sel.startsWith('input[name="mp-trrep-layout"]')) return { value: this.state.layout };
+                    const mm = /data-mp-ro="(\w+)"/.exec(sel); if (mm) return { checked: this.state.ro[mm[1]] };
+                    if (/data-mp-r="pdf"/.test(sel)) return { focus() {} };
+                    return null;
+                } };
+            made.push(el); return el;
+        },
+        body: { appendChild() {} },
+    };
+    const clickR = (el, what) => el.listeners.click({ target: { closest: (s) => (s === '[data-mp-r]' ? btn({ 'data-mp-r': what }) : null) } });
+    const flg = (i, key) => Object.assign({}, R(i), { flag: { section: 'sms', key },
+        provenance: { vendorLabel: 'Cellebrite', sourcePath: 'C:\\example\\phone.ufdx', locator: 'sms › row ' + i },
+        time: Object.assign({}, R(i).time, { display: '2026-01-02 03:0' + i, basisLabel: 'UTC — stored by the reader' }) });
+    let flagged = [flg(1, '1 '), flg(5, '5'), flg(8, '8'), flg(9, '9'), { recordId: 'call:1', kind: 'call', flag: { section: 'calls', key: '1' } }];
+    let flaggedCalls = 0;
+    Object.assign(u.m, {
+        flaggedFor: async () => { flaggedCalls++; return { found: flagged }; },
+        getNote: (e, r) => (r.recordId === R(1).recordId ? { text: 'Ask a translator about this one' } : null),
+    });
+    globalThis._officerIdentity = () => ({ who: 'Det. Example' });
+    Object.assign(ext, { engine: 'cellebrite', label: 'Example phone', vendorLabel: 'Cellebrite', sourcePath: 'C:\\example\\phone.ufdx' });
+    const TRR = require('../../translation/translation-report.js');
+
+    lsMap.set('viperTranslationEnabled', 'false');
+    const offRes = await u._pushExt(ext);
+    ok('push: global off → original only, no dialog', JSON.stringify(offRes) === '{}' && made.length === 0 && flaggedCalls === 0);
+    lsMap.set('viperTranslationEnabled', 'true');
+
+    flagged = [{ recordId: 'call:1', kind: 'call', flag: { section: 'calls', key: '1' } }];
+    const noMsg = await u._pushExt(ext);
+    ok('push: no flagged messages → no dialog', JSON.stringify(noMsg) === '{}' && made.length === 0);
+    flagged = [flg(1, '1 '), flg(5, '5'), flg(8, '8'), flg(9, '9'), { recordId: 'call:1', kind: 'call', flag: { section: 'calls', key: '1' } }];
+
+    // Cancel
+    let p = u._pushExt(ext);
+    await until(() => made.length === 1);
+    const dlg = made[0];
+    ok('push: dialog shown with counts', /Report with translations/.test(dlg.innerHTML) && /4 flagged messages: 2 translated · 1 English · 1 not translated/.test(dlg.innerHTML), dlg.innerHTML.slice(0, 600));
+    ok('push: dialog has both buttons + caveat', /data-mp-r="html"/.test(dlg.innerHTML) && /data-mp-r="pdf"/.test(dlg.innerHTML)
+        && dlg.innerHTML.includes(TRR.CAVEAT) && /Investigator notes \(1\)/.test(dlg.innerHTML));
+    ok('push: side by side is the default', /value="side" checked/.test(dlg.innerHTML));
+    clickR(dlg, 'cancel');
+    ok('push: cancel → null', (await p) === null && dlg.removed && !u._modal);
+
+    // Esc / outside click
+    p = u._pushExt(ext);
+    await until(() => made.length === 2);
+    made[1].listeners.click({ target: made[1] });
+    ok('push: click outside → null', (await p) === null);
+    p = u._pushExt(ext);
+    await until(() => made.length === 3);
+    u._closeModal();
+    ok('push: closed (Esc) → null', (await p) === null);
+
+    // HTML
+    p = u._pushExt(ext);
+    await until(() => made.length === 4);
+    clickR(made[3], 'html');
+    const rh = await p;
+    const tq = rh && rh.translation;
+    ok('push: HTML → translation request, no PDF', tq && tq.pdf === false && tq.layout === 'side' && tq.engineLine && tq.provenanceLine && tq.notes && tq.noteKey === ext.noteKey, tq);
+    const its = tq && tq.sections.sms && tq.sections.sms.items;
+    ok('push: only messages, keyed by trimmed flag key (Cellebrite id)', tq && tq.sections.sms.keyField === 'id' && !tq.sections.calls
+        && its && Object.keys(its).sort().join(',') === '1,5,8,9', tq && tq.sections);
+    ok('push: translated message', its && its['1'].state === 'ok' && its['1'].lang === 'zh-Hans' && its['1'].rid === R(1).recordId && its['5'].state === 'ok' && its['5'].lang === 'es', its);
+    ok('push: English message', its && its['8'].state === 'en' && its['8'].lang === 'en', its && its['8']);
+    ok('push: uncertain → und, not translated, with a reason', its && its['9'].lang === 'und' && its['9'].state === 'none' && its['9'].reason.length > 0, its && its['9']);
+    ok('push: note, time basis, thread, provenance carried', its && its['1'].note === 'Ask a translator about this one' && its['1'].time.basis === 'UTC — stored by the reader'
+        && its['1'].provenance.locator === 'sms › row 1' && its['1'].app === 'SMS' && its['1'].thread.length > 0, its && its['1']);
+    ok('push: created by + extraction', tq && tq.createdBy === 'Det. Example' && tq.extraction.label === 'Example phone' && tq.extraction.vendorLabel === 'Cellebrite');
+    const san = TRR.sanitizeRequest(tq);
+    ok('push: request passes the main-process check unchanged', san && Object.keys(san.sections.sms.items).length === 4 && san.sections.sms.items['1'].state === 'ok'
+        && san.sections.sms.items['9'].lang === 'und' && san.layout === 'side' && san.pdf === false, san);
+    ok('push: no text sent for translation, no translated text sent', tq && !JSON.stringify(tq).includes('EN(') && !JSON.stringify(tq).includes('我们明天见面吧'));
+
+    // PDF + options
+    p = u._pushExt(ext);
+    await until(() => made.length === 5);
+    made[4].state = { layout: 'stacked', ro: { engineLine: false, provenanceLine: true, notes: false } };
+    clickR(made[4], 'pdf');
+    const rp = (await p).translation;
+    ok('push: PDF + stacked + options', rp.pdf === true && rp.layout === 'stacked' && rp.engineLine === false && rp.provenanceLine === true && rp.notes === false, rp);
+
+    // DataPilot keys
+    const extDp = Object.assign({}, ext, { engine: 'datapilot' });
+    p = u._pushExt(extDp);
+    await until(() => made.length === 6);
+    clickR(made[5], 'html');
+    ok('push: DataPilot keyed by uid', (await p).translation.sections.sms.keyField === 'uid');
+
+    // Off for the extraction → original only, no dialog
+    await u._onClickExt('tr-off', btn());
+    const offExt = await u._pushExt(ext);
+    ok('push: off for the extraction → {} and no dialog', JSON.stringify(offExt) === '{}' && made.length === 6);
+    await u._onClickExt('tr-on', btn());
+
+    // Translations cannot be read (e.g. Field Security locked)
+    const realLoad = globalThis.electronAPI.translationCaseLoad;
+    globalThis.electronAPI.translationCaseLoad = async () => ({ ok: false, code: 'LOCKED', error: 'Field Security is locked.' });
+    const confirms = [];
+    let confirmAnswer = true;
+    globalThis.viperConfirm = async (m, o) => { confirms.push({ m, o }); return confirmAnswer; };
+    const u3 = Object.create(UI.prototype);
+    Object.assign(u3, { st: { view: 'list' }, m: u.m, root: { isConnected: true, querySelector: () => null }, _paintChat() {} });
+    const lk = await u3._pushExt(ext);
+    ok('push: locked → asks, "Push original only" → {}', JSON.stringify(lk) === '{}' && confirms.length === 1 && /Field Security is locked/.test(confirms[0].m)
+        && confirms[0].o.okText === 'Push original only' && made.length === 6);
+    confirmAnswer = false;
+    u3._tr = null;
+    ok('push: locked → declined → null (nothing pushed)', (await u3._pushExt(ext)) === null);
+    globalThis.electronAPI.translationCaseLoad = realLoad;
+    delete globalThis.viperConfirm;
+
+    const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'mp-ui.js'), 'utf8');
+    ok('mp-ui: push stops when the dialog is cancelled', /if \(extra === null\) return;/.test(uiSrc) && /this\.m\.pushFlagged\(x, extra\)/.test(uiSrc));
+
     // ── source rules ──
     const src = fs.readFileSync(path.join(__dirname, '..', 'mp-translate.js'), 'utf8');
     ok('no keyboard shortcuts', !/keydown|keyup|keypress/.test(src));

@@ -1125,13 +1125,15 @@ class CellebriteModule {
         this.saveData();
     }
 
-    async pushFlagsToEvidence() {
+    async pushFlagsToEvidence(extra) {
         if (typeof WarrantFlags === 'undefined') {
             return { success: false, error: 'WarrantFlags shared module not loaded' };
         }
         const active = this.getActiveImport();
         const gk = this._isGrayKey(active);
         return WarrantFlags.pushToEvidence({
+            // Mobile Parser: translations of flagged messages (null = original only)
+            translation:       (extra && extra.translation) || null,
             caseNumber:        this.caseNumber,
             caseId:            this.caseId,
             moduleSlug:        'cellebrite',

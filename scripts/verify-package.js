@@ -186,6 +186,20 @@ if (fs.existsSync(unpackedDir)) {
     if (bad.length) fail('bundled language packs missing or failing checks: ' + bad.map(b => b.packId + ' ' + b.version).join(', ') + ' — run: node scripts\\fetch-language-packs.js, then package again');
     else pass('bundled language packs verified (' + want.map(b => b.packId).join(', ') + ')');
     if (fs.existsSync(path.join(unpackedIn, 'resources', 'app.asar.unpacked', 'build', 'language-packs'))) fail('language packs were also packed into app.asar.unpacked/build — double copy (files: !build/language-packs/**)');
+    // Translation reports: Chinese fonts (pinned SHA-256) + the harfbuzz subsetter, read from app.asar.
+    const TR = require(path.join(root, 'modules', 'translation', 'translation-report.js'));
+    let rfOk = true;
+    for (const f of TR.FONTS) {
+      try {
+        const b = asar.extractFile(asarPath, path.join('modules', 'translation', 'report-fonts', f.file));
+        if (crypto.createHash('sha256').update(b).digest('hex') !== f.sha256) { rfOk = false; fail('report font ' + f.file + ' does not match the SHA-256 in translation-report.js'); }
+      } catch (e) { rfOk = false; fail('report font ' + f.file + ' missing from app.asar: ' + e.message); }
+    }
+    try {
+      const w = asar.extractFile(asarPath, path.join('node_modules', 'harfbuzzjs', 'dist', 'harfbuzz-subset.wasm'));
+      if (!w || w.length < 1000 || w.readUInt32LE(0) !== 0x6d736100) { rfOk = false; fail('harfbuzz-subset.wasm in app.asar is not a WASM file'); }
+    } catch (e) { rfOk = false; fail('harfbuzz-subset.wasm missing from app.asar (dependency harfbuzzjs): ' + e.message); }
+    if (rfOk) pass('translation report fonts + font subsetter present, hashes match');
   } catch (e) {
     fail('translation check failed to run: ' + e.message);
   }

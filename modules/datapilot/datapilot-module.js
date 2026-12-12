@@ -693,7 +693,7 @@ class DatapilotModule {
      * DA-ready report.html into cases/<caseNumber>/Evidence/Datapilot/<bundleId>/
      * so the case can be exported to a DA without VIPER access.
      */
-    async pushFlagsToEvidence() {
+    async pushFlagsToEvidence(extra) {
         const imp = this.getActiveImport();
         if (!imp) return;
         const total = this.flagCount();
@@ -735,7 +735,9 @@ class DatapilotModule {
                 summary:     imp.summary || {},
                 resolved,
                 thumbsByKey,
-                generatedAt
+                generatedAt,
+                // Mobile Parser: translations of flagged messages (absent = original only)
+                ...(extra && extra.translation ? { translation: extra.translation } : {})
             });
 
             if (!res || !res.success) {
@@ -751,6 +753,12 @@ class DatapilotModule {
                 size: 0,    // unknown — not critical
                 type: 'text/html'
             };
+            // Translated reports can also be made as a PDF (same HTML).
+            const pdfEntries = res.reportPdfPath
+                ? [{ name: 'report.pdf', path: res.reportPdfPath, size: 0, type: 'application/pdf' }] : [];
+            if (res.pdfError && typeof showToast === 'function') {
+                showToast('The PDF could not be made: ' + String(res.pdfError).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) + '. The HTML report was saved.', 'error');
+            }
             const ev = {
                 id: Date.now(),
                 tag: `Datapilot Report — ${imp.fileName} (${dpLabel})`,
@@ -760,9 +768,9 @@ class DatapilotModule {
                              `${resolved.calls.length} call(s), ` +
                              `${resolved.media.length} media file(s), ` +
                              `${resolved.contacts.length} contact(s).`,
-                fileCount: (res.mediaFiles || []).length + 1,
+                fileCount: (res.mediaFiles || []).length + 1 + pdfEntries.length,
                 totalSize: res.totalSize || 0,
-                files: [reportHtmlEntry, ...(res.mediaFiles || [])],
+                files: [reportHtmlEntry, ...pdfEntries, ...(res.mediaFiles || [])],
                 source: 'Datapilot Module',
                 collectedDate: generatedAt.split('T')[0],
                 createdAt: generatedAt,
@@ -773,6 +781,8 @@ class DatapilotModule {
                     bundlePath: res.bundlePath,
                     reportJsonPath: res.reportJsonPath,
                     reportHtmlPath: res.reportHtmlPath,
+                    ...(res.reportPdfPath ? { reportPdfPath: res.reportPdfPath } : {}),
+                    ...(res.translation ? { translation: res.translation } : {}),
                     dpLabel,
                     fileName: imp.fileName,
                     deviceInfo: imp.deviceInfo || {},

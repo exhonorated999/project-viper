@@ -428,7 +428,12 @@
         }
 
         _closeModal() {
-            if (this._modal) { try { this._modal.remove(); } catch (_) {} this._modal = null; }
+            if (this._modal) {
+                const done = this._modal._onClose;
+                try { this._modal.remove(); } catch (_) {}
+                this._modal = null;
+                if (typeof done === 'function') { try { done(); } catch (_) {} }
+            }
         }
 
         async _run(fn) {
@@ -1302,7 +1307,10 @@
                     if (!x) return;
                     b.disabled = true;
                     try {
-                        const r = await this.m.pushFlagged(x);
+                        // Translation on → options dialog (null = cancelled); off → original only.
+                        const extra = typeof this._pushExt === 'function' ? await this._pushExt(x) : {};
+                        if (extra === null) return;
+                        const r = await this.m.pushFlagged(x, extra);
                         if (r && r.success === false && r.error && typeof root.viperToast === 'function') root.viperToast(r.error, 'error');
                     } finally { b.disabled = false; this.refresh('local'); }
                     return;

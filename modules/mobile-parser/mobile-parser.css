@@ -1081,6 +1081,12 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
 .mp-tr-flip.is-on { color: var(--mp-accent); }
 .mp-trdet { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--mp-line); border-radius: 8px; background: var(--mp-bg2); font-size: 12.5px; }
 .mp-trdet-h { font-weight: 600; font-size: 12px; color: var(--mp-text2); }
+/* push to Evidence: report with translations (options dialog) */
+.mp-trrep { max-width: 560px; }
+.mp-trrep-opts { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.mp-trrep-h { margin-top: 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--mp-text3); }
+.mp-trrep-o { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--mp-text); cursor: pointer; }
+.mp-trrep-btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 
 /* narrow windows: tighter rails (nothing is hidden) */
 @media (max-width: 1180px) {

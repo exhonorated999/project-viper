@@ -143,7 +143,8 @@
                 getSectionConfigs,
                 getSourceSpec,
                 getItemCitation,
-                prepareBundle
+                prepareBundle,
+                translation      // optional: translation request for message sections (Mobile Parser)
             } = opts || {};
 
             const imp = (typeof getActiveImport === 'function') ? getActiveImport() : null;
@@ -225,7 +226,8 @@
                     sections,
                     generatedAt,
                     provenance: sv ? sv.provenance : null,
-                    citations:  sv ? sv.citations : null
+                    citations:  sv ? sv.citations : null,
+                    ...(translation ? { translation } : {})
                 });
 
                 if (!res || !res.success) {
@@ -240,6 +242,10 @@
                     size: 0,
                     type: 'text/html'
                 };
+                // Translated reports can also be made as a PDF (same HTML).
+                const pdfEntries = res.reportPdfPath
+                    ? [{ name: 'report.pdf', path: res.reportPdfPath, size: 0, type: 'application/pdf' }] : [];
+                if (res.pdfError) this._toast('The PDF could not be made: ' + String(res.pdfError).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])) + '. The HTML report was saved.', 'error');
 
                 const counts = res.counts || {};
                 const countsSummary = sectionConfigsForReport
@@ -253,9 +259,9 @@
                     type: 'digital',
                     description: `${total} flagged item${total === 1 ? '' : 's'} from ${moduleLabel}.` +
                                  (countsSummary ? ` Bundle includes ${countsSummary}.` : ''),
-                    fileCount: 1 + extraFiles.length,
+                    fileCount: 1 + pdfEntries.length + extraFiles.length,
                     totalSize: extraFiles.reduce((s, f) => s + (Number(f.size) || 0), 0),
-                    files: [reportHtmlEntry].concat(extraFiles.map(f => ({
+                    files: [reportHtmlEntry].concat(pdfEntries, extraFiles.map(f => ({
                         name: f.name, path: f.path, size: Number(f.size) || 0,
                         type: f.type || 'application/octet-stream',
                         ...(f.sha256 ? { sha256: f.sha256 } : {})
@@ -275,6 +281,8 @@
                         bundlePath:    res.bundlePath,
                         reportJsonPath: res.reportJsonPath,
                         reportHtmlPath: res.reportHtmlPath,
+                        ...(res.reportPdfPath ? { reportPdfPath: res.reportPdfPath } : {}),
+                        ...(res.translation ? { translation: res.translation } : {}),
                         fileName: sourceFileName || imp.fileName || '',
                         subjectInfo,
                         flagCount: total,

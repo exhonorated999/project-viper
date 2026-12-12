@@ -15995,6 +15995,71 @@ ipcMain.handle('datapilot-get-media-url', async (event, { folderPath, relativePa
   }
 });
 
+// ─── Translations in flagged-message reports ────────────────────────────
+// The renderer says which messages have which language (and what it decided);
+// the English text comes from the case's translation store here, and only when
+// the message text in the report has the same SHA-256 as the text that was
+// translated. Chinese prints with Noto Sans SC/TC subset into the report.
+let _trReportFontsSvc = null;
+function _trReportLib() { return require('./modules/translation/translation-report.js'); }
+function _trReportFonts() {
+  if (!_trReportFontsSvc) {
+    _trReportFontsSvc = _trReportLib().createReportFonts({
+      fs, path, crypto,
+      fontsDir: path.join(__dirname, 'modules', 'translation', 'report-fonts'),
+      wasmPath: require.resolve('harfbuzzjs/dist/harfbuzz-subset.wasm'),
+    });
+  }
+  return _trReportFontsSvc;
+}
+
+/** Snapshot for report.json, or null (translation off / nothing sent). */
+function _trReportSnapshot(caseNumber, translation, sections, textOf) {
+  const TR = _trReportLib();
+  const req = TR.sanitizeRequest(translation);
+  if (!req) return null;
+  const PL = require('./modules/translation/pack-list.js');
+  let langName = (l) => l;
+  try { const LD = require('./modules/translation/lang-detect.js'); if (LD && typeof LD.name === 'function') langName = (l) => LD.name(l); } catch (_) {}
+  const store = _translation && _translation.store;
+  let doc = null, loadError = '';
+  try { doc = store ? store.load(caseNumber, req.noteKey) : null; if (!doc) loadError = 'translations are not available in this window'; }
+  catch (e) { loadError = e && e.code === 'LOCKED' ? 'Field Security was locked, so the translations could not be read' : 'the translations could not be read (' + (e && e.message || e) + ')'; }
+  return TR.buildSnapshot({
+    req, sections, textOf, doc, loadError,
+    current: (d, rid) => store.current(d, rid), textHash: (t) => store.textHash(t),
+    packList: PL.BUILTIN_PACKS, engine: PL.ENGINE, langName, now: new Date().toISOString(),
+  });
+}
+
+/** Add the translation summary, per-page legend/caveat and embedded fonts. */
+function _trReportDecorate(html, snap, summaryAt) {
+  const TR = _trReportLib();
+  let fonts = null;
+  try {
+    const traditional = Object.values(snap.sections || {}).some(list => (list || []).some(e => e && e.lang === 'zh-Hant'));
+    fonts = _trReportFonts().embed(TR.textForFonts(html) + TR.summaryHtml(snap, null), { traditional });
+  } catch (e) {
+    console.error('[translation report] fonts:', e);
+    fonts = { faces: [], css: '', missing: [], errors: [String(e && e.message || e)],
+              note: 'The embedded fonts could not be used (' + (e && e.message || e) + '); Chinese prints with this computer\'s fonts, if it has them.' };
+  }
+  snap.fonts = { embedded: fonts.faces || [], missingCharacters: (fonts.missing || []).length, note: fonts.note || '' };
+  return TR.decorate(html, snap, fonts, summaryAt);
+}
+
+/** report.pdf from the same HTML (serialized with every other PDF render). */
+async function _trReportPdf(html, dest, writeFile) {
+  const TR = _trReportLib();
+  const job = () => _doSaveHtmlAsPdf({ html, options: { footerText: TR.LABEL, settleMs: 800 }, returnBase64: true });
+  const run = _pdfChain.then(job, job);
+  _pdfChain = run.catch(() => {});
+  const r = await run;
+  if (!r || !r.success || !r.base64) return { error: (r && r.error) || 'the PDF could not be made' };
+  writeFile(dest, Buffer.from(r.base64, 'base64'));
+  return { path: dest };
+}
+
 
 /**
  * ─── Datapilot: Export flagged items to a self-contained case bundle ──
@@ -16040,7 +16105,8 @@ ipcMain.handle('datapilot-export-flags-bundle', async (event, payload) => {
       folderPath, fileName,
       deviceInfo = {}, summary = {},
       resolved = {}, thumbsByKey = {},
-      generatedAt
+      generatedAt,
+      translation = null
     } = payload || {};
 
     if (!caseNumber || !bundleId || !folderPath) {
@@ -16153,18 +16219,32 @@ ipcMain.handle('datapilot-export-flags-bundle', async (event, payload) => {
         };
       })
     };
-    const reportJsonPath = path.join(bundlePath, 'report.json');
-    writeFileMaybeEncrypted(reportJsonPath, Buffer.from(JSON.stringify(report, null, 2), 'utf-8'));
+    // Translation (only when the investigator has it on for this extraction)
+    const trSnap = translation ? _trReportSnapshot(caseNumber, translation, { messages: report.messages },
+      (sid, m) => (m && (m.text || m.subject)) || '') : null;
+    if (trSnap) report.translation = trSnap;
 
     // ── 3. Generate self-contained report.html (DA-facing) ─────────────
-    const html = _buildDatapilotReportHtml(report, thumbsByKey);
+    let html = _buildDatapilotReportHtml(report, thumbsByKey);
+    if (trSnap) html = _trReportDecorate(html, trSnap, '<!--viper-translation-summary-->');
+    const reportJsonPath = path.join(bundlePath, 'report.json');
+    writeFileMaybeEncrypted(reportJsonPath, Buffer.from(JSON.stringify(report, null, 2), 'utf-8'));
     const reportHtmlPath = path.join(bundlePath, 'report.html');
     writeFileMaybeEncrypted(reportHtmlPath, Buffer.from(html, 'utf-8'));
+
+    let reportPdfPath = null, pdfError = null;
+    if (trSnap && translation.pdf === true) {
+      const p = await _trReportPdf(html, path.join(bundlePath, 'report.pdf'), writeFileMaybeEncrypted);
+      if (p.path) reportPdfPath = p.path; else pdfError = p.error;
+    }
 
     return {
       success: true,
       bundlePath,
       reportJsonPath, reportHtmlPath,
+      ...(reportPdfPath ? { reportPdfPath } : {}),
+      ...(pdfError ? { pdfError } : {}),
+      ...(trSnap ? { translation: trSnap.counts } : {}),
       mediaFiles,
       totalSize
     };
@@ -16199,7 +16279,7 @@ ipcMain.handle('datapilot-read-bundle-file', async (event, { bundlePath, relPath
     }
     const extLow = path.extname(fullPath).toLowerCase();
     const mimeMap = {
-      '.json':'application/json','.html':'text/html','.txt':'text/plain',
+      '.json':'application/json','.html':'text/html','.txt':'text/plain','.pdf':'application/pdf',
       '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.gif':'image/gif',
       '.webp':'image/webp','.heic':'image/heic','.heif':'image/heif',
       '.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm',
@@ -16278,9 +16358,18 @@ function _buildDatapilotReportHtml(report, thumbsByKey) {
   const dev = report.device || {};
   const counts = report.counts || {};
 
-  const messagesHtml = (report.messages || []).map(m => {
+  const trSnap = report.translation && report.translation.sections ? report.translation : null;
+  const trList = trSnap && trSnap.sections.messages;
+  const messagesHtml = (report.messages || []).map((m, i) => {
     const dirLabel = m.direction === 'outgoing' ? 'SENT' : (m.direction === 'incoming' ? 'RECEIVED' : 'UNKNOWN');
     const dirCls = m.direction === 'outgoing' ? 'msg-out' : (m.direction === 'incoming' ? 'msg-in' : 'msg-unk');
+    if (trList) {
+      return _trReportLib().messageHtml({
+        n: i + 1, entry: trList[i], original: m.text || m.subject || '', snap: trSnap,
+        head: { author: m.contactName ? `${m.contactName} (${m.address || ''})` : (m.address || ''), time: fmtDate(m.timestampIso || m.timestamp), dir: dirLabel },
+        extraHtml: m.type ? `<div class="msg-meta">${esc(m.type)}</div>` : '',
+      });
+    }
     return `
       <div class="msg ${dirCls}">
         <div class="msg-head">
@@ -16438,6 +16527,7 @@ function _buildDatapilotReportHtml(report, thumbsByKey) {
   <span class="stat-pill">${counts.contacts || 0} contacts</span>
 </div>
 
+<!--viper-translation-summary-->
 <h2>Flagged Messages (${counts.messages || 0})</h2>
 ${messagesHtml || '<div class="empty">No messages flagged.</div>'}
 
@@ -16477,7 +16567,8 @@ ipcMain.handle('warrant-export-flags-bundle', async (event, payload) => {
       sections = {},
       generatedAt,
       provenance = null,
-      citations = null
+      citations = null,
+      translation = null
     } = payload || {};
 
     if (!caseNumber || !bundleId || !moduleSlug || !moduleFolder) {
@@ -16519,18 +16610,38 @@ ipcMain.handle('warrant-export-flags-bundle', async (event, payload) => {
     // return, and the original's SHA-256 at the time of this report.
     if (provenance && typeof provenance === 'object') report.provenance = provenance;
     if (citations && typeof citations === 'object') report.citations = citations;
+    // Translation (only when the investigator has it on for this extraction);
+    // message sections only, entries aligned with the items like citations.
+    let trSnap = null;
+    if (translation) {
+      const msgSecs = {};
+      for (const cfg of sectionConfigs) if (cfg && cfg.renderHint === 'messages' && Array.isArray(sections[cfg.id])) msgSecs[cfg.id] = sections[cfg.id];
+      trSnap = _trReportSnapshot(caseNumber, translation, msgSecs,
+        (sid, item) => _warrantMsgText(sectionConfigs.find(c => c && c.id === sid), item));
+      if (trSnap) report.translation = trSnap;
+    }
+
+    let html = _buildWarrantReportHtml(report);
+    if (trSnap) html = _trReportDecorate(html, trSnap, '<!--viper-translation-summary-->');
     const reportJsonPath = path.join(bundlePath, 'report.json');
     writeFileMaybeEncrypted(reportJsonPath, Buffer.from(JSON.stringify(report, null, 2), 'utf-8'));
-
-    const html = _buildWarrantReportHtml(report);
     const reportHtmlPath = path.join(bundlePath, 'report.html');
     writeFileMaybeEncrypted(reportHtmlPath, Buffer.from(html, 'utf-8'));
+
+    let reportPdfPath = null, pdfError = null;
+    if (trSnap && translation.pdf === true) {
+      const p = await _trReportPdf(html, path.join(bundlePath, 'report.pdf'), writeFileMaybeEncrypted);
+      if (p.path) reportPdfPath = p.path; else pdfError = p.error;
+    }
 
     return {
       success: true,
       bundlePath,
       reportJsonPath,
       reportHtmlPath,
+      ...(reportPdfPath ? { reportPdfPath } : {}),
+      ...(pdfError ? { pdfError } : {}),
+      ...(trSnap ? { translation: trSnap.counts } : {}),
       totalItems,
       counts
     };
@@ -16556,7 +16667,7 @@ ipcMain.handle('warrant-read-bundle-file', async (event, { bundlePath, relPath }
       buf = security.decryptBuffer(buf);
     }
     const extLow = path.extname(fullPath).toLowerCase();
-    const mimeMap = { '.json':'application/json','.html':'text/html','.txt':'text/plain' };
+    const mimeMap = { '.json':'application/json','.html':'text/html','.txt':'text/plain','.pdf':'application/pdf' };
     const mimeType = mimeMap[extLow] || 'application/octet-stream';
     return { success: true, mimeType, dataBase64: buf.toString('base64'), size: buf.length };
   } catch (error) {
@@ -16564,6 +16675,15 @@ ipcMain.handle('warrant-read-bundle-file', async (event, { bundlePath, relPath }
     return { success: false, error: error.message };
   }
 });
+
+/** The message text a 'messages' section shows for one item (body column). */
+function _warrantMsgText(cfg, item) {
+  if (!cfg || !item) return '';
+  const cols = Array.isArray(cfg.columns) ? cfg.columns : [];
+  const bodyF = (cols.find(c => c.type === 'longtext') || cols[cols.length - 1] || {}).field;
+  const v = bodyF ? item[bodyF] : '';
+  return String((v != null && v !== '' ? v : item.subject) || '');
+}
 
 function _buildWarrantReportHtml(report) {
   const esc = (s) => String(s == null ? '' : s)
@@ -16667,6 +16787,18 @@ function _buildWarrantReportHtml(report) {
           return `<div class="att att-link">📎 <a href="${esc(u)}" target="_blank" rel="noopener">${esc(fname)}</a></div>`;
         }).join('') + `</div>`;
       };
+      const trSnap = report.translation && report.translation.sections ? report.translation : null;
+      const trList = trSnap && Array.isArray(trSnap.sections[cfg.id]) ? trSnap.sections[cfg.id] : null;
+      if (trList) {
+        const dirF = (cols.find(c => /direction/i.test(c.field || '')) || {}).field;
+        const html = items.map((item, i) => _trReportLib().messageHtml({
+          n: i + 1, entry: trList[i], original: _warrantMsgText(cfg, item), snap: trSnap,
+          head: { author: authorF ? String(item[authorF] || '') : '', time: timeF ? fmtDate(item[timeF]) : '', dir: dirF ? String(item[dirF] || '') : '' },
+          extraHtml: (idF && item[idF] ? `<div class="msg-head"><span class="msg-id"><code>${esc(item[idF])}</code></span></div>` : '')
+            + (attachF && item[attachF] ? renderAtts(item[attachF]) : '') + citeDiv(cfg.id, i),
+        })).join('');
+        return `<h2>${title} <span class="count">(${items.length})</span></h2>${html}`;
+      }
       const html = items.map((item, i) => `
         <div class="msg">
           <div class="msg-head">
@@ -16877,6 +17009,7 @@ ${countsBar ? `<div class="stats">${countsBar}</div>` : ''}
 
 ${provenanceHtml}
 
+<!--viper-translation-summary-->
 ${(report.sectionConfigs || []).map(renderSection).join('\n')}
 
 <div class="sub" style="margin-top:30px;border-top:1px solid #e5e7eb;padding-top:12px;">

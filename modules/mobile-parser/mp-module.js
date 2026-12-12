@@ -275,11 +275,11 @@
             return out;
         }
 
-        async pushFlagged(ext) {
+        async pushFlagged(ext, extra) {
             const m = this._activate(ext);
             if (!m || typeof m.pushFlagsToEvidence !== 'function') return { success: false, error: 'Not available' };
             if (!this.flagCount(ext)) return { success: false, error: 'Nothing is flagged on this extraction.' };
-            const r = await m.pushFlagsToEvidence();
+            const r = await m.pushFlagsToEvidence(extra && extra.translation ? { translation: extra.translation } : undefined);
             this._emitLocal();
             return r || { success: true };
         }

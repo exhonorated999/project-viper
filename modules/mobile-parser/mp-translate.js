@@ -219,6 +219,11 @@
 
         _trState(r) {
             if (!r || !r.text || !this._trActive()) return null;
+            return this._trStateOf(r);
+        },
+
+        /** Translation state of one message (this._tr loaded: srv, dets; hashes or null = wait). */
+        _trStateOf(r) {
             const T = this._tr, srv = T.srv;
             const L = this._trLang(r);
             const la = L.lang;
@@ -453,6 +458,147 @@
                 ${status ? `<div class="mp-sub">${status}</div>` : ''}
                 <div class="mp-sub mp-caveat">Worked out on this computer from the letters and common words in each message (${esc(S.version)}). It can be wrong.</div>
                 <button class="mp-link" data-mp-act="kind" data-kind="message">Open messages</button>`;
+        },
+
+        // ─── push to Evidence: translations in the report ───────────────
+
+        /**
+         * Called before flagged items are pushed to Evidence.
+         * Translation off (Settings or this extraction), or no flagged message
+         * → {} (the report shows the original only; no dialog).
+         * On → options dialog; null when cancelled, else { translation }.
+         */
+        async _pushExt(ext) {
+            if (!ext || !globalOn() || !LD()) return {};
+            const fl = await this.m.flaggedFor(ext);
+            const msgs = (fl.found || []).filter(r => r && r.kind === 'message' && r.flag && r.flag.key);
+            if (!msgs.length) return {};
+            const res = await this.m.loadRecords(ext, 'message');
+            const recs = res.records || [];
+            const T = this._trEnsure(ext);
+            if (!T.threadOf || !T.threadOf.size) {
+                const threadOf = new Map();
+                for (const t of A().threadsOf(recs)) for (const r of t.records) threadOf.set(r.recordId, t.key);
+                T.threadOf = threadOf;
+            }
+            if (!T.dets) { const det = this._trDetect(ext.noteKey, recs, T.threadOf); T.dets = det.dets; T.summary = det.summary; }
+            await this._trLoad(!T.srv);
+            if (this._tr !== T) return {};
+            if (!T.srv) {
+                const msg = `Translations could not be read: ${T.err || 'unknown error'} Push the report with the original messages only?`;
+                const ok = typeof root.viperConfirm === 'function' ? await root.viperConfirm(esc(msg), { okText: 'Push original only' }) : true;
+                return ok ? {} : null;
+            }
+            if (this._trOff(T.srv)) return {};
+            if (T.hashes == null) await this._trHashAll(T, recs);
+            if (this._tr !== T) return {};
+            const items = msgs.map(r => this._trReportItem(r, ext));
+            const o = await this._trReportDialog(ext, items);
+            if (!o) return null;
+            const sections = {};
+            const keyField = ext.engine === 'datapilot' ? 'uid' : 'id';
+            for (const it of items) {
+                const S = sections[it.section] || (sections[it.section] = { keyField, items: {} });
+                S.items[it.key] = it.req;
+            }
+            let createdBy = '';
+            try { createdBy = (typeof root._officerIdentity === 'function' && root._officerIdentity().who) || ''; } catch (_) {}
+            if (!createdBy) { try { createdBy = root.localStorage.getItem('viper_customer_name') || ''; } catch (_) {} }
+            return {
+                translation: {
+                    noteKey: ext.noteKey, layout: o.layout, engineLine: o.engineLine, provenanceLine: o.provenanceLine,
+                    notes: o.notes, pdf: o.pdf, createdBy,
+                    extraction: { label: ext.label || '', vendorLabel: ext.vendorLabel || '', sourcePath: ext.sourcePath || '' },
+                    sections,
+                },
+            };
+        },
+
+        /** What the report needs to know about one flagged message. The main process checks the text again. */
+        _trReportItem(r, ext) {
+            const L = this._trLang(r);
+            const d = L.det;
+            const assigned = L.by !== 'det' || (d && d.conf !== 'uncertain');
+            const lang = assigned && L.lang ? L.lang : 'und';
+            let state = 'none', reason = '';
+            const s = r.text ? this._trStateOf(r) : null;
+            if (!r.text) reason = 'no text to translate';
+            else if (!s) reason = 'not checked';
+            else if (s.kind === 'en') state = 'en';
+            else if (s.kind === 'ok') state = 'ok';
+            else if (s.kind === 'pending') state = 'pending';
+            else if (s.kind === 'error') { state = 'error'; reason = 'the translation failed (' + s.reason + ')'; }
+            else reason = s.reason || ('nothing to translate' + (d && d.reason ? ' (' + LD().reasonText(d.reason) + ')' : ''));
+            let note = '';
+            try { const n = this.m.getNote(ext, r); note = (n && n.text) || ''; } catch (_) {}
+            const pv = r.provenance || {};
+            return {
+                section: r.flag.section, key: String(r.flag.key).trim(), state,
+                req: {
+                    rid: r.recordId, lang, langBy: L.by, state, reason,
+                    time: { display: (r.time && r.time.display) || '', basis: (r.time && r.time.basisLabel) || '' },
+                    thread: r.threadTitle || r.person || '', app: (r.cells && r.cells.service) || '', dir: (r.cells && r.cells.dir) || '',
+                    provenance: { vendorLabel: pv.vendorLabel || '', sourcePath: pv.sourcePath || '', locator: pv.locator || '' },
+                    note,
+                },
+            };
+        },
+
+        /** Options for a report with translations. Resolves null when cancelled. */
+        _trReportDialog(ext, items) {
+            return new Promise((resolve) => {
+                if (typeof this._closeModal === 'function') this._closeModal();
+                const c = { ok: 0, en: 0, other: 0, notes: 0 };
+                for (const it of items) {
+                    if (it.state === 'ok') c.ok++; else if (it.state === 'en') c.en++; else c.other++;
+                    if (it.req.note) c.notes++;
+                }
+                const ov = document.createElement('div');
+                ov.className = 'mp-modal';
+                ov.setAttribute('data-mp-modal', '');
+                ov.innerHTML = `
+                    <div class="mp-modal-card glass-card mp-trrep" role="dialog" aria-label="Report with translations">
+                        <div class="mp-modal-h"><h3>🌐 Report with translations</h3><button class="mp-x" data-mp-r="cancel" title="Close (Esc)">×</button></div>
+                        <p class="mp-sub">${plural(items.length, 'flagged message', 'flagged messages')}: ${c.ok.toLocaleString()} translated · ${c.en.toLocaleString()} English · ${c.other.toLocaleString()} not translated.
+                            Every message is shown as recorded; each translation sits next to it, marked “Machine translation · not certified”.</p>
+                        <div class="mp-trrep-opts">
+                            <div class="mp-trrep-h">Layout</div>
+                            <label class="mp-trrep-o"><input type="radio" name="mp-trrep-layout" value="side" checked> Side by side (Original | English)</label>
+                            <label class="mp-trrep-o"><input type="radio" name="mp-trrep-layout" value="stacked"> Stacked (Original above English)</label>
+                            <div class="mp-trrep-h">Include</div>
+                            <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="engineLine" checked> Engine, language pack and job under each translation</label>
+                            <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="provenanceLine" checked> Where each message was found (tool, file, location)</label>
+                            <label class="mp-trrep-o"><input type="checkbox" data-mp-ro="notes" ${c.notes ? 'checked' : 'disabled'}> Investigator notes ${c.notes ? `(${c.notes.toLocaleString()})` : '(none on these messages)'}</label>
+                        </div>
+                        <p class="mp-sub mp-caveat">Machine translation for investigative use only; not a certified translation. A certified translation by a qualified translator is required before this content is relied on in court. This line is printed on every page.</p>
+                        <p class="mp-sub">The report is saved to the case's Evidence with the other flagged items. The PDF is made from the same report.</p>
+                        <div class="mp-trrep-btns">
+                            <button class="mp-btn" data-mp-r="cancel">Cancel</button>
+                            <button class="mp-btn" data-mp-r="html">Create HTML report</button>
+                            <button class="mp-btn mp-btn-accent" data-mp-r="pdf">Create PDF report</button>
+                        </div>
+                    </div>`;
+                let done = false;
+                const finish = (v) => { if (done) return; done = true; resolve(v); };
+                ov._onClose = () => finish(null);
+                ov.addEventListener('click', (e) => {
+                    if (e.target === ov) return this._closeModal();
+                    const b = e.target.closest && e.target.closest('[data-mp-r]');
+                    if (!b) return;
+                    const what = b.getAttribute('data-mp-r');
+                    if (what === 'cancel') return this._closeModal();
+                    const lay = ov.querySelector('input[name="mp-trrep-layout"]:checked');
+                    const on = (k) => { const x = ov.querySelector(`[data-mp-ro="${k}"]`); return !!(x && x.checked); };
+                    const v = { layout: lay && lay.value === 'stacked' ? 'stacked' : 'side', engineLine: on('engineLine'),
+                                provenanceLine: on('provenanceLine'), notes: on('notes'), pdf: what === 'pdf' };
+                    finish(v);
+                    this._closeModal();
+                });
+                document.body.appendChild(ov);
+                this._modal = ov;
+                const first = ov.querySelector('[data-mp-r="pdf"]');
+                if (first && typeof first.focus === 'function') first.focus();
+            });
         },
 
         // ─── bar above the conversations ────────────────────────────────

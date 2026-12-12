@@ -111,6 +111,10 @@ const SIZE_OK = [
   // binary, ~4.7 MB). Its SHA-256 is pinned in modules/translation/pack-list.js
   // and checked before it is loaded.
   /^modules\/translation\/engine\/bergamot\/bergamot-translator\.wasm$/,
+  // Noto Sans SC / TC (SIL OFL 1.1, public upstream fonts, ~8 MB / ~5.7 MB).
+  // Subset into translation reports so Chinese prints with no system fonts.
+  // SHA-256s pinned in modules/translation/translation-report.js.
+  /^modules\/translation\/report-fonts\/NotoSans(SC|TC)-Regular\.otf$/,
 ];
 
 // Secrets. Checked in every text file.

@@ -1,2 +1,5 @@
 # Hook scripts run under sh; CRLF breaks the shebang.
 .githooks/* text eol=lf
+# Translation engine glue is SHA-256 pinned in modules/translation/pack-list.js;
+# keep its bytes exactly as committed (no CRLF conversion on checkout).
+modules/translation/engine/bergamot/bergamot-translator.js -text

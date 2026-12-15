@@ -168,5 +168,59 @@ ok('no vehicle count when nothing new was filed', !p3.some(s => /^Vehicles/.test
 api.routeRmsPersonsToTabs(doc('supplement', { reportNumber: '990000004', vehicles: [{ year: '2001', make: 'OTHER', model: 'X', license: 'AAA1111', vin: '' }] }));
 ok('a different vehicle is filed', tab('recoveredVehicles').length === 2);
 
+console.log('\n── re-import after "Merge with…" does not bring the duplicate back');
+{
+    const PM = require(path.join(__dirname, '..', '..', 'person-merge', 'person-merge.js'));
+    const mergeInto = (kTab, kIdx, dTab, dIdx) => {
+        const k = tab(kTab), d = kTab === dTab ? k : tab(dTab);
+        const r = PM.apply(k[kIdx], kTab, d[dIdx], dTab, {}, { now: '2026-12-15T00:00:00.000Z' });
+        k[kIdx] = r.record; d.splice(dIdx, 1);
+        localStorage.setItem(`${kTab}_C1`, JSON.stringify(k));
+        if (dTab !== kTab) localStorage.setItem(`${dTab}_C1`, JSON.stringify(d));
+    };
+    // keyed (rmsKey) persons, merged across tabs
+    reset();
+    api.routeRmsPersonsToTabs(offR);
+    mergeInto('suspects', 0, 'victims', 0);
+    ok('setup: victim merged away', tab('victims').length === 0 && tab('suspects').length === 1);
+    api.routeRmsPersonsToTabs(offR);
+    ok('keyed: re-import files no victim again', tab('victims').length === 0, tab('victims'));
+    ok('keyed: still one suspect', tab('suspects').length === 1);
+    const supV = doc('supplement', { supplementNo: '002', personsInvolved: [
+        person({ involvement: 'VICTIM', name: 'EXAMPLE, BO', dob: '03/04/1985', dl: '12345678', rmsKey: 'EXAMPLE BO|03/04/1985' })] });
+    api.routeRmsPersonsToTabs(supV);
+    ok('keyed: a later document about the duplicate fills the survivor', tab('victims').length === 0 &&
+        tab('suspects')[0].dlNumber === '12345678', tab('suspects')[0]);
+
+    // unkeyed persons (name|dob|address|page identity)
+    reset();
+    const nk2 = doc('offense', { personsInvolved: [
+        person({ involvement: 'SUSPECT', name: 'NOKEY, PAT', dob: '01/01/1970' }),
+        person({ involvement: 'VICTIM', name: 'NOKEY, PATRICK', dob: '01/01/1970', address: '2 SYNTHETIC RD' })] });
+    api.routeRmsPersonsToTabs(nk2);
+    mergeInto('suspects', 0, 'victims', 0);
+    api.routeRmsPersonsToTabs(nk2);
+    ok('unkeyed: re-import files no victim again', tab('victims').length === 0, tab('victims'));
+    ok('unkeyed: survivor not re-filed after its name changed', (() => {
+        const s = tab('suspects'); return s.length === 1;
+    })(), tab('suspects').map(s => s.name));
+    const nk3 = Object.assign({}, nk2, { reportNumber: '990000077' });
+    api.routeRmsPersonsToTabs(nk3);
+    ok('unkeyed: a DIFFERENT report still files (unchanged rule)', tab('victims').length === 1);
+
+    // a merged Involved record is never moved by the involved→stronger-role rule
+    reset();
+    api.routeRmsPersonsToTabs(supR);
+    const iv = tab('involvedPersons');
+    const ka = iv.findIndex(p => p.rmsKey === KEY), kb = iv.findIndex(p => p.rmsKey !== KEY);
+    mergeInto('involvedPersons', ka, 'involvedPersons', kb);
+    api.routeRmsPersonsToTabs(offR);
+    ok('merged involved record stays put (keeps its merge history)', tab('involvedPersons').some(p => p.rmsKey === KEY &&
+        Array.isArray(p.mergeHistory) && p.mergeHistory.length === 1));
+    ok('…and is not duplicated into Suspects', !tab('suspects').some(p => p.rmsKey === KEY));
+    api.routeRmsPersonsToTabs(supR);
+    ok('…and the merged-away person is not re-filed', tab('involvedPersons').length === 1, tab('involvedPersons').map(p => p.name));
+}
+
 console.log(`\n${failed ? 'FAILED' : 'OK'} — ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

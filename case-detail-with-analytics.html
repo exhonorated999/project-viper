@@ -171,6 +171,9 @@
     <!-- Optional phone carrier on phone identifiers. Synchronous: the
          identifier renderers call it while painting. -->
     <script src="modules/_shared/phone-carrier.js"></script>
+    <!-- "Merge with…" on a person profile: the merge rules (pure). Synchronous:
+         _personMergeButton() checks window.PersonMerge while painting. -->
+    <script src="modules/person-merge/person-merge.js"></script>
     <!-- P2P Activity Check (TorrentAnalytics). Loaded WITHOUT defer:
          _p2pScanBtn() is called synchronously while identifier rows
          render. p2p-scan.js (pure core) must precede the UI half. -->
@@ -4316,6 +4319,36 @@
                     return false;
                 }
             }
+            // What "Merge with…" folded into a person: other addresses and
+            // photos, and the values the officer chose not to keep.
+            function personMergedExtras(rec) {
+                if (!rec) return;
+                const addrs = Array.isArray(rec.otherAddresses) ? rec.otherAddresses : [];
+                const pics = Array.isArray(rec.otherPhotos) ? rec.otherPhotos : [];
+                const hist = Array.isArray(rec.mergeHistory) ? rec.mergeHistory : [];
+                if (addrs.length) {
+                    subTitle('Other Addresses');
+                    bodyText(addrs.map(a => [a.address, a.addressCityStateZip].filter(Boolean).join(', ')).filter(Boolean).join('\n'));
+                    gap(2);
+                }
+                if (pics.length) {
+                    subTitle('Other Photos');
+                    pics.forEach(p => addImageSafe(p && p.src, 32, 32));
+                    gap(2);
+                }
+                if (hist.length) {
+                    subTitle('Merged Records');
+                    bodyText(hist.map(h => {
+                        const f = h.from || {};
+                        const d = h.at ? String(h.at).slice(0, 10) : '';
+                        const head = `${d ? d + ' — ' : ''}merged with ${f.name || 'an unnamed person'}${f.roleLabel ? ' (' + f.roleLabel + ')' : ''}${f.dob ? ', DOB ' + f.dob : ''}`;
+                        const un = (Array.isArray(h.unkept) ? h.unkept : [])
+                            .map(u => `   Not kept — ${u.label}: ${u.picture ? '(picture)' : u.value}`);
+                        return [head].concat(un).join('\n');
+                    }).join('\n'));
+                    gap(2);
+                }
+            }
             // Identifiers table (autoTable). rows: [{type, platform, value, provider}, ...]
             function identifiersTable(rows) {
                 if (!rows || !rows.length || typeof doc.autoTable !== 'function') return;
@@ -4862,6 +4895,7 @@
                         // ----- Description / Notes -----
                         if (s.description) { subTitle('Description'); bodyText(s.description); }
                         if (s.notes)       { subTitle('Notes');       bodyText(s.notes);       }
+                        personMergedExtras(s);
 
                         gap(5);
                     });
@@ -4910,6 +4944,7 @@
 
                         if (v.statement) { subTitle('Statement'); bodyText(v.statement); }
                         if (v.notes)     { subTitle('Notes');     bodyText(v.notes);     }
+                        personMergedExtras(v);
                         gap(5);
                     });
                     break;
@@ -4980,6 +5015,7 @@
 
                         if (w.statement) { subTitle('Statement'); bodyText(w.statement); }
                         if (w.notes)     { subTitle('Notes');     bodyText(w.notes);     }
+                        personMergedExtras(w);
                         gap(5);
                     });
                     break;
@@ -5025,6 +5061,7 @@
                         if (p.relationship) fieldBold('Relationship', p.relationship);
                         if (p.rmsSource)    fieldBold('Source', p.rmsSource);
                         if (p.notes) { subTitle('Notes'); bodyText(p.notes); }
+                        personMergedExtras(p);
                         gap(5);
                     });
                     break;
@@ -7250,7 +7287,8 @@
                     source_case_number: entry.caseNumber || null,
                     source_role: sp.theirRole || null,
                     dest_tab: destTab,
-                    name: destRecord.name || '',
+                    // No person name: audit-log.js PII policy (the event was
+                    // silently dropped until it was allowlisted in 5.7.2).
                     match_confidence: sp.confidence || '',
                 });
             } catch (_) {}
@@ -20026,6 +20064,14 @@
 
             const destRecord = _buildPersonRecordForTab(person, destTab);
             if (!destRecord) return;
+            // The person did not change, only their role. The Case Notes link
+            // (noteUid), the RMS identity and anything a merge folded in
+            // travel with them; without noteUid every note filed against
+            // this person showed "removed" after a move.
+            ['noteUid', 'rmsKey', 'identifiers', 'addressGeo', 'race', 'dmvPrintout',
+             'mergeHistory', 'mergedRms', 'otherAddresses', 'otherPhotos', 'otherDocuments'].forEach(k => {
+                if (person[k] !== undefined && person[k] !== null && destRecord[k] === undefined) destRecord[k] = person[k];
+            });
 
             // Add to destination
             if (destTab === 'suspects') { loadSuspects(); suspects.push(destRecord); saveSuspects(); }
@@ -20048,6 +20094,415 @@
             viperToast(`Moved ${destRecord.name || 'person'} to ${destLabels[destTab]}`, 'success');
             renderTabs();
             renderTabContent(sourceTab);
+        }
+
+        // =====================================================
+        // MERGE DUPLICATE PERSONS
+        // The rules (what fills, what conflicts, where unkept values go) are
+        // in modules/person-merge/person-merge.js. This is only the dialogs
+        // and the storage.
+        // =====================================================
+
+        let _pmState = null;
+
+        function _pmLists() {
+            loadSuspects(); loadVictims(); loadWitnesses(); loadInvolvedPersons();
+            return { suspects, victims, witnesses, involvedPersons };
+        }
+
+        function _pmSetView(role, idx) {
+            if (role === 'suspects') currentSuspectView = idx;
+            else if (role === 'victims') currentVictimView = idx;
+            else if (role === 'witnesses') currentWitnessView = idx;
+            else if (role === 'involvedPersons') currentInvolvedPersonView = idx;
+        }
+
+        function _personMergeButton(role, index) {
+            if (!window.PersonMerge) return '';
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            if (!rec || (role === 'witnesses' && _isLeWitness(rec))) return '';
+            return `<button onclick="openPersonMerge('${role}', ${index})" class="px-4 py-2 bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-500/50 rounded-lg text-fuchsia-300 transition flex items-center gap-2" title="This person is on the case twice — fold the other record into one">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v4a5 5 0 005 5 5 5 0 005-5V4M12 13v7m-3-3l3 3 3-3"/></svg>
+                                    Merge with…
+                                </button>`;
+        }
+
+        function _pmClose() {
+            const m = document.getElementById('personMergeModal');
+            if (m) m.remove();
+            _pmState = null;
+        }
+
+        function _pmShell(inner, wide) {
+            let m = document.getElementById('personMergeModal');
+            if (!m) {
+                m = document.createElement('div');
+                m.id = 'personMergeModal';
+                m.className = 'fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4';
+                m.onclick = (e) => { if (e.target === m) _pmClose(); };
+                document.body.appendChild(m);
+            }
+            m.innerHTML = `<div class="glass-card rounded-xl p-6 w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">${inner}</div>`;
+            return m;
+        }
+
+        /* Step 1 — pick the other record. */
+        function openPersonMerge(role, index) {
+            if (!window.PersonMerge || !currentCase) { viperToast('Merge is not available.', 'error'); return; }
+            const lists = _pmLists();
+            const self = lists[role] && lists[role][index];
+            if (!self) return;
+            const cands = PersonMerge.candidates(role, index, lists);
+            const rows = cands.length ? cands.map(c => `
+                <button type="button" data-pm-name="${_esc(String(c.name || '').toLowerCase())}" onclick="_pmPick('${role}', ${index}, '${c.role}', ${c.index})"
+                        class="pm-row w-full text-left p-3 bg-viper-dark hover:bg-viper-dark/70 border ${c.likely ? 'border-fuchsia-500/50' : 'border-gray-700'} hover:border-viper-green rounded-lg text-white transition flex items-center gap-3">
+                    <div class="flex-1 min-w-0">
+                        <div class="font-semibold truncate">${_esc(c.name || 'Unnamed person')}</div>
+                        <div class="text-xs text-gray-400">${_esc(c.roleLabel)}${c.dob ? ' · DOB ' + _esc(c.dob) : ''}</div>
+                    </div>
+                    ${c.likely ? `<span class="text-[11px] px-2 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/40 shrink-0">${_esc(c.reasons.join(' · '))}</span>` : ''}
+                </button>`).join('')
+                : '<p class="text-gray-500 text-sm">There is no other person on this case to merge with.</p>';
+            _pmShell(`
+                <div class="flex justify-between items-center mb-2">
+                    <h3 class="text-xl font-bold text-white">Merge duplicate person</h3>
+                    <button onclick="_pmClose()" class="text-gray-400 hover:text-white" title="Close">✕</button>
+                </div>
+                <p class="text-gray-400 text-sm mb-3">Pick the other record of <span class="text-white font-semibold">${_esc(self.name || 'this person')}</span>.
+                    Records with the same or a similar name or the same date of birth are listed first — that is only a hint; you decide whether it is the same person.</p>
+                ${cands.length > 6 ? `<input type="text" placeholder="Filter by name…" oninput="_pmFilter(this.value)" class="w-full mb-3 px-3 py-2 bg-viper-card/50 border border-gray-600 rounded-lg text-white placeholder-gray-500 focus:border-viper-cyan outline-none">` : ''}
+                <div class="space-y-2">${rows}</div>
+            `);
+        }
+
+        function _pmFilter(q) {
+            q = String(q || '').toLowerCase().trim();
+            document.querySelectorAll('#personMergeModal .pm-row').forEach(b => {
+                b.style.display = !q || (b.getAttribute('data-pm-name') || '').indexOf(q) !== -1 ? '' : 'none';
+            });
+        }
+
+        function _pmPick(roleA, idxA, roleB, idxB) {
+            const lists = _pmLists();
+            const A = lists[roleA] && lists[roleA][idxA];
+            const B = lists[roleB] && lists[roleB][idxB];
+            if (!A || !B || A === B) return;
+            _pmState = {
+                a: { role: roleA, index: idxA, snap: JSON.stringify(A) },
+                b: { role: roleB, index: idxB, snap: JSON.stringify(B) },
+                choices: {}
+            };
+            _pmRenderPreview();
+        }
+
+        function _pmSwap() {
+            if (!_pmState) return;
+            const t = _pmState.a; _pmState.a = _pmState.b; _pmState.b = t;
+            _pmState.choices = {};
+            _pmRenderPreview();
+        }
+
+        function _pmChoose(field, val) {
+            if (!_pmState) return;
+            _pmState.choices[field] = val;
+            _pmRenderPreview();
+        }
+
+        function _pmPic(src) {
+            return src ? `<img src="${_esc(src)}" alt="" class="w-16 h-16 object-cover rounded border border-gray-600 inline-block">` : '';
+        }
+
+        /* Step 2 — preview. Built from the SAME computation apply uses. */
+        function _pmRenderPreview() {
+            const st = _pmState;
+            if (!st) return;
+            const A = JSON.parse(st.a.snap), B = JSON.parse(st.b.snap);
+            const L = PersonMerge.ROLE_LABEL;
+            const p = PersonMerge.plan(A, st.a.role, B, st.b.role, st.choices);
+            const d = p.describe;
+            const aName = A.name || 'Unnamed person', bName = B.name || 'Unnamed person';
+            const narr = st.a.role === 'witnesses' ? "this witness's statement" : st.a.role === 'involvedPersons' ? "this person's notes" : 'a Case Note filed against ' + aName;
+            const noteCount = B.noteUid ? _notesForPersonUid(B.noteUid).length : 0;
+
+            const card = (rec, role, tag, cls) => `
+                <div class="flex-1 min-w-0 p-3 rounded-lg border ${cls}">
+                    <div class="text-[11px] uppercase tracking-wide mb-1 ${tag === 'Keeps' ? 'text-viper-green' : 'text-red-300'}">${tag === 'Keeps' ? 'Survives' : 'Folded in, then deleted'}</div>
+                    <div class="flex items-center gap-3">
+                        ${rec.photo ? _pmPic(rec.photo) : ''}
+                        <div class="min-w-0">
+                            <div class="text-white font-semibold truncate">${_esc(rec.name || 'Unnamed person')}</div>
+                            <div class="text-xs text-gray-400">${_esc(L[role])}${rec.dob ? ' · DOB ' + _esc(rec.dob) : ''}</div>
+                            ${rec.rmsSource ? `<div class="text-[11px] text-gray-500">From RMS ${_esc(rec.rmsSource)}</div>` : ''}
+                        </div>
+                    </div>
+                </div>`;
+
+            const conflictRow = c => {
+                const opt = (val, text, pic) => `
+                    <label class="flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer ${c.choice === val ? 'border-viper-cyan bg-viper-cyan/10' : 'border-gray-700 hover:border-gray-500'}">
+                        <input type="radio" name="pm_${_esc(c.field)}" ${c.choice === val ? 'checked' : ''} onchange="_pmChoose('${_esc(c.field)}', '${val}')">
+                        ${pic ? _pmPic(pic) : ''}<span class="text-sm text-gray-200 break-words">${_esc(text)}</span>
+                    </label>`;
+                return `
+                    <div class="py-2 border-b border-gray-800">
+                        <div class="text-xs text-gray-400 mb-1">${_esc(c.label)}</div>
+                        <div class="flex flex-wrap gap-2">
+                            ${opt('a', c.aPicture ? 'Keep this one' : c.a, c.aPicture)}
+                            ${opt('b', c.bPicture ? 'Keep the other' : c.b, c.bPicture)}
+                            ${c.both ? opt('both', 'Keep both') : ''}
+                        </div>
+                    </div>`;
+            };
+
+            const fills = d.fills.map(f => `<li><span class="text-gray-400">${_esc(f.label)}:</span> ${f.picture ? _pmPic(f.picture) : _esc(f.combined ? 'the two texts are combined' : f.value)}</li>`).join('');
+            const lists = d.lists.filter(l => l.added > 0).map(l => `<li><span class="text-gray-400">${_esc(l.label)}:</span> ${l.keeper} + ${l.added} from the duplicate${l.visible ? '' : ` <span class="text-amber-300">(kept on the record, not shown on a ${_esc(L[st.a.role])} profile)</span>`}</li>`).join('');
+            const docs = d.docs.map(x => `<li><span class="text-gray-400">${_esc(x.label)}:</span> ${x.action === 'fill' ? 'added' : 'kept as an additional document'}</li>`).join('');
+            const unkept = p.unkept.map(u => `<li><span class="text-gray-400">${_esc(u.label)}:</span> ${u.picture ? _pmPic(u.value) : _esc(String(u.value).length > 160 ? String(u.value).slice(0, 160) + '…' : u.value)}</li>`).join('');
+
+            _pmShell(`
+                <div class="flex justify-between items-center mb-3">
+                    <h3 class="text-xl font-bold text-white">Merge duplicate person</h3>
+                    <button onclick="_pmClose()" class="text-gray-400 hover:text-white" title="Close">✕</button>
+                </div>
+                <div class="flex items-stretch gap-2 mb-2">
+                    ${card(A, st.a.role, 'Keeps', 'border-viper-green/50 bg-viper-green/5')}
+                    <button onclick="_pmSwap()" class="px-3 rounded-lg border border-gray-600 text-gray-300 hover:text-white hover:border-white shrink-0" title="Keep the other record instead">⇄</button>
+                    ${card(B, st.b.role, 'Deleted', 'border-red-500/40 bg-red-500/5')}
+                </div>
+                <p class="text-xs text-gray-500 mb-4">${st.a.role !== st.b.role ? `The merged person stays a ${_esc(L[st.a.role])}. Use ⇄ to keep the other record (and its role) instead.` : 'Use ⇄ to keep the other record instead.'}</p>
+
+                ${d.conflicts.length ? `
+                    <h4 class="text-sm font-bold text-viper-cyan mb-1">Different values — choose (${d.conflicts.length})</h4>
+                    <div class="mb-4">${d.conflicts.map(conflictRow).join('')}</div>` : ''}
+                ${fills ? `<h4 class="text-sm font-bold text-viper-cyan mb-1">Blanks filled from the duplicate</h4><ul class="text-sm text-gray-200 space-y-1 mb-4">${fills}</ul>` : ''}
+                ${lists || docs ? `<h4 class="text-sm font-bold text-viper-cyan mb-1">Combined</h4><ul class="text-sm text-gray-200 space-y-1 mb-4">${lists}${docs}</ul>` : ''}
+                ${unkept ? `
+                    <h4 class="text-sm font-bold text-amber-300 mb-1">Not kept on the profile (${p.unkept.length})</h4>
+                    <p class="text-xs text-gray-400 mb-1">These are added to ${_esc(narr)} and saved in the merge history on the profile.</p>
+                    <ul class="text-sm text-gray-200 space-y-1 mb-4">${unkept}</ul>` : ''}
+                ${!d.conflicts.length && !fills && !lists && !docs && !unkept ? '<p class="text-sm text-gray-400 mb-4">The duplicate adds nothing new — it holds the same details.</p>' : ''}
+                ${noteCount ? `<p class="text-sm text-gray-300 mb-4">${noteCount} Case Note${noteCount === 1 ? '' : 's'} filed against the duplicate will be filed against ${_esc(aName)}.</p>` : ''}
+                <div class="flex justify-end gap-3 pt-4 border-t border-gray-700">
+                    <button onclick="openPersonMerge('${st.a.role}', ${st.a.index})" class="px-5 py-2 rounded-lg border border-gray-600 text-gray-300 hover:bg-gray-700 transition">Back</button>
+                    <button onclick="_pmConfirm()" class="px-6 py-2 rounded-lg bg-fuchsia-500/30 hover:bg-fuchsia-500/40 border border-fuchsia-400 text-fuchsia-100 font-semibold transition">Merge…</button>
+                </div>
+            `, true);
+        }
+
+        /* Step 3 — confirm the delete, then apply. */
+        async function _pmConfirm() {
+            const st = _pmState;
+            if (!st) return;
+            const A = JSON.parse(st.a.snap), B = JSON.parse(st.b.snap);
+            const L = PersonMerge.ROLE_LABEL;
+            const ok = await viperConfirm(
+                `Merge <b>${_esc(B.name || 'the duplicate')}</b> (${_esc(L[st.b.role])}) into <b>${_esc(A.name || 'this person')}</b> (${_esc(L[st.a.role])})?<br><br>` +
+                `The duplicate record is then <b>deleted</b>. This cannot be undone.`,
+                { danger: true, okText: 'Merge and delete duplicate', cancelText: 'Cancel' });
+            if (!ok) return;
+            _applyPersonMerge();
+        }
+
+        function _applyPersonMerge() {
+            const st = _pmState;
+            if (!st || !currentCase) return;
+            const lists = _pmLists();
+            const kRole = st.a.role, dRole = st.b.role;
+            const kList = lists[kRole], dList = lists[dRole];
+            const A = kList && kList[st.a.index], B = dList && dList[st.b.index];
+            // Something else (another window, an import) changed the lists
+            // since the preview: what was previewed is no longer what would
+            // be merged.
+            if (!A || !B || A === B || JSON.stringify(A) !== st.a.snap || JSON.stringify(B) !== st.b.snap) {
+                _pmClose();
+                viperToast('These records changed while the merge was open. Open Merge again.', 'error');
+                renderTabContent(kRole);
+                return;
+            }
+            const caseId = currentCase.id;
+            const backup = {};
+            [kRole, dRole].forEach(t => { backup[t] = localStorage.getItem(`${t}_${caseId}`); });
+            const notesBefore = caseNotes.map(n => (n && Array.isArray(n.assignedTo)) ? n.assignedTo.slice() : undefined);
+            const notesLenBefore = caseNotes.length;
+
+            let r;
+            try {
+                const keeper = Object.assign({}, A);
+                if (!keeper.noteUid && (B.noteUid)) {
+                    keeper.noteUid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+                }
+                r = PersonMerge.apply(keeper, kRole, B, dRole, st.choices, { now: new Date().toISOString() });
+                if (r.needsCaseNote && !r.record.noteUid) {
+                    r.record.noteUid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+                }
+            } catch (e) {
+                console.error('[person-merge] apply failed:', e);
+                viperToast('Merge failed: ' + _esc(e && e.message ? e.message : e), 'error');
+                return;
+            }
+
+            const rollback = () => {
+                [kRole, dRole].forEach(t => {
+                    try {
+                        if (backup[t] === null) localStorage.removeItem(`${t}_${caseId}`);
+                        else localStorage.setItem(`${t}_${caseId}`, backup[t]);
+                    } catch (_) {}
+                });
+                caseNotes.length = notesLenBefore;
+                caseNotes.forEach((n, i) => { if (n) { if (notesBefore[i] === undefined) delete n.assignedTo; else n.assignedTo = notesBefore[i]; } });
+                _pmLists();
+            };
+
+            let keeperIndex = st.a.index;
+            let relinked = 0;
+            try {
+                kList[st.a.index] = r.record;
+                dList.splice(st.b.index, 1);
+                if (kRole === dRole && st.b.index < st.a.index) keeperIndex--;
+                _notePersonAccess(kRole).save();
+                if (dRole !== kRole) _notePersonAccess(dRole).save();
+
+                // Case Notes filed against the duplicate follow the survivor.
+                const link = { uid: r.record.noteUid || '', role: kRole, name: r.record.name || '' };
+                if (B.noteUid) relinked = PersonMerge.repointNotes(caseNotes, B.noteUid, link);
+                if (r.needsCaseNote) {
+                    const html = `<p><strong>${_esc(r.noteHeader)}</strong></p><ul>` +
+                        r.noteLines.map(l => `<li>${_esc(l)}</li>`).join('') + '</ul>';
+                    const note = { id: Date.now(), contentHtml: html, createdAt: new Date().toISOString(),
+                        editHistory: [], attachments: [], assignedTo: [link] };
+                    try { _noteApplyTitle(note, 'Merged duplicate record'); } catch (_) {}
+                    caseNotes.push(note);
+                }
+                if ((relinked || r.needsCaseNote) && _persistCaseNotes() === false) throw new Error('Case Notes could not be saved (storage full)');
+            } catch (e) {
+                console.error('[person-merge] save failed:', e);
+                rollback();
+                _pmClose();
+                viperToast('Merge not saved — nothing was changed. ' + _esc(e && e.message ? e.message : ''), 'error');
+                renderTabContent(kRole);
+                return;
+            }
+
+            audit('person_merged', {
+                case_number: currentCase.caseNumber,
+                case_id: currentCase.id,
+                kept_role: kRole,
+                merged_role: dRole,
+                kept_uid: r.record.noteUid || '',
+                merged_uid: B.noteUid || '',
+                fields_filled: r.counts.filled,
+                conflicts: r.counts.conflicts,
+                list_items_added: r.counts.listAdded,
+                values_not_kept: r.counts.unkept,
+                notes_relinked: relinked,
+                case_note_added: !!r.needsCaseNote,
+                rms_links: Array.isArray(r.record.mergedRms) ? r.record.mergedRms.length : 0
+            });
+            try { window.CaseLink && window.CaseLink.invalidateIndex && window.CaseLink.invalidateIndex(); } catch (_) {}
+            try { _touchCaseActivity(); } catch (_) {}
+            if (r.needsCaseNote) { try { ensureCaseModule('notes'); } catch (_) {} }
+
+            _pmClose();
+            ensureCaseModule(kRole);
+            if (dRole !== kRole) _pmSetView(dRole, null);
+            _pmSetView(kRole, keeperIndex);
+            viperToast(`Merged into ${_esc(r.record.name || 'the surviving record')}.`, 'success');
+            renderTabs();
+            renderTabContent(kRole);
+        }
+
+        /* On the profile: what a merge folded in. Shown only when there is any. */
+        function _personMergedSection(role, index) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            if (!rec) return '';
+            const addrs = Array.isArray(rec.otherAddresses) ? rec.otherAddresses : [];
+            const pics = Array.isArray(rec.otherPhotos) ? rec.otherPhotos : [];
+            const docs = Array.isArray(rec.otherDocuments) ? rec.otherDocuments : [];
+            const hist = Array.isArray(rec.mergeHistory) ? rec.mergeHistory : [];
+            if (!addrs.length && !pics.length && !docs.length && !hist.length) return '';
+            const L = (window.PersonMerge && PersonMerge.ROLE_LABEL) || {};
+            const x = (kind, i, what) => `<button onclick="_pmRemoveExtra('${role}', ${index}, '${kind}', ${i})" class="text-red-500 hover:text-red-400 text-xs shrink-0" title="Remove this ${what}">✕</button>`;
+            const when = s => { const t = new Date(s); return isNaN(t) ? '' : t.toLocaleString(); };
+            return `
+                <div class="glass-card rounded-xl p-5">
+                    <h3 class="text-lg font-bold text-viper-cyan mb-3">Merged Records</h3>
+                    ${addrs.length ? `
+                        <div class="mb-4">
+                            <div class="text-sm text-gray-400 mb-1">Other addresses</div>
+                            <div class="space-y-1">${addrs.map((a, i) => `
+                                <div class="flex items-center justify-between gap-3 p-2 bg-viper-card/40 border border-gray-700 rounded">
+                                    <span class="text-sm text-gray-200 break-words">${_esc([a.address, a.addressCityStateZip].filter(Boolean).join(', '))}</span>
+                                    ${x('otherAddresses', i, 'address')}
+                                </div>`).join('')}</div>
+                        </div>` : ''}
+                    ${pics.length ? `
+                        <div class="mb-4">
+                            <div class="text-sm text-gray-400 mb-1">Other photos</div>
+                            <div class="flex flex-wrap gap-3">${pics.map((p, i) => `
+                                <div class="relative">
+                                    <img src="${_esc(p.src)}" alt="" onclick="_pmViewPicture('${role}', ${index}, ${i})" class="w-24 h-24 object-cover rounded-lg border border-gray-600 cursor-pointer hover:border-viper-cyan" title="${p.kind === 'residence' ? 'Residence photo' : 'Photo'} from a merged record">
+                                    <div class="absolute top-1 right-1 bg-black/60 rounded px-1">${x('otherPhotos', i, 'photo')}</div>
+                                </div>`).join('')}</div>
+                        </div>` : ''}
+                    ${docs.length ? `
+                        <div class="mb-4">
+                            <div class="text-sm text-gray-400 mb-1">Other documents</div>
+                            <div class="space-y-1">${docs.map((dc, i) => `
+                                <div class="flex items-center justify-between gap-3 p-2 bg-viper-card/40 border border-gray-700 rounded">
+                                    <span class="text-sm text-gray-200 truncate">📄 ${_esc(dc.label || 'Document')}${dc.doc && dc.doc.fileName ? ' — ' + _esc(dc.doc.fileName) : ''}</span>
+                                    <div class="flex items-center gap-3 shrink-0">
+                                        <button onclick="_pmViewDoc('${role}', ${index}, ${i})" class="text-viper-green hover:underline text-xs font-medium">View</button>
+                                        ${x('otherDocuments', i, 'document')}
+                                    </div>
+                                </div>`).join('')}</div>
+                        </div>` : ''}
+                    ${hist.length ? `
+                        <div>
+                            <div class="text-sm text-gray-400 mb-1">Merge history</div>
+                            <div class="space-y-2">${hist.map(h => {
+                                const f = h.from || {};
+                                const un = Array.isArray(h.unkept) ? h.unkept : [];
+                                return `
+                                <div class="p-3 bg-viper-card/40 border border-gray-700 rounded text-sm">
+                                    <div class="text-gray-200">Merged with <span class="text-white font-semibold">${_esc(f.name || 'an unnamed person')}</span>${f.roleLabel || L[f.role] ? ' (' + _esc(f.roleLabel || L[f.role]) + ')' : ''}${f.dob ? ' · DOB ' + _esc(f.dob) : ''}</div>
+                                    <div class="text-[11px] text-gray-500">${_esc(when(h.at))}</div>
+                                    ${un.length ? `<div class="mt-2 text-xs text-gray-400">Not kept:</div><ul class="text-xs text-gray-300 space-y-1">${un.map(u => `<li>${_esc(u.label)}: ${u.picture ? `<img src="${_esc(u.value)}" alt="" class="w-12 h-12 object-cover rounded border border-gray-600 inline-block align-middle">` : _esc(u.value)}</li>`).join('')}</ul>` : ''}
+                                </div>`; }).join('')}</div>
+                        </div>` : ''}
+                </div>`;
+        }
+
+        async function _pmRemoveExtra(role, index, kind, i) {
+            const acc = _notePersonAccess(role);
+            if (!acc) return;
+            acc.load();
+            const rec = (acc.get() || [])[index];
+            if (!rec || !Array.isArray(rec[kind]) || !rec[kind][i]) return;
+            const what = kind === 'otherAddresses' ? 'address' : kind === 'otherPhotos' ? 'photo' : 'document';
+            if (!await viperConfirm(`Remove this ${what} from the profile?`, { danger: true, okText: 'Remove' })) return;
+            rec[kind].splice(i, 1);
+            if (!rec[kind].length) delete rec[kind];
+            acc.save();
+            renderTabContent(role);
+        }
+
+        function _pmViewPicture(role, index, i) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            const p = rec && Array.isArray(rec.otherPhotos) ? rec.otherPhotos[i] : null;
+            if (!p || !p.src) return;
+            const m = /^data:([^;,]+)/.exec(p.src);
+            _viewSuspectDocPopup({ fileName: p.kind === 'residence' ? 'Residence photo' : 'Photo', fileType: m ? m[1] : 'image/jpeg', fileData: p.src });
+        }
+
+        function _pmViewDoc(role, index, i) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            const d = rec && Array.isArray(rec.otherDocuments) ? rec.otherDocuments[i] : null;
+            if (!d || !d.doc) return;
+            _viewSuspectDocPopup(d.doc);
         }
 
         // =====================================================
@@ -20201,6 +20656,7 @@
                                     </svg>
                                     Move to…
                                 </button>
+                                ${_personMergeButton('suspects', index)}
                                 ${_personFormsButton('suspects', index)}
                                 <button onclick="exportSingleSuspectPDF(${index})" class="px-4 py-2 bg-viper-green/20 hover:bg-viper-green/30 border border-viper-green rounded-lg text-viper-green transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -20488,6 +20944,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personMergedSection('suspects', index)}
                         ${renderPersonNotesCard('suspects', index)}
                     </div>
                 </div>
@@ -24111,6 +24568,7 @@
                                     </svg>
                                     Move to…
                                 </button>
+                                ${_personMergeButton('victims', index)}
                                 ${_personFormsButton('victims', index)}
                                 <button onclick="exportSingleVictimPDF(${index})" class="px-4 py-2 bg-viper-green/20 hover:bg-viper-green/30 border border-viper-green rounded-lg text-viper-green transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -24300,6 +24758,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personMergedSection('victims', index)}
                         ${renderPersonNotesCard('victims', index)}
                     </div>
                 </div>
@@ -26676,6 +27135,7 @@
                                     </svg>
                                     Move to…
                                 </button>
+                                ${_personMergeButton('witnesses', index)}
                                 ${_personFormsButton('witnesses', index)}
                                 <button onclick="exportSingleWitnessPDF(${index})" class="px-4 py-2 bg-viper-cyan/20 hover:bg-viper-cyan/30 border border-viper-cyan rounded-lg text-viper-cyan transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -26789,6 +27249,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personMergedSection('witnesses', index)}
                         ${renderPersonNotesCard('witnesses', index)}
                     </div>
                 </div>
@@ -27754,6 +28215,7 @@
                                     </svg>
                                     Move to…
                                 </button>
+                                ${_personMergeButton('involvedPersons', index)}
                                 ${_personFormsButton('involvedPersons', index)}
                                 <button onclick="exportSingleInvolvedPersonPDF(${index})" class="px-4 py-2 bg-viper-cyan/20 hover:bg-viper-cyan/30 border border-viper-cyan rounded-lg text-viper-cyan transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -27875,6 +28337,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personMergedSection('involvedPersons', index)}
                         ${renderPersonNotesCard('involvedPersons', index)}
                     </div>
                 </div>
@@ -48741,6 +49204,14 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                     const i = store[t].findIndex(e => e && e.rmsKey === key);
                     if (i !== -1) return { tab: t, idx: i };
                 }
+                // A person merged into another record: the survivor carries
+                // the duplicate's RMS key, so the re-read fills blanks there
+                // instead of filing the duplicate again.
+                for (const t of _RMS_PERSON_TABS) {
+                    const i = store[t].findIndex(e => e && Array.isArray(e.mergedRms) &&
+                        e.mergedRms.some(m => m && m.rmsKey === key));
+                    if (i !== -1) return { tab: t, idx: i };
+                }
                 return null;
             };
             const rest = [];
@@ -48752,6 +49223,8 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 const rec = store[hit.tab][hit.idx];
                 const want = _rmsTabFor(p.involvement);
                 if (hit.tab === 'involvedPersons' && want !== 'involvedPersons' && rec.rmsSource &&
+                    rec.rmsKey === p.rmsKey && !rec.noteUid &&
+                    !(Array.isArray(rec.mergeHistory) && rec.mergeHistory.length) &&
                     !String(rec.notes || '').trim() && !String(rec.relationship || '').trim()) {
                     // Move: carry what the earlier record already had.
                     const q = Object.assign({}, p);
@@ -48795,14 +49268,33 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             return existing.some(e => e.rmsSource === src &&
                 [e.name || '', e.dob || '', e.address || '', e.rmsSourcePage || ''].join('|') === key);
         }
+        /* Identities folded away by "Merge with…" (any tab). A re-import of
+         * the same report must not file the deleted duplicate again. */
+        function _rmsMergedIdentities(caseId) {
+            const out = [];
+            for (const t of _RMS_PERSON_TABS) {
+                for (const e of _lsParse(`${t}_${caseId}`, [])) {
+                    if (e && Array.isArray(e.mergedRms)) e.mergedRms.forEach(m => { if (m) out.push(m); });
+                }
+            }
+            return out;
+        }
+        function _rmsMergedAway(merged, src, p) {
+            if (!p || !merged.length) return false;
+            const key = _rmsPersonKey(p);
+            return merged.some(m => (p.rmsKey && m.rmsKey === p.rmsKey) ||
+                (m.rmsSource === src && [m.name || '', m.dob || '', m.address || '', m.rmsSourcePage || ''].join('|') === key));
+        }
 
         function routeRmsPersonsToTabs(report) {
             if (!report) return [];
             const caseId = currentCase.id;
             const src = report.reportNumber || report.fileName || 'RMS Import';
             let populated = [];
+            const mergedAway = _rmsMergedIdentities(caseId);
             const people = _rmsMergeKnownPersons(caseId,
-                Array.isArray(report.personsInvolved) ? report.personsInvolved : [], populated);
+                Array.isArray(report.personsInvolved) ? report.personsInvolved : [], populated)
+                .filter(p => !_rmsMergedAway(mergedAway, src, p));
 
             // Suspects
             const suspectPersons = people.filter(p =>

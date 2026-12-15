@@ -88,6 +88,9 @@ const EVENT_TYPES = Object.freeze({
   CASE_DELETED:         'case_deleted',
   CASE_EXPORTED:        'case_exported',
   CASE_IMPORTED:        'case_imported',
+  // People on a case. No names or values are written — roles, uids, counts.
+  RELATED_PERSON_IMPORTED: 'related_person_imported',
+  PERSON_MERGED:        'person_merged',
 
   // Evidence
   EVIDENCE_ADDED:       'evidence_added',

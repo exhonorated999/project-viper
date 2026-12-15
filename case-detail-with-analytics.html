@@ -6668,8 +6668,13 @@
             contentDiv.classList.toggle('mp-tabhost', tabId === 'mobileParser');
             
             if (tabId === 'overview') {
-                contentDiv.innerHTML = renderOverviewTab();
-                syncTimelineScroll();
+                try {
+                    contentDiv.innerHTML = renderOverviewTab();
+                    syncTimelineScroll();
+                } catch (e) {
+                    console.error('[overview] render failed:', e);
+                    contentDiv.innerHTML = _ovErrorCard('The Overview', e);
+                }
             } else if (tabId === 'notes') {
                 contentDiv.innerHTML = renderCaseNotesTab();
             } else if (tabId === 'reports') {
@@ -7648,6 +7653,19 @@
             window.confirmManualLink   = confirmManualLink;
         }
 
+        // One failing Overview section must not blank the whole tab.
+        function _ovErrorCard(title, e) {
+            const msg = (e && e.message) ? e.message : String(e);
+            return `<div class="glass-card rounded-xl p-6 border border-red-500/40">
+                <h3 class="text-lg font-bold text-red-400 mb-1">${_esc(title)} could not be shown</h3>
+                <p class="text-sm text-gray-400">The rest of the case is unaffected. Error: <span class="font-mono text-gray-300">${_esc(msg)}</span></p>
+            </div>`;
+        }
+        function _ovSafeSection(title, fn) {
+            try { return fn(); }
+            catch (e) { console.error('[overview] ' + title + ' failed:', e); return _ovErrorCard(title, e); }
+        }
+
         function renderOverviewTab() {
             
             return `
@@ -7907,7 +7925,7 @@
                     </div>
                     
                     <!-- Case Timeline -->
-                    <div id="timelineSectionHost">${renderTimelineSection()}</div>
+                    <div id="timelineSectionHost">${_ovSafeSection('Case Timeline', renderTimelineSection)}</div>
 
                     <!-- Financial Summary (cargo + victim business) -->
                     ${(() => {
@@ -41386,8 +41404,50 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             lpr: '📷', custom: '📌'
         };
 
+        // ── Timeline date safety ──
+        // The swimlane draws one tick per interval across the whole span, so
+        // a single absurd date (an OCR'd "121526" read as the year 121526)
+        // used to build hundreds of thousands of DOM nodes and freeze the
+        // case on open. Auto events must carry a plausible timestamp.
+        const TL_MIN_YEAR = 1900, TL_MAX_YEAR = 2200;
+        function _tlPlausibleTs(ts) {
+            if (ts == null || ts === '') return false;
+            const t = Date.parse(ts);
+            if (!Number.isFinite(t)) return false;
+            const y = new Date(t).getUTCFullYear();
+            return y >= TL_MIN_YEAR && y <= TL_MAX_YEAR;
+        }
+        function _tlIso(v) {
+            if (v == null || v === '') return null;
+            const d = new Date(v);
+            return (Number.isFinite(d.getTime()) && _tlPlausibleTs(d.toISOString())) ? d.toISOString() : null;
+        }
+        // RMS report dates: MM/DD/YYYY (anywhere in the string, e.g.
+        // "Friday - 12/05/2026 14:30") or a leading YYYY-MM-DD[Thh:mm[:ss]].
+        // Anything else is unreadable and yields null (no event), never a guess.
+        function _tlRmsDateToISO(raw) {
+            if (raw == null) return null;
+            const s = String(raw).trim();
+            if (!s) return null;
+            let y, mo, d, hh = 0, mi = 0, ss = 0;
+            const dm = s.match(/(?:^|\D)(\d{2})[-\/](\d{2})[-\/](\d{4})(?!\d)/);
+            const iso = !dm && s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+            if (dm) { mo = +dm[1]; d = +dm[2]; y = +dm[3]; }
+            else if (iso) { y = +iso[1]; mo = +iso[2]; d = +iso[3]; hh = +(iso[4] || 0); mi = +(iso[5] || 0); ss = +(iso[6] || 0); }
+            else return null;
+            if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 59) return null;
+            if (y < TL_MIN_YEAR || y > new Date().getFullYear() + 1) return null;
+            const dt = new Date(y, mo - 1, d, hh, mi, ss);
+            if (dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;   // 02/31 etc.
+            return dt.toISOString();
+        }
+
         function loadTimelineEvents() {
-            timelineEvents = _lsParse(`timelineEvents_${currentCase.id}`, []);
+            const raw = _lsParse(`timelineEvents_${currentCase.id}`, []);
+            // Auto events are rebuilt from case data, so a stored one with an
+            // unusable date (written by an older build) is simply dropped.
+            timelineEvents = (Array.isArray(raw) ? raw : []).filter(e => e && typeof e === 'object'
+                && (e.sourceType === 'manual' || _tlPlausibleTs(e.timestamp)));
         }
 
         function saveTimelineEvents() {
@@ -41467,12 +41527,14 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             // --- RMS Imports ---
             const rms = _lsParse(`rmsImports_${currentCase.id}`, []);
             // Helper: normalize MM-DD-YYYY or MM/DD/YYYY or "Friday - MM/DD/YYYY ..." → ISO
+            // Returns null for anything that is not a recognisable calendar
+            // date. OCR'd scans lose the slashes ("TUESDAY 121526"), and the
+            // lenient Date parser read that as the year 121526 — one such
+            // event stretched the Overview timeline over 120,000 years and
+            // froze the case on open. Only MM/DD/YYYY and YYYY-MM-DD[Thh:mm]
+            // are accepted, and only for plausible report years.
             function _rmsDateToISO(raw) {
-                if (!raw) return null;
-                const dm = raw.match(/(\d{2})[-\/](\d{2})[-\/](\d{4})/);
-                if (dm) return new Date(`${dm[3]}-${dm[1]}-${dm[2]}T00:00:00`).toISOString();
-                if (!/T/.test(raw)) return new Date(raw + 'T00:00:00').toISOString();
-                return new Date(raw).toISOString();
+                return _tlRmsDateToISO(raw);
             }
             for (const r of rms) {
                 // Incident date — prefer reportDate, fall back to fromDateTime
@@ -41512,7 +41574,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                         if (n.officer && (incidentDateRaw || r.importedAt)) {
                             auto.push({
                                 id: 'tl_auto_rms_nar_' + r.id + '_' + (n.badge || ''),
-                                timestamp: rmsTs || new Date(r.importedAt).toISOString(),
+                                timestamp: rmsTs || _tlIso(r.importedAt),
                                 endTimestamp: null,
                                 title: `Narrative — ${n.officer}`,
                                 description: n.text ? n.text.slice(0, 150) + '...' : '',
@@ -41720,10 +41782,13 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 }
             } catch (e) { console.warn('[timeline] FLOCK events failed:', (e && e.message) || e); }
 
-            // Deduplicate auto by id
+            // Deduplicate auto by id. Events without a usable timestamp are
+            // dropped here: one bad date must never reach the swimlane.
             const seen = new Set();
             const deduped = [];
             for (const evt of auto) {
+                if (!evt || !_tlPlausibleTs(evt.timestamp)) continue;
+                if (typeof evt.title !== 'string') evt.title = String(evt.title == null ? '' : evt.title);
                 if (!seen.has(evt.id)) { seen.add(evt.id); deduped.push(evt); }
             }
 
@@ -41733,7 +41798,8 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
         }
 
         function getFilteredTimelineEvents() {
-            return timelineEvents.filter(e => {
+            return (timelineEvents || []).filter(e => {
+                if (!e || !Number.isFinite(Date.parse(e.timestamp))) return false;
                 if (timelineFilter.lane !== 'all' && e.lane !== timelineFilter.lane) return false;
                 if (timelineFilter.significance !== 'all' && e.significance !== timelineFilter.significance) return false;
                 return true;
@@ -42167,13 +42233,17 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             const TARGET_TICKS = 8;
             let tickInterval = NICE_INTERVALS[NICE_INTERVALS.length - 1];
             for (const iv of NICE_INTERVALS) { if (spanMs / iv <= TARGET_TICKS) { tickInterval = iv; break; } }
+            // Spans longer than 8 years step in whole years, still ~8 ticks.
+            // Without this the 1-year interval drew one tick per year of the
+            // span — a manual event in the wrong century meant thousands.
+            if (spanMs / tickInterval > TARGET_TICKS) tickInterval = Math.ceil(spanMs / TARGET_TICKS / (365 * DAY_MS)) * 365 * DAY_MS;
             const tickLabel = (t) => (tickInterval < DAY_MS)
                 ? _fmtTLTime(t)
                 : (tickInterval < 30 * DAY_MS ? _fmtTLDate(t) : _fmtTLMonth(t));
 
             const ticks = [];
             const firstTick = Math.ceil(minT / tickInterval) * tickInterval;
-            for (let t = firstTick; t <= maxT; t += tickInterval) {
+            for (let t = firstTick; t <= maxT && ticks.length < 64; t += tickInterval) {
                 ticks.push({ px: timeToPx(t), label: tickLabel(t), isGapEdge: false });
             }
             if (ticks.length < 2) {
@@ -42241,7 +42311,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                                         const sz = isMajor ? 14 : 10;
                                         const glw = isSelected ? `0 0 12px ${lane.color}` : (isMajor ? `0 0 8px ${lane.color}55` : 'none');
                                         return `
-                                        <div class="absolute flex flex-col items-center cursor-pointer" style="left:${px}px; top:50%; transform:translate(-50%,-50%); z-index:${isSelected ? 20 : 10};" onclick="selectTimelineEvent('${evt.id}')" onmouseenter="showTlTooltip(event, this)" onmouseleave="hideTlTooltip()" data-tl-date="${window.ViperDateTime ? window.ViperDateTime.formatDateTime(evt.timestamp, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : new Date(evt.timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}" data-tl-title="${(TIMELINE_CATEGORIES[evt.category] || '📌') + ' ' + evt.title.replace(/"/g, '&quot;')}" data-tl-color="${lane.color}">
+                                        <div class="absolute flex flex-col items-center cursor-pointer" style="left:${px}px; top:50%; transform:translate(-50%,-50%); z-index:${isSelected ? 20 : 10};" onclick="selectTimelineEvent('${evt.id}')" onmouseenter="showTlTooltip(event, this)" onmouseleave="hideTlTooltip()" data-tl-date="${window.ViperDateTime ? window.ViperDateTime.formatDateTime(evt.timestamp, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : new Date(evt.timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}" data-tl-title="${(TIMELINE_CATEGORIES[evt.category] || '📌') + ' ' + String(evt.title == null ? '' : evt.title).replace(/"/g, '&quot;')}" data-tl-color="${lane.color}">
                                             <div class="rounded-full border-2 transition-all duration-200" style="width:${sz}px;height:${sz}px;background:${evt.color || lane.color};border-color:${isSelected ? '#fff' : (evt.color || lane.color)};box-shadow:${glw};"></div>
                                         </div>`;
                                     } else {
@@ -42275,7 +42345,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                                                         <line x1="0" y1="0" x2="${dx}" y2="${dy}" stroke="${lane.color}" stroke-width="1" opacity="0.35"/>
                                                     </svg>
                                                     <!-- Fan dot -->
-                                                    <div class="absolute cursor-pointer" style="left:${dx - dotSz/2}px; top:${dy - dotSz/2}px; z-index:30;" onclick="event.stopPropagation();selectTimelineEvent('${item.evt.id}')" onmouseenter="showTlTooltip(event, this)" onmouseleave="hideTlTooltip()" data-tl-date="${window.ViperDateTime ? window.ViperDateTime.formatDateTime(item.evt.timestamp, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : new Date(item.evt.timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}" data-tl-title="${(TIMELINE_CATEGORIES[item.evt.category] || '📌') + ' ' + item.evt.title.replace(/"/g, '&quot;')}" data-tl-color="${lane.color}">
+                                                    <div class="absolute cursor-pointer" style="left:${dx - dotSz/2}px; top:${dy - dotSz/2}px; z-index:30;" onclick="event.stopPropagation();selectTimelineEvent('${item.evt.id}')" onmouseenter="showTlTooltip(event, this)" onmouseleave="hideTlTooltip()" data-tl-date="${window.ViperDateTime ? window.ViperDateTime.formatDateTime(item.evt.timestamp, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : new Date(item.evt.timestamp).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}" data-tl-title="${(TIMELINE_CATEGORIES[item.evt.category] || '📌') + ' ' + String(item.evt.title == null ? '' : item.evt.title).replace(/"/g, '&quot;')}" data-tl-color="${lane.color}">
                                                         <div class="rounded-full border-2 transition-all duration-150" style="width:${dotSz}px;height:${dotSz}px;background:${item.evt.color || lane.color};border-color:${isSelected ? '#fff' : (item.evt.color || lane.color)};box-shadow:${glw};"></div>
                                                     </div>`;
                                                 }).join('')}

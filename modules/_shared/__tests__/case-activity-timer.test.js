@@ -98,6 +98,8 @@ function caseDetail(storage, theCase, form) {
         'let timelineEvents = [];',
         'let hasUnsavedChanges = true;',
         liftFunction(DETAIL, '_findCaseIndex', 'case-detail'),
+        'var TL_MIN_YEAR = 1900, TL_MAX_YEAR = 2200;',
+        liftFunction(DETAIL, '_tlPlausibleTs', 'case-detail'),
         liftFunction(DETAIL, 'loadTimelineEvents', 'case-detail'),
         liftFunction(DETAIL, 'saveTimelineEvents', 'case-detail'),
         liftFunction(DETAIL, '_touchCaseActivity', 'case-detail'),

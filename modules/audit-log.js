@@ -143,6 +143,30 @@ const EVENT_TYPES = Object.freeze({
   TRANSLATION_CORRECTION_REVERTED:  'translation_correction_reverted',
   TRANSLATION_VIEW_CHANGED:         'translation_view_changed',
 
+  // Computer Parser (E01 disk images). Ids, file names, sizes and results
+  // only — never file contents. A changed segment is recorded on open.
+  E01_SETTING_CHANGED:  'e01_setting_changed',
+  E01_IMAGE_ADDED:      'e01_image_added',
+  E01_IMAGE_OPENED:     'e01_image_opened',
+  E01_IMAGE_CHANGED:    'e01_image_changed',
+  E01_IMAGE_REMOVED:    'e01_image_removed',
+  E01_VERIFY_STARTED:   'e01_verify_started',
+  E01_VERIFY_RESULT:    'e01_verify_result',
+  E01_INDEX_STARTED:    'e01_index_started',
+  E01_INDEX_RESULT:     'e01_index_result',
+  E01_HASH_STARTED:     'e01_hash_started',
+  E01_HASH_RESULT:      'e01_hash_result',
+  E01_FILE_EXPORTED:    'e01_file_exported',
+  E01_HASHSET_IMPORT_RESULT: 'e01_hashset_import_result',
+  E01_HASHSET_REMOVED:  'e01_hashset_removed',
+  E01_COMPARE_RESULT:   'e01_compare_result',
+  E01_MEDIA_REVEALED:   'e01_media_revealed',
+  E01_MATCH_DECISION:   'e01_match_decision',
+  E01_FILE_VIEWED:      'e01_file_viewed',
+  E01_ARTIFACTS_RESULT: 'e01_artifacts_result',
+  E01_ARTIFACT_VALUE_REVEALED: 'e01_artifact_value_revealed',
+  E01_WIFI_KEY_REVEALED: 'e01_wifi_key_revealed',
+
   // Audit log itself (meta)
   AUDIT_LOG_EXPORTED:   'audit_log_exported',
   AUDIT_LOG_VERIFIED:   'audit_log_verified',

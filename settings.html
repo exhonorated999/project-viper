@@ -661,6 +661,21 @@
                             </div>
                         </div>
 
+                        <!-- Computer Parser (E01 disk images) — Beta, default on -->
+                        <div class="pt-4 border-t border-gray-700/50">
+                            <div class="flex items-center justify-between gap-3">
+                                <div>
+                                    <p class="text-sm font-medium text-gray-300 flex items-center gap-2"><span>💽</span> Computer Parser (E01 disk images) <span class="px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-viper-cyan border border-viper-cyan/30 rounded">Beta</span></p>
+                                    <p class="text-xs text-gray-500">On: cases can add a <strong>Computer Parser</strong> tab (Manage tabs) for E01 images of computer drives, for example from DataPilot. It checks an image against the hashes stored at acquisition, lists its files, and reads Windows and browser activity. This is a Beta: results may be incomplete, so check important findings in your forensic tool and please report problems. Images are read where they are and never changed. Reopen the case to see the change.</p>
+                                </div>
+                                <label class="relative inline-flex items-center cursor-pointer flex-shrink-0">
+                                    <input type="checkbox" id="e01EnabledToggle" class="sr-only peer" onchange="setE01Enabled(this.checked)">
+                                    <div class="w-11 h-6 bg-gray-600 rounded-full peer peer-checked:bg-viper-cyan transition-colors"></div>
+                                    <div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transition-transform peer-checked:translate-x-5"></div>
+                                </label>
+                            </div>
+                        </div>
+
                         <!-- Voice Dictation & Transcription (Whisper) -->
                         <div class="pt-4 border-t border-gray-700/50">
                             <label class="block text-sm font-medium text-gray-300 mb-2 flex items-center gap-2">
@@ -4079,6 +4094,7 @@
             loadTelemetryState();
             initWhisperEngineCard();
             initMobileParserSetting();
+            initE01Setting();
             initOsintEngineCard();
             initP2pScanCard();
 
@@ -4242,6 +4258,23 @@
         function setMobileParserLegacyTabs(on) {
             if (on) localStorage.setItem('viperMobileParserLegacyTabs', '1');
             else localStorage.removeItem('viperMobileParserLegacyTabs');
+        }
+
+        // Computer Parser (E01 disk images) — on by default; only an explicit
+        // 'false' turns it off. The switch is audited (E01_SETTING_CHANGED)
+        // by the main process.
+        function initE01Setting() {
+            var t = document.getElementById('e01EnabledToggle');
+            if (t) t.checked = localStorage.getItem('viperE01Enabled') !== 'false';
+        }
+
+        function setE01Enabled(on) {
+            localStorage.setItem('viperE01Enabled', on ? 'true' : 'false');
+            try {
+                if (window.electronAPI && window.electronAPI.e01SetEnabled) {
+                    Promise.resolve(window.electronAPI.e01SetEnabled(!!on)).catch(function () {});
+                }
+            } catch (_) {}
         }
 
         function initWhisperEngineCard() {

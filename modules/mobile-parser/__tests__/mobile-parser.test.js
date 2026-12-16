@@ -365,7 +365,7 @@ ok('translation: html loads lang-detect.js then mp-translate.js after mp-connect
     return a > 0 && d > a && b > d && c > b;
 })());
 ok('layout: the parser fills the tab area (host class, no p-8 around it)', /#tabContent\.mp-tabhost \{ padding:/.test(css)
-    && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))
+    && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'( \|\| tabId === 'computerParser')?\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))
     && /window\.removeEventListener\('resize', this\._onResize\)/.test(uiSrc));
 
 // ─── adapters: connections ──────────────────────────────────────────────

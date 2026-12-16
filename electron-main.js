@@ -4180,6 +4180,35 @@ const _translation = (() => {
   return { mgr, host, service, store: tStore };
 })();
 
+// --- Computer Parser (E01 disk images, modules/computer-parser) ---
+// Images are referenced where they are and only read, in a utilityProcess
+// with its network switched off. Case records: cases/<case>/ComputerParser
+// (encrypted under Field Security).
+const _e01 = (() => {
+  const auditWrite = (ev, data) => { try { if (audit && AUDIT_EVENTS[ev]) audit.write(AUDIT_EVENTS[ev], data); } catch (_) {} };
+  const { createE01Host } = require('./modules/computer-parser/e01-host.js');
+  const { segmentExt } = require('./modules/computer-parser/ewf-reader.js');
+  const host = createE01Host({
+    utilityProcess: electron.utilityProcess,
+    workerPath: path.join(__dirname, 'modules', 'computer-parser', 'e01-worker.js'),
+    log: (m) => console.log(m),
+  });
+  const store = require('./modules/computer-parser/e01-store.js').createE01Store({
+    fs, path, crypto, casesDir: () => casesDir, security: () => security, segmentExt,
+  });
+  require('./modules/computer-parser/e01-ipc.js').registerE01Ipc(ipcMain, {
+    host, store, fs, path, dialog, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
+    audit: auditWrite, casesDir: () => casesDir,
+    // Hash-set library (VICS / lists / NSRL lookup): one per computer, never in the case folder or the repo.
+    hashsetsDir: () => path.join(app.getPath('userData'), 'ComputerParser', 'hashsets'),
+    user: () => { try { return os.userInfo().username; } catch (_) { return 'unknown'; } },
+    machine: () => { try { return os.hostname(); } catch (_) { return null; } },
+    appVersion: () => app.getVersion(),
+  });
+  app.on('will-quit', () => { try { host.stop(); } catch (_) {} });
+  return { host, store };
+})();
+
 // --- Report Pop-out Window ---
 ipcMain.handle('open-report-window', async (event, caseNumber) => {
   const reportWin = new BrowserWindow({

@@ -541,6 +541,70 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('translation-job-progress', listener);
   },
 
+  // Computer Parser (E01 disk images). See modules/computer-parser/e01-ipc.js.
+  e01Pick: (a) => ipcRenderer.invoke('e01-pick', a || {}),
+  e01Locate: (a) => ipcRenderer.invoke('e01-locate', a || {}),
+  e01Find: (a) => ipcRenderer.invoke('e01-find', a || {}),
+  e01Inspect: (a) => ipcRenderer.invoke('e01-inspect', a || {}),
+  e01Add: (a) => ipcRenderer.invoke('e01-add', a || {}),
+  e01List: (a) => ipcRenderer.invoke('e01-list', a || {}),
+  e01Open: (a) => ipcRenderer.invoke('e01-open', a || {}),
+  e01Verify: (a) => ipcRenderer.invoke('e01-verify', a || {}),
+  e01VerifyCancel: (a) => ipcRenderer.invoke('e01-verify-cancel', a || {}),
+  e01Verifications: (a) => ipcRenderer.invoke('e01-verifications', a || {}),
+  e01Remove: (a) => ipcRenderer.invoke('e01-remove', a || {}),
+  e01SetEnabled: (on) => ipcRenderer.invoke('e01-set-enabled', !!on),
+  e01Jobs: () => ipcRenderer.invoke('e01-jobs'),
+  e01Env: (a) => ipcRenderer.invoke('e01-env', a || {}),
+  onE01Progress: (callback) => {
+    const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
+    ipcRenderer.on('e01-progress', listener);
+    return () => ipcRenderer.removeListener('e01-progress', listener);
+  },
+  onE01VerifyDone: (callback) => {
+    const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
+    ipcRenderer.on('e01-verify-done', listener);
+    return () => ipcRenderer.removeListener('e01-verify-done', listener);
+  },
+  e01IndexStart: (a) => ipcRenderer.invoke('e01-index-start', a || {}),
+  e01HashStart: (a) => ipcRenderer.invoke('e01-hash-start', a || {}),
+  e01JobCancel: (a) => ipcRenderer.invoke('e01-job-cancel', a || {}),
+  e01FsSummary: (a) => ipcRenderer.invoke('e01-fs-summary', a || {}),
+  e01FsTree: (a) => ipcRenderer.invoke('e01-fs-tree', a || {}),
+  e01FsList: (a) => ipcRenderer.invoke('e01-fs-list', a || {}),
+  e01FsFile: (a) => ipcRenderer.invoke('e01-fs-file', a || {}),
+  e01FsResolve: (a) => ipcRenderer.invoke('e01-fs-resolve', a || {}),
+  e01FsRead: (a) => ipcRenderer.invoke('e01-fs-read', a || {}),
+  e01Export: (a) => ipcRenderer.invoke('e01-export', a || {}),
+  e01Exports: (a) => ipcRenderer.invoke('e01-exports', a || {}),
+  e01DeriveStart: (a) => ipcRenderer.invoke('e01-derive-start', a || {}),
+  e01MediaList: (a) => ipcRenderer.invoke('e01-media-list', a || {}),
+  e01MediaInfo: (a) => ipcRenderer.invoke('e01-media-info', a || {}),
+  e01ContentsSummary: (a) => ipcRenderer.invoke('e01-contents-summary', a || {}),
+  e01ContentsList: (a) => ipcRenderer.invoke('e01-contents-list', a || {}),
+  e01PdfPage: (a) => ipcRenderer.invoke('e01-pdf-page', a || {}),
+  e01ViewLog: (a) => ipcRenderer.invoke('e01-view-log', a || {}),
+  e01MediaReveal: (a) => ipcRenderer.invoke('e01-media-reveal', a || {}),
+  e01MatchDecision: (a) => ipcRenderer.invoke('e01-match-decision', a || {}),
+  e01HsList: () => ipcRenderer.invoke('e01-hs-list'),
+  e01HsPick: (a) => ipcRenderer.invoke('e01-hs-pick', a || {}),
+  e01HsImport: (a) => ipcRenderer.invoke('e01-hs-import', a || {}),
+  e01HsRemove: (a) => ipcRenderer.invoke('e01-hs-remove', a || {}),
+  e01ArtifactsStart: (a) => ipcRenderer.invoke('e01-artifacts-start', a || {}),
+  e01ArtifactsSummary: (a) => ipcRenderer.invoke('e01-artifacts-summary', a || {}),
+  e01ArtifactsList: (a) => ipcRenderer.invoke('e01-artifacts-list', a || {}),
+  e01ArtifactsGet: (a) => ipcRenderer.invoke('e01-artifacts-get', a || {}),
+  e01ArtifactsLookup: (a) => ipcRenderer.invoke('e01-artifacts-lookup', a || {}),
+  e01ArtifactSecret: (a) => ipcRenderer.invoke('e01-artifact-secret', a || {}),
+  onE01Event: (channel, callback) => {
+    const allowed = ['e01-index-progress', 'e01-index-done', 'e01-hash-progress', 'e01-hash-done', 'e01-export-progress',
+      'e01-derive-progress', 'e01-derive-done', 'e01-hs-progress', 'e01-hs-done', 'e01-artifacts-progress', 'e01-artifacts-done'];
+    if (!allowed.includes(channel)) return () => {};
+    const listener = (_evt, payload) => { try { callback(payload); } catch (e) { console.error(e); } };
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  },
+
   // ── OSINT username search (Maigret) — opt-in, user-initiated.
   // On-demand engine (not bundled), installed into <userData>/engines/maigret.
   // See electron-main.js osint-engine-* and osint-search handlers.

@@ -862,6 +862,7 @@
     <link rel="stylesheet" href="modules/datapilot/datapilot-styles.css">
     <link rel="stylesheet" href="modules/cellebrite/cellebrite-styles.css">
     <link rel="stylesheet" href="modules/mobile-parser/mobile-parser.css">
+    <link rel="stylesheet" href="modules/computer-parser/computer-parser.css">
     <link rel="stylesheet" href="modules/warrant-author/warrant-author-styles.css">
     <!-- Shared infrastructure: must load BEFORE any warrant module -->
     <script src="modules/_shared/warrant-flags.js"></script>
@@ -902,6 +903,14 @@
     <script src="modules/translation/word-diff.js"></script>
     <script src="modules/mobile-parser/mp-translate.js"></script>
     <script src="modules/mobile-parser/mp-module.js"></script>
+    <!-- Computer Parser: E01 disk images (Beta; Settings switch viperE01Enabled) -->
+    <script src="modules/computer-parser/cp-ui.js"></script>
+    <script src="modules/computer-parser/cp-fs.js"></script>
+    <script src="modules/computer-parser/cp-media.js"></script>
+    <script src="modules/computer-parser/cp-contents.js"></script>
+    <script src="modules/computer-parser/cp-viewer.js"></script>
+    <script src="modules/computer-parser/cp-artifacts.js"></script>
+    <script src="modules/computer-parser/cp-module.js"></script>
     <!-- Warrant Author renderer modules (P6) -->
     <script src="modules/warrant-author/agency-profile.js"></script>
     <script src="modules/warrant-author/provider-directory.js"></script>
@@ -2851,6 +2860,7 @@
                 datapilot: { label: 'Datapilot', icon: 'M9 17a4 4 0 01-2-7.5l1-3a4 4 0 017 0l1 3A4 4 0 0115 17H9zM12 12v9' },
                 cellebrite: { label: 'Phone Extractions (Cellebrite / GrayKey)', icon: 'M11 2H9a2 2 0 00-2 2v16a2 2 0 002 2h6a2 2 0 002-2V4a2 2 0 00-2-2h-2M11 18h2' },
                 mobileParser: { label: 'Mobile Parser', icon: 'M11 2H9a2 2 0 00-2 2v16a2 2 0 002 2h6a2 2 0 002-2V4a2 2 0 00-2-2h-2M11 18h2M10 7h4M10 10h4M10 13h2' },
+                computerParser: { label: 'Computer Parser', beta: true, icon: 'M4 5a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V5zM8 20h8M12 16v4' },
                 flock: { label: 'FLOCK (LPR)', icon: 'M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z M15 13a3 3 0 11-6 0 3 3 0 016 0z' },
                 seriesAnalysis: { label: 'Series Analysis', icon: 'M6 19a2 2 0 100-4 2 2 0 000 4zM12 11a2 2 0 100-4 2 2 0 000 4zM18 15a2 2 0 100-4 2 2 0 000 4zM7.5 15.5l3-5M13.6 10.2l2.8 1.8' },
                 forensics: { label: 'Device Exams', icon: 'M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25' }
@@ -2881,6 +2891,9 @@
                     
                     // Check if it's in modules
                     if (!currentCase.modules.includes(tabId)) return false;
+
+                    // Computer Parser (E01) is Beta; Settings can turn it off.
+                    if (tabId === 'computerParser' && !_e01Enabled()) return false;
                     
                     return true;
                 })
@@ -2924,7 +2937,7 @@
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="${tab.icon}"/>
                         </svg>
-                        <span>${tab.label}</span>
+                        <span>${tab.label}</span>${tab.beta ? '<span class="ml-1 px-1.5 py-0.5 text-[9px] uppercase tracking-wider bg-viper-cyan/10 text-viper-cyan border border-viper-cyan/30 rounded" title="Beta: please report problems">Beta</span>' : ''}
                     </button>
                     ${tab.id !== 'overview' && !tab.under ? `
                     <button onclick="event.stopPropagation(); confirmRemoveModule('${tab.id}', '${tab.label.replace(/'/g, "\\'")}')" 
@@ -3057,6 +3070,8 @@
             } catch (_) {}
             // Forms — only when an agency form set is turned on in Settings → Agency Forms.
             if (_caseFormsAvailable()) allModules.caseForms = { label: 'Forms', icon: '📋' };
+            // Computer Parser (Beta) — unless turned off in Settings → Computer Parser (E01 disk images).
+            if (_e01Enabled()) allModules.computerParser = { label: 'Computer Parser (E01)', icon: '💽', beta: true };
 
             const availableModules = Object.keys(allModules).filter(
                 module => !currentCase.modules.includes(module)
@@ -6702,7 +6717,7 @@
             
             const contentDiv = document.getElementById('tabContent');
             // Mobile Parser fills the tab area (its own panels carry the padding).
-            contentDiv.classList.toggle('mp-tabhost', tabId === 'mobileParser');
+            contentDiv.classList.toggle('mp-tabhost', tabId === 'mobileParser' || tabId === 'computerParser');
             
             if (tabId === 'overview') {
                 try {
@@ -6857,6 +6872,9 @@
             } else if (tabId === 'mobileParser') {
                 contentDiv.innerHTML = renderMobileParserTab();
                 initializeMobileParser();
+            } else if (tabId === 'computerParser') {
+                contentDiv.innerHTML = renderComputerParserTab();
+                initializeComputerParser();
             } else if (tabId === 'flock') {
                 contentDiv.innerHTML = renderFlockTab();
                 initializeFlock();
@@ -40979,6 +40997,10 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 { id: 'flock', label: 'FLOCK (License Plate Reader)', icon: 'M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z M15 13a3 3 0 11-6 0 3 3 0 016 0z', desc: 'Map Flock ALPR search results, replay vehicle movement & push hits to the Connection Board' },
                 { id: 'seriesAnalysis', label: 'Series Analysis (Crime Analyst)', icon: 'M6 19a2 2 0 100-4 2 2 0 000 4zM12 11a2 2 0 100-4 2 2 0 000 4zM18 15a2 2 0 100-4 2 2 0 000 4zM7.5 15.5l3-5M13.6 10.2l2.8 1.8', desc: 'Work many incidents under one case: map, day × hour pattern, shared MO/vehicles, footage review, crime bulletin' },
             ];
+            // Computer Parser (Beta) — unless turned off in Settings → Computer Parser (E01 disk images).
+            if (_e01Enabled()) {
+                investigativeTools.push({ id: 'computerParser', label: 'Computer Parser (E01 disk images)', icon: 'M4 5a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2V5zM8 20h8M12 16v4', beta: true, desc: 'Add E01 images of computer drives (e.g. DataPilot), check them against the hashes stored at acquisition, browse files, and read Windows and browser activity. Beta: please report problems.' });
+            }
 
             const allModules = [...caseManagement, ...investigativeTools];
 
@@ -53713,6 +53735,44 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 ensureModule: (id) => ensureCaseModule(id),
                 onLegacyChange: () => { renderTabs(); renderTabContent('mobileParser'); }
             }).catch(err => console.error('Mobile Parser init error:', err));
+        }
+
+        // Computer Parser (E01 disk images) — on by default; Settings switch
+        // viperE01Enabled turns it off only when set to 'false'.
+        function _e01Enabled() {
+            try { return localStorage.getItem('viperE01Enabled') !== 'false'; } catch (_) { return true; }
+        }
+
+        function renderComputerParserTab() {
+            return `<div id="computer-parser-tab-container"></div>`;
+        }
+
+        function initializeComputerParser() {
+            const host = document.getElementById('computer-parser-tab-container');
+            if (!host) return;
+            if (!_e01Enabled()) {
+                host.innerHTML = `
+                    <div class="glass-card p-6 rounded-xl text-center">
+                        <p class="text-lg font-semibold mb-2 text-white">Computer Parser is turned off</p>
+                        <p class="text-sm text-gray-400">Turn on <strong>Computer Parser (E01 disk images)</strong> in Settings, then reopen this tab. Images already added to the case are kept.</p>
+                    </div>`;
+                return;
+            }
+            if (!window.ComputerParserModule || !window.ComputerParserUI) {
+                host.innerHTML = `
+                    <div class="glass-card p-6 rounded-xl text-center">
+                        <p class="text-lg font-semibold mb-2 text-red-400">Computer Parser Not Loaded</p>
+                        <p class="text-sm text-gray-400">Please check that all module files are properly installed.</p>
+                    </div>`;
+                return;
+            }
+            window.computerParserModule = new ComputerParserModule(
+                String(currentCase.id),
+                String(currentCase.caseNumber || currentCase.id),
+                currentCase.title || currentCase.name || currentCase.caseNumber
+            );
+            window.computerParserModule.init('computer-parser-tab-container', {})
+                .catch(err => console.error('Computer Parser init error:', err));
         }
 
         function launchAperture() {

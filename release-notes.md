@@ -1,10 +1,14 @@
-V.I.P.E.R. 5.7.2 - Merge duplicate people, and a fix for cases that would not load
+V.I.P.E.R. 5.8.0 - Computer Parser (Beta) for E01 disk images
 
-- Fixed: some cases opened to a blank screen and never loaded. A misread date in an imported RMS report is now left off the timeline instead.
-- New: Merge with... on suspect, victim, witness and involved person profiles folds a duplicate record of the same person into one. You choose which record survives.
-- Blank fields fill in automatically. Where the two records differ you pick which value to keep, or keep both phones, emails, addresses and photos.
-- Identifiers, vehicles, firearms, criminal history and photos are combined without duplicates.
-- You see a preview before anything changes, and confirm before the duplicate is deleted.
-- Values you do not keep are saved in the merge history on the profile and added to the statement, notes or a Case Note.
-- Case Notes filed against the duplicate move to the surviving record, and re-importing the RMS report does not bring the duplicate back.
-- Fixed: Move to... no longer unlinks the person's Case Notes.
+- New (Beta): a Computer Parser tab on each case opens E01 disk images, such as a DataPilot computer extraction, and checks them against the hashes recorded when the image was made.
+- The image is only ever read. VIPER never changes, copies or writes to it.
+- It is on for everyone. You can turn it off in Settings under Computer Parser (E01 disk images).
+- Browse partitions, folders and files, including deleted entries, with sizes, dates and MD5/SHA-1 hashes.
+- A summary of what is on the drive (documents, PDFs, pictures, videos, deleted files) with lists you can filter by name.
+- View pictures and video (blurred until you choose to show them), and open PDFs and text files in the built-in viewer.
+- Match files against your own hash sets, and review each match yourself.
+- Windows activity: users, USB devices, Wi-Fi networks, installed programs, programs run, recent files and the Recycle Bin.
+- Web activity from Chrome, Edge and Firefox: history, searches, downloads, bookmarks, cookies and form data.
+- Every row shows where it came from in the image. Add notes, export copies of files, and send flagged items to the case report.
+- Viewing a file and revealing a picture, video or stored value are recorded in the audit log.
+- This is a Beta, so results may be incomplete. Check important findings in your forensic tool and please report problems.

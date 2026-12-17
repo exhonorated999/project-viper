@@ -318,7 +318,7 @@ ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
 
 // ─── wording guards over the source ─────────────────────────────────────
 console.log('wording guards');
-for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js', 'mp-translate.js']) {
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js', 'mp-translate.js', 'mp-geo.js', 'mp-map.js']) {
     const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
         .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
     const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
@@ -327,7 +327,7 @@ for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 
 }
 const uiSrc = fs.readFileSync(path.join(MP, 'mp-ui.js'), 'utf8');
 ok('dock footer states the software does not flag', uiSrc.includes('Annotations only. Nothing is flagged by the software. You decide what to flag.'));
-ok('empty selection text', uiSrc.includes("Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : 'row'} to see the record and its source"));
+ok('empty selection text', uiSrc.includes("Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : this._isMap() ? 'location on the map' : 'row'} to see the record and its source"));
 ok('messages: conversations are the default view, table is the switch', uiSrc.includes("const MSG_MODE_KEY = 'viperMobileParserMsgMode'")
     && /_msgMode\(\)\s*\{[^}]*=== 'list' \? 'list' : 'convo'/.test(uiSrc));
 ok('messages: every bubble has its own flag and note buttons', /data-mp-act="cflag"/.test(uiSrc) && /data-mp-act="cnote"/.test(uiSrc));
@@ -339,7 +339,9 @@ const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
 const galSrc = fs.readFileSync(path.join(MP, 'mp-gallery.js'), 'utf8');
 const cnSrc = fs.readFileSync(path.join(MP, 'mp-connections.js'), 'utf8');
 const trSrc = fs.readFileSync(path.join(MP, 'mp-translate.js'), 'utf8');
-const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [], trSrc.match(/class="[^"]*"/g) || [])
+const mapSrc = fs.readFileSync(path.join(MP, 'mp-map.js'), 'utf8');
+const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [], trSrc.match(/class="[^"]*"/g) || [],
+    mapSrc.match(/class="[^"]*"/g) || [], mapSrc.match(/className\s*=\s*'[^']*'/g) || [], mapSrc.match(/_mIcon\('[^']*'/g) || [], mapSrc.match(/DomUtil\.create\('div', '[^']*'/g) || [])
     .join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
 const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-(chip|cnsw|cne)-$/.test(c));
 ok('every mp-* class used in markup has a style', missing.length === 0, missing);
@@ -363,6 +365,27 @@ ok('translation: html loads lang-detect.js then mp-translate.js after mp-connect
     const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
     const a = h.indexOf('mobile-parser/mp-connections.js'), d = h.indexOf('translation/lang-detect.js'), b = h.indexOf('mobile-parser/mp-translate.js'), c = h.indexOf('mobile-parser/mp-module.js');
     return a > 0 && d > a && b > d && c > b;
+})());
+ok('map: html loads mp-geo.js then mp-map.js after mp-connections.js, before lang-detect.js and mp-module.js', (() => {
+    const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+    const a = h.indexOf('mobile-parser/mp-connections.js'), g = h.indexOf('mobile-parser/mp-geo.js'), m = h.indexOf('mobile-parser/mp-map.js'),
+        d = h.indexOf('translation/lang-detect.js'), c = h.indexOf('mobile-parser/mp-module.js'), lf = h.indexOf('libs/leaflet.js');
+    return lf > 0 && a > lf && g > a && m > g && d > m && c > m;
+})());
+ok('map: locations open as a map by default; table is the switch', mapSrc.includes("const MODE_KEY = 'viperMobileParserLocMode'")
+    && /_locMode\(\)\s*\{[^}]*=== 'table' \? 'table' : 'map'/.test(mapSrc) && /data-mp-act="locmode" data-mode="table"/.test(mapSrc));
+ok('map: the table view of Locations carries the Map switch', uiSrc.includes("kind === 'location' && this._mapSegHtml ? this._mapSegHtml() : ''"));
+ok('map: places are numbered, never named', !/['"`][^'"`]*\b(Home|Work)\b[^'"`]*['"`]/.test(mapSrc) && /Places are numbered/.test(mapSrc));
+ok('map: no position is made up between records (said in the tools)', /VIPER does not estimate a position between records/.test(mapSrc)
+    && /The marker stays at the last record/.test(mapSrc) && /it does not move between records/.test(mapSrc));
+ok('map: messages and calls on the map are marked estimated', /Estimated/.test(mapSrc) && /nearest location record/.test(mapSrc));
+ok('map: every tool states its clock', (mapSrc.match(/this\._mClockLine\(\)/g) || []).length >= 5);
+ok('map: bulk flags only from buttons that name the count', /Flag the \$\{plural\(visits/.test(mapSrc) && /Flag these \$\{plural\(inside\.size/.test(mapSrc)
+    && (mapSrc.match(/this\.m\.setFlags\(/g) || []).length === 1);
+ok('map: online tiles use the shared basemap config', /root\.VIPER_BASEMAP && root\.VIPER_BASEMAP\.dark/.test(mapSrc));
+ok('map: preferences never store a spot, a time or a day', (() => {
+    const m = /_mpSave\(\)\s*\{[\s\S]*?JSON\.stringify\(\{([^}]*)\}/.exec(mapSrc);
+    return !!m && !/\b(spot|whenMs|day|dayT|place|view)\s*:/.test(m[1]);
 })());
 ok('layout: the parser fills the tab area (host class, no p-8 around it)', /#tabContent\.mp-tabhost \{ padding:/.test(css)
     && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'( \|\| tabId === 'computerParser')?\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))
@@ -500,6 +523,144 @@ function connectionsUiTests(UI) {
     delete globalThis.document;
 }
 
+async function mapUiTests(UI) {
+    console.log('location map UI (mixin, no DOM, no Leaflet)');
+    require(path.join(MP, 'mp-geo.js'));
+    require(path.join(MP, 'mp-map.js'));
+    ok('map mixin installed', typeof UI.prototype._paintMap === 'function' && UI.LOC_MODE_KEY === 'viperMobileParserLocMode');
+    const H = 3600000, MN = 60000, D = Date.UTC(2026, 2, 1);
+    // Made-up coordinates. Spot A: three night visits + one wide point. Spot B: four points. One untimed point.
+    const locs = A.cellebriteRecords('location', {
+        visits: [
+            { start: D + 1 * H, end: D + 5 * H, lat: 10.00001, lng: 20.00002 },
+            { start: D + 26 * H, end: D + 30 * H, lat: 10.00003, lng: 20.0 },
+            { start: D + 49 * H, end: D + 52 * H, lat: 9.99998, lng: 20.00001 },
+        ],
+        points: [
+            { t: D + 9 * H, lat: 10.05, lng: 20.05, accuracy: 10 },
+            { t: D + 9 * H + 10 * MN, lat: 10.05001, lng: 20.05, accuracy: 10 },
+            { t: D + 9 * H + 20 * MN, lat: 10.04999, lng: 20.05001, accuracy: 10 },
+            { t: D + 22 * H, lat: 10.0, lng: 20.0, accuracy: 300 },
+            { t: D + 37 * H, lat: 10.05, lng: 20.04999, accuracy: 10 },
+            { t: null, lat: 10.1, lng: 20.1 },
+        ],
+    }, { summary: sCb });
+    const msgs = A.cellebriteRecords('message', { messages: [
+        { id: 'mm1', timestamp: D + 7 * H + 5 * MN, direction: 'incoming', address: '5550100009', body: 'far from any record', kind: 'sms' },
+        { id: 'mm2', timestamp: D + 9 * H + 12 * MN, direction: 'outgoing', address: '5550100009', body: 'near a record', kind: 'sms' },
+    ] }, { summary: sCb });
+    const media = [
+        { recordId: 'media:p1', kind: 'media', cells: { name: 'IMG_1.JPG' }, src: { gps: { lat: 10.001, lng: 20.001 }, capturedAt: D + 9 * H + 15 * MN } },
+        { recordId: 'media:p2', kind: 'media', cells: { name: 'IMG_2.JPG' }, src: { gps: { lat: 0, lng: 0 } } },
+    ];
+    const flags = new Set();
+    const els = {};
+    for (const s of ['[data-mp-listcount]', '[data-mp-mpanel]', '[data-mp-mlstat]', '[data-mp-mothers]', '[data-mp-mdaylist]', '[data-mp-mread]', '[data-mp-mslider]']) els[s] = fakeEl();
+    let dock = null;
+    const ext = { id: 'cb:map1', noteKey: 'k', label: 'Test iPhone', vendor: 'graykey', vendorLabel: 'GrayKey' };
+    const u = Object.create(UI.prototype);
+    Object.assign(u, {
+        st: { view: 'list', kind: 'location', filter: '', person: null, day: null, selId: null, dockTab: 'rec' },
+        m: {
+            flagSet: () => new Set(flags),
+            setFlags: (e, recs, on) => { let n = 0; for (const r of recs) { const k = String(r.flag.key); if (on && !flags.has(k)) { flags.add(k); n++; } else if (!on && flags.has(k)) { flags.delete(k); n++; } } return n; },
+            loadRecords: async (e, kind) => (kind === 'message' ? { state: 'ok', records: msgs } : kind === 'media' ? { state: 'ok', records: media } : { state: 'zero', records: [] }),
+        },
+        _q: (s) => els[s] || null, root: null,
+        _listExt: ext, _all: locs, _res: { notes: [] }, _insCards: [],
+        _paintDock: (cards, lead) => { dock = { cards, lead }; }, _paintDetail: () => {},
+    });
+    store.delete('viperMobileParserMap'); store.delete('viperMobileParserLocMode');
+    ok('map: Locations open as a map by default; Table is the switch', u._isMap() && /data-mode="table"/.test(u._mapSegHtml()));
+    store.set('viperMobileParserLocMode', 'table');
+    ok('map: Table choice is remembered', !u._isMap());
+    store.delete('viperMobileParserLocMode');
+    u._mapApply(false);
+    const g = u._g;
+    ok('map: every location record becomes a point; untimed counted', g.pts.length === 9 && g.untimed === 1 && g.visits === 3, { n: g.pts.length, u: g.untimed });
+    ok('map: count line', els['[data-mp-listcount]'].textContent === '9 records');
+    ok('map: dock lead states the clock', /9 records on the map · times in UTC/.test(dock.lead));
+    const ids = dock.cards.map(c => c.id);
+    ok('map insights: places, gaps, accuracy, untimed, clock', ['geo-places', 'geo-gaps', 'geo-acc', 'geo-untimed', 'geo-clock'].every(x => ids.includes(x)), ids);
+    const gapCard = dock.cards.find(c => c.id === 'geo-gaps');
+    ok('map insights: 3 stretches of 6 h or more, longest first, with the clock', /3 stretches of 6 hours or more in all \(UTC\)/.test(gapCard.text) && /^12 h 40 min from 2026-03-01 09:20/.test(gapCard.text), gapCard.text);
+    ok('map insights: wide accuracy counted and offered as a filter', /1 of them are wider than 100 m/.test(dock.cards.find(c => c.id === 'geo-acc').text));
+    ok('map insights: no verdict words, no home/work', !dock.cards.some(c => verdictRe.test(c.title + c.text + (c.how || '')) || /\b(home|work)\b/i.test(c.title + c.text + (c.how || ''))));
+    const panel = () => els['[data-mp-mpanel]'].innerHTML;
+    const pl = u._mPlaces().places;
+    ok('places: two numbered places of 4 records each', pl.length === 2 && pl.every(x => x.n === 4), pl.map(x => x.n));
+    ok('places panel: list with the clock line', (panel().match(/data-mp-act="geo-place" data-n="\d"/g) || []).length === 2 && /Times in UTC \(as stored\)/.test(panel()));
+    const pa = pl.find(x => x.members.some(m => m.visit));
+    ok('places: spot A seen on 3 days and 3 nights (UTC)', pa.days === 3 && pa.nights === 3, { d: pa.days, n: pa.nights });
+    u._onClickExt('geo-place', fakeEl({ attrs: { 'data-n': String(pa.id) } }));
+    ok('place detail: numbered, histograms, bulk flag buttons name the count', new RegExp(`<b>Place ${pa.id}</b>`).test(panel()) && /mp-mhist/.test(panel())
+        && /Flag the 3 visits here/.test(panel()) && /Flag all 4 records here/.test(panel()) && !/Remove the/.test(panel()));
+    ok('place detail: highlights its members', u._mHi && u._mHi.size === 4);
+    u._onClickExt('geo-flag-place', fakeEl({ attrs: { 'data-n': String(pa.id), 'data-what': 'visits' } }));
+    ok('flag visits: only the 3 visits, by the investigator', flags.size === 3 && Array.from(flags).every(k => /^v:/.test(k)));
+    u._mapLocal();
+    ok('after flagging: Remove offered with the count', /Remove the 3 flags here/.test(panel()));
+    u._onClickExt('geo-unflag-place', fakeEl({ attrs: { 'data-n': String(pa.id) } }));
+    ok('remove flags at a place', flags.size === 0);
+    const p = u._mpst();
+    u._mToolSet('when');
+    p.whenMs = D + 7 * H;
+    u._mRefreshTool(false);
+    ok('when: before/after with gaps, no position between them', /mp-mtag">Before</.test(panel()) && /2 h earlier/.test(panel()) && /2 h later/.test(panel())
+        && /No location record within ±30 min of this time/.test(panel()) && /VIPER does not estimate a position between records/.test(panel()));
+    await new Promise(r => setTimeout(r, 10));
+    const oth = els['[data-mp-mothers]'].innerHTML;
+    ok('when: other records in the window listed with the offset', /data-kind="message"/.test(oth) && /5 min after/.test(oth) && !/near a record/.test(oth), oth.slice(0, 300));
+    u._mToolSet('near');
+    p.spot = { lat: 10.05, lng: 20.05 }; p.spotR = 150;
+    u._mRefreshTool(false);
+    ok('near: 2 passes, 4 records inside, flag button names the count', /<b>2 passes<\/b> · 4 records inside 150 m/.test(panel()) && /Flag these 4 records/.test(panel()));
+    u._onClickExt('geo-pass', fakeEl({ attrs: { 'data-n': '0' } }));
+    ok('near: a pass shows the records just before and after it', /mp-mtag">Before</.test(panel()) && /mp-mtag">After</.test(panel()) && /from the spot/.test(panel()));
+    u._onClickExt('geo-flag-pass', fakeEl({ attrs: { 'data-n': '0' } }));
+    ok('near: flag one pass (3 records)', flags.size === 3);
+    flags.clear();
+    p.spot = { lat: -10, lng: -20 };
+    u._mRefreshTool(false);
+    ok('near: honest absence', /No timed location record inside 150 m of this spot/.test(panel()) && /not the same as the phone never being there/.test(panel()));
+    p.day = '2026-03-01';
+    u._mToolSet('day');
+    ok('day: track of the day, straight lines said, gaps listed', u._mTrack.pts.length === 5 && /not a route/.test(panel()) && /mp-mtag">Gap</.test(panel()));
+    ok('day: starts at the first record', p.dayT === D + 1 * H && /Inside a recorded visit/.test(els['[data-mp-mread]'].innerHTML));
+    u._mStep(1);
+    ok('day: → steps to the next record and selects it', p.dayT === D + 9 * H && u.st.selId === u._mTrack.pts[1].rid);
+    p.dayT = D + 15 * H;
+    u._mReplayPaint(false);
+    ok('day: long gap is said, marker not moved', /No location record for 5 h 40 min/.test(els['[data-mp-mread]'].innerHTML) && /The marker stays at the last record/.test(els['[data-mp-mread]'].innerHTML));
+    await new Promise(r => setTimeout(r, 10));
+    ok('day: messages in the day list', /data-kind="message"/.test(els['[data-mp-mdaylist]'].innerHTML));
+    u._mToolSet('layers');
+    p.layers.msgs = true; p.layers.photos = true;
+    await u._mLayersDraw();
+    const ls = els['[data-mp-mlstat]'].innerHTML;
+    ok('layers: messages placed only within the limit, the rest counted', u._mEst.size === 1 && /Placed 1 of 2 messages\. 1 had no location record within 15 min; 0 had no UTC time/.test(ls), ls);
+    ok('layers: photo GPS counted, 0,0 left off and said', u._mPh.size === 1 && /1 media file of 2 carry GPS in the file; 1 more record 0, 0/.test(ls), ls);
+    p.pick = { type: 'est', rid: Array.from(u._mEst.keys())[0] };
+    u._mPanel(false);
+    ok('layers: estimated pick names it and the time gap', /Estimated position: 1 item/.test(panel()) && /2 min after the location record/.test(panel()));
+    p.pick = null;
+    const bRec = locs.find(r => r.src.t === D + 9 * H + 10 * MN);
+    const det = (u.st.selId = bRec.recordId, u._locDetailExt(bRec));
+    ok('record detail: place link, previous/next with gap and distance, tools', /data-mp-act="geo-place"/.test(det) && /‹ Previous/.test(det) && /Next ›/.test(det)
+        && /10 min before/.test(det) && /Where at this time/.test(det) && /Replay this day/.test(det));
+    const unt = locs.find(r => r.src.t === null);
+    ok('record detail: untimed record offers no time tools', !/Replay this day/.test(u._locDetailExt(unt)) && /Use as spot/.test(u._locDetailExt(unt)));
+    u._onChangeExt({ target: fakeEl({ value: 'America/Denver', attrs: { 'data-mp-geo': 'zone' } }) });
+    ok('clock: another zone is said as converted', u._g.ck.label === 'America/Denver' && /converted from the stored UTC/.test(u._mClockLine()) && /times in America\/Denver/.test(dock.lead));
+    const saved = JSON.parse(store.get('viperMobileParserMap'));
+    ok('prefs: tool and clock kept; no spot, time or day stored', saved.zone === 'America/Denver' && saved.tool === 'layers' && !('spot' in saved) && !('whenMs' in saved) && !('day' in saved));
+    u._onInsGeo({ type: 'geo-acc', v: 100 });
+    ok('accuracy filter hides the wide record and says so', u._g.pts.length === 8 && u._g.accDropped === 1
+        && /1 record is hidden by the accuracy setting/.test(dock.cards.find(c => c.id === 'geo-acc').text));
+    ok('map panels: no verdict words', !verdictRe.test(panel() + els['[data-mp-mread]'].innerHTML + ls));
+    store.delete('viperMobileParserMap');
+}
+
 async function galleryUiTests() {
     console.log('gallery UI (mixin, no DOM)');
     const ssn = new Map();
@@ -573,6 +734,7 @@ async function galleryUiTests() {
         && /<img class="" src="data:image\/png;base64,AA" alt="" title="Icon\.db › icon › row 3 &quot;x&quot;"/.test(u._iconHtml({ url: 'data:image/png;base64,AA', note: 'Icon.db › icon › row 3 "x"' })));
     ok('app icon: large version in the record view', /class="mp-appicon-big"/.test(u._iconHtml({ url: 'data:image/png;base64,AA' }, true)));
     connectionsUiTests(UI);
+    await mapUiTests(UI);
     delete globalThis.MobileParserUI;   // the module tests below run without a UI
 }
 

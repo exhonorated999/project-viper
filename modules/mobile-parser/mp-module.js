@@ -233,6 +233,50 @@
             return on;
         }
 
+        /**
+         * Flag (on = true) or unflag many records with one save. Only the
+         * investigator calls this (a button naming the count). Returns how
+         * many flags changed.
+         */
+        setFlags(ext, recs, on) {
+            const imp = this._impFor(ext);
+            const m = this._activate(ext);
+            if (!imp || !m || typeof m.saveData !== 'function') return 0;
+            if (!imp.flagged || typeof imp.flagged !== 'object') imp.flagged = {};
+            const bySec = new Map();
+            for (const rec of (recs || [])) {
+                if (!rec || !rec.flag || rec.flag.key == null || rec.flag.key === '') continue;
+                if (!bySec.has(rec.flag.section)) bySec.set(rec.flag.section, []);
+                bySec.get(rec.flag.section).push(String(rec.flag.key));
+            }
+            let n = 0;
+            for (const [sec, keys] of bySec) {
+                const arr = Array.isArray(imp.flagged[sec]) ? imp.flagged[sec] : (imp.flagged[sec] = []);
+                const have = new Set(arr.map(String));
+                if (m._flagSets) m._flagSets.delete(arr);
+                if (on) {
+                    for (const k of keys) if (!have.has(k)) { arr.push(k); have.add(k); n++; }
+                } else {
+                    const drop = new Set(keys.filter(k => have.has(k)));
+                    if (drop.size) { n += drop.size; imp.flagged[sec] = arr.filter(k => !drop.has(String(k))); }
+                }
+            }
+            if (n) { m.saveData(); this._emitLocal(); }
+            return n;
+        }
+
+        /** The phone's own time zone where the extraction records one: { zone, source } or null. */
+        async deviceTimeZone(ext) {
+            if (!ext || ext.engine !== 'cellebrite') return null;
+            const cbm = this.cb();
+            let src = null;
+            try { src = cbm ? await cbm.loadSurface(ext.engineImportId, 'device') : null; } catch (_) { src = null; }
+            const z = src && src.device ? String(src.device.timeZone || '').trim() : '';
+            if (!z) return null;
+            try { new Intl.DateTimeFormat('en-US', { timeZone: z }); } catch (_) { return null; }
+            return { zone: z, source: 'Time zone setting recorded in the extraction' };
+        }
+
         flagCount(ext) {
             const imp = this._impFor(ext);
             if (!imp || !imp.flagged) return 0;

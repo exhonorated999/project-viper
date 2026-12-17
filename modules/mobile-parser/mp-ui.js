@@ -150,6 +150,7 @@
             if (this._onResize) window.removeEventListener('resize', this._onResize);
             this._closeModal();
             this._closeViewer(true);
+            this._mapStop();
             return false;
         }
 
@@ -177,6 +178,14 @@
         _searchExt() { return false; }
         _ovCardsExt() { return ''; }
         _ovFillExt() {}
+        // Map hooks; mp-map.js replaces these.
+        _isMap() { return false; }
+        _mapStop() {}
+        _mapLocal() {}
+        _mapApply() {}
+        _onKeyMap() { return false; }
+        _onInsGeo() {}
+        _locDetailExt() { return ''; }
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -201,6 +210,7 @@
                     if (this._convoOn) { this._countFlags(); this._paintThreads(); this._paintChat(true); this._paintDock(this._dockCards, this._dockLead); }
                 }
                 else if (this.st.view === 'list' && this._isGallery()) { this._noteMap = null; this._galLocal(); }
+                else if (this.st.view === 'list' && this._isMap()) { this._noteMap = null; this._mapLocal(); }
                 else if (this.st.view === 'connections') this._cnLocal();
                 else if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
                 else if (this.st.view === 'flagged' || this.st.view === 'notes') this._paintMain();
@@ -285,9 +295,11 @@
             this._galOn = false;
             this._closeViewer(true);
             this._cnStop();
+            this._mapStop();
             const body = this._q('[data-mp-body]');
             if (body) body.classList.toggle('is-convo', !!(ext && this._isConvo()));
             if (body) body.classList.toggle('is-gallery', !!(ext && this._isGallery()));
+            if (body) body.classList.toggle('is-map', !!(ext && this._isMap()));
             if (body) body.classList.toggle('is-cn', !!(ext && v === 'connections'));
             if (v === 'flagged') return this._paintFlagged(main, tok);
             if (v === 'notes') return this._paintNotes(main, tok);
@@ -320,12 +332,12 @@
             const insHtml = `${lead ? `<div class="mp-sub mp-dock-lead">${esc(lead)}</div>` : ''}
                 ${body || '<div class="mp-sub mp-dock-lead">Nothing to note for this view.</div>'}`;
             const foot = '<div class="mp-dock-foot">Annotations only. Nothing is flagged by the software. You decide what to flag.</div>';
-            if (this._isConvo() || this._isGallery()) {
-                // Conversations / gallery: the dock holds the selected record (with its source) and the insights.
+            if (this._isConvo() || this._isGallery() || this._isMap()) {
+                // Conversations / gallery / map: the dock holds the selected record (with its source) and the insights.
                 const tab = this.st.dockTab === 'ins' ? 'ins' : 'rec';
                 dock.innerHTML = `
                     <div class="mp-docktabs">
-                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">${this._isGallery() ? 'File' : 'Message'}</button>
+                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">${this._isGallery() ? 'File' : this._isMap() ? 'Location' : 'Message'}</button>
                         <button class="mp-dtab ${tab === 'ins' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="ins">Insights</button>
                     </div>
                     ${tab === 'rec' ? '<div class="mp-detail is-dock" data-mp-detail></div>' : insHtml}
@@ -564,6 +576,7 @@
             const ad = A();
             if (kind === 'message' && this._msgMode() === 'convo') return this._paintConvo(main, ext, tok);
             if (kind === 'media' && this._isGallery()) return this._paintGallery(main, ext, tok);
+            if (kind === 'location' && this._isMap()) return this._paintMap(main, ext, tok);
             const K = ad.KINDS[kind];
             const chips = this._chipsHtml();
             main.innerHTML = `
@@ -573,6 +586,7 @@
                         <span class="mp-sub" data-mp-listcount>Loading…</span>
                         ${kind === 'message' ? this._segHtml() : ''}
                         ${kind === 'media' && this._galSegHtml ? this._galSegHtml() : ''}
+                        ${kind === 'location' && this._mapSegHtml ? this._mapSegHtml() : ''}
                         ${kind === 'appdata' ? '<select class="mp-catsel" data-mp-cat title="Show one category"><option value="">All categories</option></select>' : ''}
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter this list" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
                         ${chips}
@@ -901,6 +915,7 @@
             if (this.st.view === 'connections') return this._cnApply();
             if (this._isConvo()) return this._applyConvoFilter(keepScroll);
             if (this._isGallery()) return this._applyGalleryFilter(keepScroll);
+            if (this._isMap()) return this._mapApply(keepScroll);
             const ad = A();
             const q = this.st.filter.trim().toLowerCase();
             const pk = this.st.person && this.st.person.key;
@@ -1046,7 +1061,7 @@
             const rec = this._sel();
             const ext = this._listExt;
             if (!rec || !ext) {
-                d.innerHTML = `<div class="mp-detail-empty">Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : 'row'} to see the record and its source</div>`;
+                d.innerHTML = `<div class="mp-detail-empty">Select a ${this._isConvo() ? 'message' : this._isGallery() ? 'file' : this._isMap() ? 'location on the map' : 'row'} to see the record and its source</div>`;
                 return;
             }
             const ad = A();
@@ -1073,6 +1088,7 @@
                     ${timeHtml}
                     ${rec.kind === 'app' ? `<div class="mp-iconrow" data-mp-iconbig>${this._iconHtml(this.m.appIconNow(ext, rec), true)}</div>` : ''}
                     ${mediaHtml}
+                    ${rec.kind === 'location' ? this._locDetailExt(rec) : ''}
                     ${rec.kind === 'message' ? this._detailExt(rec) : ''}
                     ${rec.kind === 'message' && !this._isConvo() ? this._threadHtml(rec) : ''}
                     ${this._kv(rec.fields.map(f => [f[0], f[1], '', f[2]]))}
@@ -1354,6 +1370,7 @@
                     const a = this._insActions[n];
                     if (!a) return;
                     if (a.type && a.type.indexOf('cx-') === 0) return this._onInsExt(a);
+                    if (a.type && a.type.indexOf('geo-') === 0) return this._onInsGeo(a);
                     if (a.type === 'person') { this.st.person = { key: a.personKey, label: (this._all.find(r => r.personKey === a.personKey) || {}).person || '' }; }
                     else { this.st.person = null; this.st.day = null; this.st.filter = ''; }
                     this.st.selId = null;
@@ -1493,6 +1510,7 @@
             }
             if (this.st.view === 'list' && this._isGallery()) { this._onKeyGallery(e); return; }
             if (this.st.view === 'connections') { this._onKeyConnections(e); return; }
+            if (this.st.view === 'list' && this._isMap()) { this._onKeyMap(e); return; }
             if (this.st.view === 'list' && this._isConvo()) {
                 const t = this._curThread();
                 if (!t || !this._convoOn) return;

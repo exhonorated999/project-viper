@@ -237,6 +237,52 @@ body.light-mode .mp-modal {
 .mp-dock-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--mp-text3); }
 .mp-dock-lead { font-size: 12px; color: var(--mp-text2); }
 .mp-dock-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--mp-line); font-size: 11px; color: var(--mp-text3); }
+/* Scroll inside a pane never drags the case page behind it. */
+.mp-nav, .mp-main, .mp-dock, .mp-scroll, .mp-threads, .mp-gal, .mp-cntab-scroll, .mp-mpanel, .mp-rec, .mp-src { overscroll-behavior: contain; }
+
+/* Drawer: the dock folds to a thin rail; the view gets the room. */
+.mp-shell .mp-body.is-dockoff { grid-template-columns: 200px minmax(0, 1fr) 30px; }
+.mp-dock.is-off { padding: 0; overflow: hidden; gap: 0; }
+.mp-dock-hrow { display: flex; align-items: center; gap: 6px; }
+.mp-dockx {
+    margin-left: auto;
+    align-self: center;
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--mp-line);
+    border-radius: 5px;
+    background: none;
+    color: var(--mp-text2);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+}
+.mp-dockx:hover { background: var(--mp-bg3); color: var(--mp-accent); }
+.mp-dockrail {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 0;
+    border: 0;
+    background: none;
+    color: var(--mp-text2);
+    cursor: pointer;
+}
+.mp-dockrail:hover { background: var(--mp-bg3); color: var(--mp-accent); }
+.mp-dockrail-i { font-size: 15px; line-height: 1; }
+.mp-dockrail-t {
+    writing-mode: vertical-rl;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+}
+.mp-dockrail-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mp-accent); }
 .mp-ins {
     padding: 8px 9px;
     background: var(--mp-bg2);
@@ -1229,6 +1275,7 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
     .mp-body.is-gallery { grid-template-columns: 165px minmax(0, 1fr) 270px; }
     .mp-body.is-cn { grid-template-columns: 165px minmax(0, 1fr) 260px; }
     .mp-body.is-map { grid-template-columns: 165px minmax(0, 1fr) 270px; }
+    .mp-shell .mp-body.is-dockoff { grid-template-columns: 165px minmax(0, 1fr) 30px; }
     .mp-mbody { grid-template-columns: minmax(0, 1fr) 270px; }
     .mp-viewer-body { grid-template-columns: minmax(0, 1fr) 270px; }
     .mp-convo { grid-template-columns: minmax(190px, 230px) minmax(0, 1fr); }

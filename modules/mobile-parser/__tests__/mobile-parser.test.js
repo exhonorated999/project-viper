@@ -735,7 +735,45 @@ async function galleryUiTests() {
     ok('app icon: large version in the record view', /class="mp-appicon-big"/.test(u._iconHtml({ url: 'data:image/png;base64,AA' }, true)));
     connectionsUiTests(UI);
     await mapUiTests(UI);
+    await dockDrawerTests(UI);
     delete globalThis.MobileParserUI;   // the module tests below run without a UI
+}
+
+async function dockDrawerTests(UI) {
+    console.log('dock drawer (no DOM)');
+    ok('drawer key exported', UI.DOCK_KEY === 'viperMobileParserDock');
+    const cls = () => { const s = new Set(); return { toggle: (c, on) => (on ? s.add(c) : s.delete(c)), contains: (c) => s.has(c) }; };
+    const dock = fakeEl({ classList: cls() });
+    const mbody = fakeEl({ classList: cls() });
+    const u = Object.create(UI.prototype);
+    Object.assign(u, {
+        st: { view: 'locations', selId: 'r1', dockTab: 'ins' },
+        root: { contains: () => true },
+        _q: (s) => (s === '[data-mp-dock]' ? dock : s === '[data-mp-body]' ? mbody : null),
+        _isConvo: () => false, _isGallery: () => false, _isMap: () => true,
+        _ext: () => null, _paintDetail() {},
+    });
+    store.delete(UI.DOCK_KEY);
+    const cards = [{ title: 'Places', text: '3 numbered places' }];
+    u._paintDock(cards, 'lead');
+    ok('drawer: open by default, with a hide button', !dock.classList.contains('is-off') && !mbody.classList.contains('is-dockoff')
+        && /data-mp-act="dock" data-open="0"/.test(dock.innerHTML) && /Nothing is flagged by the software/.test(dock.innerHTML));
+    const click = (open) => u._onClick({ target: { closest: () => fakeEl({ attrs: { 'data-mp-act': 'dock', 'data-open': open } }) } });
+    await click('0');
+    ok('drawer: hide folds to a rail and is remembered', store.get(UI.DOCK_KEY) === 'closed' && dock.classList.contains('is-off') && mbody.classList.contains('is-dockoff')
+        && /class="mp-dockrail" data-mp-act="dock" data-open="1"/.test(dock.innerHTML) && /Location · Insights/.test(dock.innerHTML));
+    ok('drawer: rail marks a selected location', /mp-dockrail-dot/.test(dock.innerHTML) && !/mp-ins-t/.test(dock.innerHTML));
+    await click('1');
+    ok('drawer: rail opens it again (cards kept)', !store.has(UI.DOCK_KEY) && !dock.classList.contains('is-off') && !mbody.classList.contains('is-dockoff')
+        && /3 numbered places/.test(dock.innerHTML));
+    u._isMap = () => false;
+    u._paintDock(cards, '');
+    ok('drawer: plain insights dock has the hide button too', /mp-dock-hrow[\s\S]*data-mp-act="dock" data-open="0"/.test(dock.innerHTML));
+    const css = fs.readFileSync(path.join(MP, 'mobile-parser.css'), 'utf8');
+    ok('drawer: closed grid keeps a rail column (wide and narrow)', (css.match(/\.mp-shell \.mp-body\.is-dockoff \{ grid-template-columns: \d+px minmax\(0, 1fr\) 30px; \}/g) || []).length === 2);
+    const src = fs.readFileSync(path.join(MP, 'mp-ui.js'), 'utf8');
+    ok('fit: page scroller watched and unwatched', /_fitUnwatch\(\)/.test(src) && /this\._fitRO\.disconnect\(\)/.test(src) && /removeEventListener\('scroll', this\._onFitScroll\)/.test(src));
+    store.delete(UI.DOCK_KEY);
 }
 
 // ─── module with fake engines ───────────────────────────────────────────

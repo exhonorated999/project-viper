@@ -36,6 +36,7 @@
 
     const LEGACY_KEY = 'viperMobileParserLegacyTabs';
     const MSG_MODE_KEY = 'viperMobileParserMsgMode';   // 'list' = table; anything else = conversations
+    const DOCK_KEY = 'viperMobileParserDock';          // 'closed' = right panel folded to a rail
     const TROW_H = 62;      // conversation row height (px)
     const WIN = 150;        // messages rendered either side of the anchor
 
@@ -134,20 +135,63 @@
             const bar = tabs && tabs.closest('.border-b');
             const sc = this.root.closest('.overflow-y-auto');
             if (!bar || !sc) return;
+            this._fitWatch(sc, bar);
             const host = this.root.parentElement;
             const cs = host && root.getComputedStyle ? root.getComputedStyle(host) : null;
-            const pad = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 0;
-            sh.style.height = Math.max(520, Math.floor(sc.clientHeight - bar.offsetHeight - pad)) + 'px';
-            if (scroll) {
-                const d = bar.getBoundingClientRect().top - sc.getBoundingClientRect().top;
-                if (d > 0) sc.scrollTop += d;
+            const padB = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+            // Positions inside the scroll content (independent of the current scroll).
+            const top0 = sc.getBoundingClientRect().top - sc.scrollTop;
+            const barY = bar.getBoundingClientRect().top - top0;
+            const shY = sh.getBoundingClientRect().top - top0;
+            // With the tab bar at the top of the view, the shell runs to the bottom edge.
+            sh.style.height = Math.max(520, Math.floor(sc.clientHeight - (shY - barY) - padB)) + 'px';
+            if (scroll && barY > sc.scrollTop) sc.scrollTop = barY;
+            this._fitClamp();
+        }
+
+        /** Watch the page scroller: re-fit when it changes size, never scroll past the shell's bottom. */
+        _fitWatch(sc, bar) {
+            if (this._fitSc === sc) return;
+            this._fitUnwatch();
+            this._fitSc = sc;
+            this._onFitScroll = () => { if (this._alive()) this._fitClamp(); };
+            sc.addEventListener('scroll', this._onFitScroll, { passive: true });
+            if (typeof ResizeObserver === 'function') {
+                let raf = 0;
+                this._fitRO = new ResizeObserver(() => {
+                    if (raf) return;
+                    raf = requestAnimationFrame(() => { raf = 0; if (this._alive()) this._fit(); });
+                });
+                this._fitRO.observe(sc);
+                this._fitRO.observe(bar);
             }
+        }
+
+        _fitUnwatch() {
+            if (this._fitSc && this._onFitScroll) this._fitSc.removeEventListener('scroll', this._onFitScroll);
+            if (this._fitRO) this._fitRO.disconnect();
+            this._fitSc = null; this._onFitScroll = null; this._fitRO = null;
+        }
+
+        /** Empty page space below the shell is never shown (that space belongs to the view). */
+        _fitClamp() {
+            const sc = this._fitSc;
+            const sh = this._q('[data-mp-shell]');
+            if (!sc || !sh || this.st.classic) return;
+            const host = this.root.parentElement;
+            const cs = host && root.getComputedStyle ? root.getComputedStyle(host) : null;
+            const padB = cs ? (parseFloat(cs.paddingBottom) || 0) : 0;
+            const top0 = sc.getBoundingClientRect().top - sc.scrollTop;
+            const end = sh.getBoundingClientRect().bottom - top0 + padB;   // shell bottom in content coords
+            const max = Math.ceil(end - sc.clientHeight);
+            if (max >= 0 && sc.scrollTop > max + 1) sc.scrollTop = max;
         }
 
         _alive() {
             if (this.root && this.root.isConnected) return true;
             document.removeEventListener('keydown', this._onKey);
             if (this._onResize) window.removeEventListener('resize', this._onResize);
+            this._fitUnwatch();
             this._closeModal();
             this._closeViewer(true);
             this._mapStop();
@@ -329,16 +373,32 @@
                 </div>`;
             }).join('');
             this._dockCards = cards; this._dockLead = lead;
+            const tabbed = this._isConvo() || this._isGallery() || this._isMap();
+            const recWord = this._isGallery() ? 'File' : this._isMap() ? 'Location' : 'Message';
+            // Drawer: the dock can be closed to a thin rail (remembered on this computer).
+            const closed = this._dockClosed();
+            const mbody = this._q('[data-mp-body]');
+            if (mbody && mbody.classList) mbody.classList.toggle('is-dockoff', closed);
+            if (dock.classList) dock.classList.toggle('is-off', closed);
+            if (closed) {
+                const label = tabbed ? `${recWord} · Insights` : 'Insights';
+                const sel = tabbed && !!this.st.selId;
+                dock.innerHTML = `<button class="mp-dockrail" data-mp-act="dock" data-open="1" title="Show the ${esc(label)} panel">
+                    <span class="mp-dockrail-i">‹</span><span class="mp-dockrail-t">${esc(label)}</span>${sel ? `<span class="mp-dockrail-dot" title="A ${esc(recWord.toLowerCase())} is selected"></span>` : ''}</button>`;
+                return;
+            }
+            const hide = '<button class="mp-dockx" data-mp-act="dock" data-open="0" title="Hide this panel (more room for the view)">›</button>';
             const insHtml = `${lead ? `<div class="mp-sub mp-dock-lead">${esc(lead)}</div>` : ''}
                 ${body || '<div class="mp-sub mp-dock-lead">Nothing to note for this view.</div>'}`;
             const foot = '<div class="mp-dock-foot">Annotations only. Nothing is flagged by the software. You decide what to flag.</div>';
-            if (this._isConvo() || this._isGallery() || this._isMap()) {
+            if (tabbed) {
                 // Conversations / gallery / map: the dock holds the selected record (with its source) and the insights.
                 const tab = this.st.dockTab === 'ins' ? 'ins' : 'rec';
                 dock.innerHTML = `
                     <div class="mp-docktabs">
-                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">${this._isGallery() ? 'File' : this._isMap() ? 'Location' : 'Message'}</button>
+                        <button class="mp-dtab ${tab === 'rec' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="rec">${recWord}</button>
                         <button class="mp-dtab ${tab === 'ins' ? 'is-on' : ''}" data-mp-act="dtab" data-tab="ins">Insights</button>
+                        ${hide}
                     </div>
                     ${tab === 'rec' ? '<div class="mp-detail is-dock" data-mp-detail></div>' : insHtml}
                     ${foot}`;
@@ -346,10 +406,12 @@
                 return;
             }
             dock.innerHTML = `
-                <div class="mp-dock-h">Insights</div>
+                <div class="mp-dock-hrow"><div class="mp-dock-h">Insights</div>${hide}</div>
                 ${insHtml}
                 ${foot}`;
         }
+
+        _dockClosed() { try { return localStorage.getItem(DOCK_KEY) === 'closed'; } catch (_) { return false; } }
 
         _chip(v, label) {
             const ad = A();
@@ -1457,6 +1519,12 @@
                 case 'dtab':
                     this.st.dockTab = b.getAttribute('data-tab') === 'ins' ? 'ins' : 'rec';
                     return this._paintDock(this._dockCards, this._dockLead);
+                case 'dock':
+                    try {
+                        if (b.getAttribute('data-open') === '0') localStorage.setItem(DOCK_KEY, 'closed');
+                        else localStorage.removeItem(DOCK_KEY);
+                    } catch (_) {}
+                    return this._paintDock(this._dockCards, this._dockLead);
                 default: return this._onClickExt(act, b, e);
             }
         }
@@ -1543,6 +1611,7 @@
 
     MobileParserUI.LEGACY_KEY = LEGACY_KEY;
     MobileParserUI.MSG_MODE_KEY = MSG_MODE_KEY;
+    MobileParserUI.DOCK_KEY = DOCK_KEY;
     root.MobileParserUI = MobileParserUI;
     if (typeof module === 'object' && module && module.exports) module.exports = MobileParserUI;
 }(typeof window !== 'undefined' ? window : globalThis));

@@ -7,8 +7,8 @@
  * file and its EXIF in the dock; double-click (or Enter, or View large)
  * opens the large viewer.
  *
- * Rules: thumbnails are blurred until revealed (Blur thumbnails, on by
- * default, like the BitTorrent screens); dates are shown as stored; items
+ * Rules: Blur thumbnails is the investigator's choice (off by default;
+ * when on, pictures stay blurred until revealed); dates are shown as stored; items
  * without the chosen date go last, never guessed; every tile carries its
  * source chip; evidence is read-only.
  */
@@ -24,7 +24,7 @@
     const cssEsc = (s) => (root.CSS && typeof root.CSS.escape === 'function') ? root.CSS.escape(String(s)) : String(s).replace(/["\\]/g, '\\$&');
 
     const MODE_KEY = 'viperMobileParserMediaMode';      // 'table' = table; anything else = gallery
-    const BLUR_KEY = 'viperMobileParserBlur';           // '0' = off; anything else = on
+    const BLUR_KEY = 'viperMobileParserBlur';           // '1' = on; anything else = off (the default)
     const REVEAL_ALL_KEY = 'viperMobileParserRevealAll'; // sessionStorage: '1' = revealed for this session
     const GAL_KEY = 'viperMobileParserGallery';         // { by, dir, type, size }
     const SIZES = { s: 112, m: 160, l: 220 };
@@ -42,7 +42,7 @@
 
         _mediaMode() { try { return localStorage.getItem(MODE_KEY) === 'table' ? 'table' : 'gallery'; } catch (_) { return 'gallery'; } },
         _isGallery() { return this.st.view === 'list' && this.st.kind === 'media' && this._mediaMode() === 'gallery'; },
-        _blurOn() { try { return localStorage.getItem(BLUR_KEY) !== '0'; } catch (_) { return true; } },
+        _blurOn() { try { return localStorage.getItem(BLUR_KEY) === '1'; } catch (_) { return false; } },
         _revealAll() { try { return sessionStorage.getItem(REVEAL_ALL_KEY) === '1'; } catch (_) { return false; } },
         _gst() {
             if (!this._gs) {
@@ -187,7 +187,7 @@
                 <span class="mp-seg" title="Tile size">${['s', 'm', 'l'].map(k =>
                     `<button class="${gs.size === k ? 'is-on' : ''}" data-mp-act="gsize" data-size="${k}">${k.toUpperCase()}</button>`).join('')}</span>
                 <span class="mp-spacer"></span>
-                <label class="mp-glabel" title="Pictures stay blurred until you reveal them"><input type="checkbox" data-mp-gblur ${blur ? 'checked' : ''}> Blur thumbnails</label>
+                <label class="mp-glabel" title="When ticked, pictures and video stills stay blurred until you reveal them (remembered on this computer)"><input type="checkbox" data-mp-gblur ${blur ? 'checked' : ''}> Blur thumbnails</label>
                 <button class="mp-btn" data-mp-act="grevealall" ${blur ? '' : 'disabled'} title="Show every thumbnail unblurred until VIPER is closed">${all ? 'Blur again' : 'Reveal all (this session)'}</button>
                 <div class="mp-gnote mp-sub">Days follow the chosen date as stored in the record (a date stored with a time zone is grouped by its UTC day).
                     ${this._gorder.undated ? `${plural(this._gorder.undated, 'file has', 'files have')} no ${gs.by === 'taken' ? 'date taken' : gs.by === 'modified' ? 'modified date' : 'date taken or modified date'} and ${this._gorder.undated === 1 ? 'is' : 'are'} listed last.` : ''}</div>`;

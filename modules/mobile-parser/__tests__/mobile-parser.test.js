@@ -348,8 +348,8 @@ ok('every mp-* class used in markup has a style', missing.length === 0, missing)
 ok('dock cards never shrink under the footer (text drawn over text)', /\.mp-dock > \* \{ flex-shrink: 0; \}/.test(css));
 ok('gallery: media opens as a gallery by default; table is the switch', galSrc.includes("const MODE_KEY = 'viperMobileParserMediaMode'")
     && /_mediaMode\(\)\s*\{[^}]*=== 'table' \? 'table' : 'gallery'/.test(galSrc));
-ok('gallery: thumbnails blurred by default (only "0" turns it off); reveal-all lasts this session only',
-    /_blurOn\(\)\s*\{[^}]*!== '0'/.test(galSrc) && /sessionStorage\.getItem\(REVEAL_ALL_KEY\)/.test(galSrc) && !/localStorage\.setItem\(REVEAL_ALL_KEY/.test(galSrc));
+ok('gallery: blur is off by default (only "1" turns it on); reveal-all lasts this session only',
+    /_blurOn\(\)\s*\{[^}]*=== '1'/.test(galSrc) && /sessionStorage\.getItem\(REVEAL_ALL_KEY\)/.test(galSrc) && !/localStorage\.setItem\(REVEAL_ALL_KEY/.test(galSrc));
 ok('gallery: the viewer is not a role=dialog (keys stay live) and is read-only', !/role="dialog"/.test(galSrc) && /Read-only view of the file/.test(galSrc));
 ok('gallery: html loads mp-gallery.js after mp-ui.js', (() => {
     const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
@@ -390,6 +390,9 @@ ok('map: preferences never store a spot, a time or a day', (() => {
 ok('layout: the parser fills the tab area (host class, no p-8 around it)', /#tabContent\.mp-tabhost \{ padding:/.test(css)
     && /contentDiv\.classList\.toggle\('mp-tabhost', tabId === 'mobileParser'( \|\| tabId === 'computerParser')?\)/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8'))
     && /window\.removeEventListener\('resize', this\._onResize\)/.test(uiSrc));
+ok('layout: host beats the page #tabContent rule (160px !important pad, max-height, own scroll)',
+    /#tabContent\.mp-tabhost \{ padding: [^;]*!important; max-height: none; overflow: visible; \}/.test(css)
+    && /#tabContent \{\s*max-height: calc\(100vh - 200px\);[\s\S]*?padding-bottom: 160px !important;/.test(fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8')));
 
 // ─── adapters: connections ──────────────────────────────────────────────
 console.log('connections model');
@@ -550,7 +553,7 @@ async function mapUiTests(UI) {
         { id: 'mm2', timestamp: D + 9 * H + 12 * MN, direction: 'outgoing', address: '5550100009', body: 'near a record', kind: 'sms' },
     ] }, { summary: sCb });
     const media = [
-        { recordId: 'media:p1', kind: 'media', cells: { name: 'IMG_1.JPG' }, src: { gps: { lat: 10.001, lng: 20.001 }, capturedAt: D + 9 * H + 15 * MN } },
+        { recordId: 'media:p1', kind: 'media', cells: { name: 'IMG_1.JPG' }, gallery: { type: 'photo', takenText: '2026-03-01 09:15:00 (UTC)' }, src: { gps: { lat: 10.001, lng: 20.001 }, capturedAt: D + 9 * H + 15 * MN } },
         { recordId: 'media:p2', kind: 'media', cells: { name: 'IMG_2.JPG' }, src: { gps: { lat: 0, lng: 0 } } },
     ];
     const flags = new Set();
@@ -643,6 +646,33 @@ async function mapUiTests(UI) {
     p.pick = { type: 'est', rid: Array.from(u._mEst.keys())[0] };
     u._mPanel(false);
     ok('layers: estimated pick names it and the time gap', /Estimated position: 1 item/.test(panel()) && /2 min after the location record/.test(panel()));
+    ok('layers: estimated rows show in the panel on the right (no leaving the map)', /data-mp-act="geo-show" data-kind="message"/.test(panel()));
+    // Same screen: a picked item is shown in the dock, the map stays.
+    const estRid = u._mEst.values().next().value.items[0].o.rec.recordId;
+    let opened = 0; u.openRecord = () => { opened++; };
+    await u._onClickExt('geo-show', fakeEl({ attrs: { 'data-kind': 'message', 'data-rid': estRid } }));
+    ok('side: message shown in the dock, map not left', u._mSide && u._mSide.rid === estRid && opened === 0 && u.st.dockTab === 'rec' && u._mapRecWord() === 'Message');
+    ok('side: the record view reads the picked item', u._sel() === u._mSide.rec);
+    const sh = u._sideHtml(u._mSide.rec);
+    ok('side: estimated position and its gap are said', /Estimated position: it has no position of its own/.test(sh) && /2 min after the location record/.test(sh));
+    ok('side: bar offers close and Open in its list', /data-mp-act="geo-side-close"/.test(u._sideBarHtml(u._mSide.rec)) && /Open in Messages ↗/.test(u._sideBarHtml(u._mSide.rec)));
+    ok('side: estimated row marked as shown', /mp-mrow is-sel" data-mp-act="geo-show"/.test(panel()));
+    store.set(UI.DOCK_KEY, 'closed');
+    const phKey = u._mPh.keys().next().value;
+    p.pick = { type: 'photo', key: phKey };
+    u._mSideSet({ kind: 'media', rid: 'media:p1', rec: media[0] }, false);
+    ok('side: a photo marker opens the drawer and shows the photo there', !store.has(UI.DOCK_KEY) && u._mSide.rid === 'media:p1' && u._mapRecWord() === 'Photo');
+    const psh = u._sideHtml(media[0]);
+    ok('side: photo slot, GPS from the file, dates, EXIF', /data-mp-mmedia/.test(psh) && /GPS stored in the file \(10\.00100, 20\.00100\)/.test(psh) && /2026-03-01 09:15/.test(psh) && /data-mp-exif/.test(psh));
+    ok('photo pick: listed with small pictures, click shows it on the right', /mp-mthumb" data-mp-mthumb="media:p1"/.test(panel()) && /Click one to see it in the panel on the right/.test(panel())
+        && /mp-mrow is-sel" data-mp-act="geo-show" data-kind="media" data-rid="media:p1"/.test(panel()));
+    ok('side: no verdict words', !verdictRe.test(sh + psh + panel()));
+    u._onKeyMap({ key: 'Escape', preventDefault() {} });
+    ok('side: Esc closes the shown item first, keeps the pick', !u._mSide && p.pick && p.pick.type === 'photo' && u._mapRecWord() === 'Location' && u._sel() !== media[0]);
+    u._onKeyMap({ key: 'Escape', preventDefault() {} });
+    ok('side: second Esc closes the pick', !p.pick);
+    await u._onClickExt('geo-show', fakeEl({ attrs: { 'data-kind': 'media', 'data-rid': 'media:nope' } }));
+    ok('side: unknown record leaves nothing shown', !u._mSide);
     p.pick = null;
     const bRec = locs.find(r => r.src.t === D + 9 * H + 10 * MN);
     const det = (u.st.selId = bRec.recordId, u._locDetailExt(bRec));
@@ -696,17 +726,21 @@ async function galleryUiTests() {
     await new Promise(r => setTimeout(r, 20));
     ok('gallery: the rest are read as the first finish', asked.length === 6, asked);
     u._paintGalleryRows(true);
-    ok('gallery: thumbnails blurred until revealed, with a reveal button', /mp-gt-img is-blur/.test(cv.innerHTML) && /data-mp-act="greveal" data-rid="a"/.test(cv.innerHTML));
+    ok('gallery: blur is off by default (pictures shown, no reveal buttons)', !/is-blur/.test(cv.innerHTML) && !/greveal/.test(cv.innerHTML) && /data:image\/jpeg/.test(cv.innerHTML));
+    store.set('viperMobileParserBlur', '1');
+    u._paintGalleryRows(true);
+    ok('gallery: Blur on: thumbnails blurred until revealed, with a reveal button', /mp-gt-img is-blur/.test(cv.innerHTML) && /data-mp-act="greveal" data-rid="a"/.test(cv.innerHTML));
     u._onClickExt('greveal', { getAttribute: (k) => (k === 'data-rid' ? 'a' : null) });
     ok('gallery: reveal one tile', !/data-mp-act="greveal" data-rid="a"/.test(cv.innerHTML) && /data-mp-act="greveal" data-rid="b"/.test(cv.innerHTML));
     store.set('viperMobileParserBlur', '0');
     u._paintGalleryRows(true);
     ok('gallery: Blur thumbnails off shows every picture', !/is-blur/.test(cv.innerHTML) && !/greveal/.test(cv.innerHTML));
-    store.delete('viperMobileParserBlur');
+    store.set('viperMobileParserBlur', '1');
     ssn.set('viperMobileParserRevealAll', '1');
     u._paintGalleryRows(true);
     ok('gallery: Reveal all (this session)', !/is-blur/.test(cv.innerHTML));
     ssn.delete('viperMobileParserRevealAll');
+    store.delete('viperMobileParserBlur');
     const key = (k) => ({ key: k, preventDefault() {} });
     const seq = [];
     for (const k of ['ArrowRight', 'ArrowDown', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'ArrowLeft']) { u._onKeyGallery(key(k)); seq.push(u.st.selId); }
@@ -803,6 +837,9 @@ async function dockDrawerTests(UI) {
     const r = await mod.loadRecords(ext, 'message');
     ok('loadRecords reads the engine surface', r.state === 'imported' && r.records.length === 3 && r.notes.length === 1);
     ok('loadRecords is cached', (await mod.loadRecords(ext, 'message')) === r);
+    const vs = await mod._videoStill(ext, { kind: 'media', gallery: { type: 'video' }, src: {}, media: { engine: 'cellebrite' } });
+    ok('video tile without a screen keeps the video icon with the reason', vs && vs.icon === 'video' && /Open it to play/.test(vs.note) && !vs.url);
+    ok('video tiles ask for a still (not a bare icon)', /if \(g\.type === 'video'\) return this\._videoStill\(ext, rec\);/.test(fs.readFileSync(path.join(MP, 'mp-module.js'), 'utf8')));
     ok('zero-count list says zero', (await mod.loadRecords(ext, 'call')).state === 'zero');
     ok('not-parsed list says not parsed', (await mod.loadRecords(exts[1], 'location')).state === 'not-parsed');
     const dpMsgs = await mod.loadRecords(exts[1], 'message');

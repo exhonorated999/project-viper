@@ -539,7 +539,7 @@
             const g = rec.gallery || {};
             const it = rec.src || {};
             const name = String(it.filename || it.fileName || (rec.cells && rec.cells.name) || '');
-            if (g.type === 'video') return { icon: 'video', note: 'Video. Open it to play.' };
+            if (g.type === 'video') return this._videoStill(ext, rec);
             if (g.type === 'audio') return { icon: 'audio', note: 'Audio file' };
             if (g.type !== 'photo') return { icon: 'file', note: 'Not a picture' };
             if (/heic|heif/i.test(String(it.mime || '') + ' ' + name)) return { icon: 'photo', note: 'HEIC picture. VIPER cannot draw this format; its EXIF can still be read.' };
@@ -584,6 +584,67 @@
                 };
                 img.onerror = () => resolve(null);
                 img.src = dataUri;
+            });
+        }
+
+        /**
+         * A still for a video tile: one frame drawn from the file (about 1 s in), as a
+         * ≤360 px JPEG. Videos are read one at a time; large files and formats this
+         * computer cannot play keep the video icon with the reason.
+         */
+        _videoStill(ext, rec) {
+            const it = rec.src || {};
+            const md = rec.media || {};
+            const icon = (note) => ({ icon: 'video', note });
+            if (typeof document === 'undefined' || typeof URL === 'undefined') return Promise.resolve(icon('Video. Open it to play.'));
+            if (md.engine === 'cellebrite' && (Number(it.size) || 0) > 32 * 1048576) return Promise.resolve(icon('Large video: no still is drawn for the tile. Open it to play.'));
+            const run = async () => {
+                let r;
+                try { r = await this.mediaView(ext, rec); } catch (e) { r = { note: 'Could not read: ' + ((e && e.message) || e) }; }
+                if (!r || !r.url) return icon((r && r.note) || 'Video. Open it to play.');
+                const still = await this._frameOf(r.url);
+                if (r.revoke) { try { URL.revokeObjectURL(r.url); } catch (_) {} }
+                return still ? { url: still, still: true } : icon('Video. VIPER could not draw a still from it (this computer may not play its format). Open it to try playing it.');
+            };
+            const p = (this._vsChain || Promise.resolve()).then(run, run);
+            this._vsChain = p.catch(() => {});
+            return p;
+        }
+
+        _frameOf(url) {
+            return new Promise((resolve) => {
+                const v = document.createElement('video');
+                let done = false;
+                const fin = (val) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(to);
+                    try { v.removeAttribute('src'); v.load(); } catch (_) {}
+                    resolve(val);
+                };
+                const to = setTimeout(() => fin(null), 10000);
+                const draw = () => {
+                    try {
+                        const w = v.videoWidth, h = v.videoHeight;
+                        if (!w || !h) return fin(null);
+                        const s = Math.min(1, 360 / Math.max(w, h));
+                        const c = document.createElement('canvas');
+                        c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+                        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+                        fin(c.toDataURL('image/jpeg', 0.8));
+                    } catch (_) { fin(null); }
+                };
+                v.muted = true;
+                v.preload = 'auto';
+                v.onloadeddata = () => {
+                    const d = v.duration;
+                    const at = isFinite(d) && d > 0 ? Math.min(1, d / 10) : 0;
+                    if (at < 0.05) return draw();
+                    v.onseeked = draw;
+                    try { v.currentTime = at; } catch (_) { draw(); }
+                };
+                v.onerror = () => fin(null);
+                v.src = url;
             });
         }
 

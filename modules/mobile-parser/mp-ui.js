@@ -230,6 +230,10 @@
         _onKeyMap() { return false; }
         _onInsGeo() {}
         _locDetailExt() { return ''; }
+        _mapRecWord() { return 'Location'; }
+        _sideHtml() { return ''; }
+        _sideBarHtml() { return ''; }
+        _sideFill() {}
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -374,7 +378,7 @@
             }).join('');
             this._dockCards = cards; this._dockLead = lead;
             const tabbed = this._isConvo() || this._isGallery() || this._isMap();
-            const recWord = this._isGallery() ? 'File' : this._isMap() ? 'Location' : 'Message';
+            const recWord = this._isGallery() ? 'File' : this._isMap() ? this._mapRecWord() : 'Message';
             // Drawer: the dock can be closed to a thin rail (remembered on this computer).
             const closed = this._dockClosed();
             const mbody = this._q('[data-mp-body]');
@@ -1134,7 +1138,9 @@
             const timeHtml = t ? `<div class="mp-time"><div class="mp-time-v">${esc(t.display)}</div><div class="mp-sub">${esc(t.basisLabel)}</div>
                 ${t.derivedUtc ? `<details class="mp-how"><summary>UTC (worked out by VIPER)</summary><div>${esc(t.derivedUtc)}</div></details>` : ''}</div>` : '';
             const gal = !!(rec.media && this._isGallery());
-            const mediaHtml = gal ? this._galDetailMedia(rec) : rec.media ? `<div class="mp-media" data-mp-media>
+            // Map: a photo, video, message or call picked on the map is shown here, on the same screen.
+            const side = this._sideHtml(rec);
+            const mediaHtml = gal ? this._galDetailMedia(rec) : side ? side : rec.media ? `<div class="mp-media" data-mp-media>
                 <button class="mp-btn" data-mp-act="reveal-media">Show this picture</button>
                 <span class="mp-sub">Pictures are shown only when you ask.</span></div>` : '';
             const prov = rec.provenance;
@@ -1142,6 +1148,7 @@
             const rawKeys = Object.keys(rec.raw || {});
             d.innerHTML = `
                 <div class="mp-rec">
+                    ${side ? this._sideBarHtml(rec) : ''}
                     <div class="mp-rec-head">
                         <span class="mp-sub">${KIND_ICON[rec.kind]} ${esc(K.one)}</span>
                         <b class="mp-grow mp-break">${esc(rec.person || rec.cells.name || rec.cells.ssid || rec.cells.service || '')}</b>
@@ -1175,6 +1182,7 @@
                         ${this._kv(rawKeys.map(k => [k, rec.raw[k] == null ? '' : rec.raw[k]]))}</details>
                 </div>`;
             if (gal) this._fillGalDetail(d, rec);
+            else if (side) this._sideFill(d, rec);
             if (rec.kind === 'app') {
                 this.m.appIcon(ext, rec).then((v) => {
                     if (this._sel() !== rec) return;

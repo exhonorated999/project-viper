@@ -45,9 +45,11 @@ body.light-mode .mp-modal {
 
 /* ─── shell + header ─────────────────────────────────────────────── */
 
-/* case-detail's #tabContent carries p-8 pb-24; the parser fills the tab
-   area instead (mp-ui _fit sets the exact shell height). */
-#tabContent.mp-tabhost { padding: 6px 8px 8px; }
+/* case-detail's #tabContent carries p-8 pb-24 and a page rule
+   (max-height: calc(100vh - 200px); overflow-y: auto; padding-bottom: 160px !important).
+   The parser fills the tab area instead (mp-ui _fit sets the exact shell height),
+   so for MP/CP the host is not a second scroller and has no big bottom pad. */
+#tabContent.mp-tabhost { padding: 6px 8px 8px !important; max-height: none; overflow: visible; }
 
 .mp-shell {
     display: flex;
@@ -1242,6 +1244,31 @@ body.light-mode .mp-cnn-t { stroke: rgba(255, 255, 255, 0.9); }
 .mp-mrow.is-sel { border-color: var(--mp-accent); background: var(--mp-accent-bg); }
 .mp-mrow-t { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .mp-mtag { flex: 0 0 auto; min-width: 64px; font-size: 11px; font-weight: 600; color: var(--mp-text2); white-space: nowrap; }
+.mp-mthumb {
+    flex: 0 0 auto; width: 40px; height: 40px; overflow: hidden; border-radius: 5px;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 18px;
+    background: rgba(0, 0, 0, 0.25); border: 1px solid var(--mp-line);
+}
+.mp-mthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mp-mthumb.is-blur img { filter: blur(8px); transform: scale(1.15); }
+/* dock: an item picked on the map, shown in place */
+.mp-mside-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.mp-mside-where { margin-bottom: 6px; }
+.mp-mside { margin-top: 2px; }
+.mp-gd-img.mp-mside-media { height: 240px; }
+.mp-gd-img.mp-mside-media video { max-width: 100%; max-height: 100%; display: block; background: #000; }
+.mp-gd-img.is-blur video { filter: blur(28px); pointer-events: none; }
+.mp-mbig {
+    position: absolute; inset: 0; z-index: 1100;
+    display: flex; flex-direction: column; background: rgba(5, 8, 12, 0.94);
+}
+.mp-mbig-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--mp-line); color: var(--mp-text); font-size: 12px; }
+.mp-mbig-bar .mp-mrow-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-mbig-media { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 8px; }
+.mp-mbig-media img, .mp-mbig-media video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.mp-mbig-media.is-blur img, .mp-mbig-media.is-blur video { filter: blur(28px); }
+.mp-mbig-media.is-blur video { pointer-events: none; }
+.mp-mbig-foot { padding: 4px 8px; font-size: 11px; color: var(--mp-text2); border-top: 1px solid var(--mp-line); }
 .mp-mnum {
     flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
     min-width: 22px; height: 20px; padding: 0 4px; border-radius: 10px;

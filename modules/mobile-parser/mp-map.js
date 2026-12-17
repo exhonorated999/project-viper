@@ -88,6 +88,8 @@
 
     const prevClick = UI.prototype._onClickExt;
     const prevChange = UI.prototype._onChangeExt;
+    const prevSel = UI.prototype._sel;
+    const PICK_THUMBS = 40;
 
     Object.assign(UI.prototype, {
 
@@ -158,6 +160,7 @@
             const ad = A();
             const p = this._mpst();
             this._closeViewer(true);
+            this._mSideClear();
             if (p.extId !== ext.id) {
                 Object.assign(p, { extId: ext.id, place: null, whenMs: null, spot: null, from: '', to: '', day: null, dayT: null, view: null, pick: null, pass: null });
                 this._mLayData = null;
@@ -265,6 +268,7 @@
         },
 
         _mapStop() {
+            this._mSideClear();
             if (this._mPlayT) { clearInterval(this._mPlayT); this._mPlayT = null; }
             if (this._mRO) { try { this._mRO.disconnect(); } catch (_) {} this._mRO = null; }
             if (this._mRaf) { cancelAnimationFrame(this._mRaf); this._mRaf = null; }
@@ -585,6 +589,7 @@
             const g = this._g;
             const x = g && g.byRid.get(rid);
             if (!x) return;
+            if (this._mSideClear() && this._mpst().pick) this._mPanel(true);
             this.st.selId = rid;
             this.st.dockTab = 'rec';
             this._mSelCircle();
@@ -828,7 +833,11 @@
                 }
                 if (this._mPhGrp) for (const grp of this._mPh.values()) {
                     Lf.marker([grp.lat, grp.lng], { icon: this._mIcon('mp-mph', `🖼️${grp.items.length > 1 ? `<b>${grp.items.length}</b>` : ''}`, 34, 22), keyboard: false, title: `${plural(grp.items.length, 'photo', 'photos')} (GPS stored in the file)` })
-                        .on('click', () => { p.pick = { type: 'photo', key: grp.key }; this._mPanel(false); }).addTo(this._mPhGrp);
+                        .on('click', () => {
+                            p.pick = { type: 'photo', key: grp.key };
+                            const first = grp.items[0].rec;
+                            this._mSideSet({ kind: 'media', rid: first.recordId, rec: first }, false);
+                        }).addTo(this._mPhGrp);
                 }
             }
             const gap = p.lgap * MIN;
@@ -903,6 +912,7 @@
             }
             if (p.tool === 'when' && this._mWhen) this._mFillOthers(tok);
             if (p.tool === 'layers') this._mLayStatPaint();
+            if (p.pick && p.pick.type === 'photo') this._mFillThumbs(el, tok);
         },
 
         _mClockLine() {
@@ -926,8 +936,9 @@
                 const d = o.t - ref;
                 rel = Math.abs(d) < MIN ? ' · same minute' : ` · ${fmtS(Math.abs(d))} ${d < 0 ? 'before' : 'after'}`;
             }
-            return `<button class="mp-mrow" data-mp-act="geo-open" data-kind="${esc(o.kind)}" data-rid="${esc(o.rec.recordId)}" title="Open in ${esc(A().KINDS[o.kind].label)}">
-                <span class="mp-mtag">${KIND_ICON[o.kind]} ${esc(KIND_WORD[o.kind])}</span>
+            const on = this._mSide && this._mSide.rid === o.rec.recordId;
+            return `<button class="mp-mrow ${on ? 'is-sel' : ''}" data-mp-act="geo-show" data-kind="${esc(o.kind)}" data-rid="${esc(o.rec.recordId)}" title="Show it in the panel on the right">
+                <span class="mp-mtag">${KIND_ICON[o.kind]} ${esc(this._mKindWord(o.rec))}</span>
                 <span class="mp-mrow-t">${esc(ck.fmt(o.t, true))}${esc(rel)}<br><span class="mp-sub">${esc(this._mOtherLine(o))}</span></span></button>`;
         },
 
@@ -1187,7 +1198,7 @@
                 <label class="mp-mchk"><input type="checkbox" data-mp-geo="lay-calls" ${L0.calls ? 'checked' : ''}> 📞 Calls at the nearest location record (estimated)</label>
                 <label class="mp-mopt">Only when a location record is within <select class="mp-msel" data-mp-geo="lgap">${LGAPS.map(v => `<option value="${v}" ${p.lgap === v ? 'selected' : ''}>${v} min</option>`).join('')}</select></label>
                 <div data-mp-mlstat></div>
-                <div class="mp-mnote">Messages and calls have no position of their own. Each one is drawn at the location record nearest in time (within the limit) with a dashed outline, and the time gap is listed when you click it. Photos are drawn at the GPS position stored in the file; no thumbnails are shown on the map.</div>
+                <div class="mp-mnote">Messages and calls have no position of their own. Each one is drawn at the location record nearest in time (within the limit) with a dashed outline, and the time gap is listed when you click it. Photos are drawn at the GPS position stored in the file. Click a marker or a listed item to see it in the panel on the right without leaving the map.</div>
                 ${this._mClockLine()}
                 <details class="mp-how"><summary>How computed</summary><div>For each message or call with a UTC time, the location record nearest in time is used: one inside a visit at that moment first, otherwise the closer of the records just before and just after. If that record is further away in time than the limit, the item is not placed. Only the location records shown on the map (filter and accuracy apply) are used.</div></details>
             </div>`;
@@ -1202,11 +1213,17 @@
             if (pk.type === 'photo') {
                 const grp = this._mPh && this._mPh.get(pk.key);
                 if (!grp) return '';
+                const vids = grp.items.filter(ph => this._mKindWord(ph.rec) === 'Video').length;
+                const head = vids === grp.items.length ? plural(vids, 'video', 'videos') : vids ? `${plural(grp.items.length, 'media file', 'media files')}` : plural(grp.items.length, 'photo', 'photos');
                 return `<div class="mp-msec mp-mpick">
-                    <div class="mp-mhead"><b>${plural(grp.items.length, 'photo', 'photos')} at ${esc(grp.key)}</b>${close}</div>
-                    <div class="mp-sub">Position = GPS stored in the file. No thumbnails here; open the file in Media (pictures stay blurred until you reveal them).</div>
-                    ${grp.items.slice(0, 100).map(ph => `<button class="mp-mrow" data-mp-act="geo-open" data-kind="media" data-rid="${esc(ph.rec.recordId)}">
-                        <span class="mp-mtag">🖼️ Photo</span><span class="mp-mrow-t">${esc(ph.rec.cells.name || 'Media file')}<br><span class="mp-sub">${ph.t != null ? `Captured ${esc(ck.fmt(ph.t))} (import index)` : (ph.rec.cells.created ? `Captured ${esc(ph.rec.cells.created)} (as stored)` : 'No captured date')}</span></span></button>`).join('')}
+                    <div class="mp-mhead"><b>${head} at ${esc(grp.key)}</b>${close}</div>
+                    <div class="mp-sub">Position = GPS stored in the file. Click one to see it in the panel on the right${typeof this._blurOn === 'function' && this._blurOn() ? ' (Blur thumbnails is on: pictures stay blurred until you reveal them)' : ''}.</div>
+                    ${grp.items.slice(0, 100).map((ph, i) => {
+                        const on = this._mSide && this._mSide.rid === ph.rec.recordId;
+                        const word = this._mKindWord(ph.rec);
+                        return `<button class="mp-mrow ${on ? 'is-sel' : ''}" data-mp-act="geo-show" data-kind="media" data-rid="${esc(ph.rec.recordId)}">
+                        ${i < PICK_THUMBS ? `<span class="mp-mthumb" data-mp-mthumb="${esc(ph.rec.recordId)}">${word === 'Video' ? '🎞️' : '🖼️'}</span>` : `<span class="mp-mtag">${word === 'Video' ? '🎞️' : '🖼️'} ${word}</span>`}<span class="mp-mrow-t">${esc(ph.rec.cells.name || 'Media file')}<br><span class="mp-sub">${ph.t != null ? `Captured ${esc(ck.fmt(ph.t))} (import index)` : (ph.rec.cells.created ? `Captured ${esc(ph.rec.cells.created)} (as stored)` : 'No captured date')}</span></span></button>`;
+                    }).join('')}
                     ${grp.items.length > 100 ? `<div class="mp-sub">100 of ${grp.items.length.toLocaleString()} listed.</div>` : ''}
                 </div>`;
             }
@@ -1220,7 +1237,8 @@
                 ${this._mRecRow(x, 'Location')}
                 ${items.slice(0, 150).map(it => {
                     const gapTxt = it.gap < MIN ? 'inside the record\'s time' : `${geo.fmtSpan(it.gap)} ${it.side === 'before' ? 'after' : 'before'} the location record`;
-                    return `<button class="mp-mrow" data-mp-act="geo-open" data-kind="${esc(it.o.kind)}" data-rid="${esc(it.o.rec.recordId)}">
+                    const on = this._mSide && this._mSide.rid === it.o.rec.recordId;
+                    return `<button class="mp-mrow ${on ? 'is-sel' : ''}" data-mp-act="geo-show" data-kind="${esc(it.o.kind)}" data-rid="${esc(it.o.rec.recordId)}" title="Show it in the panel on the right">
                         <span class="mp-mtag">${KIND_ICON[it.o.kind]} ${esc(KIND_WORD[it.o.kind])}</span>
                         <span class="mp-mrow-t">${esc(ck.fmt(it.o.t, true))} · ${esc(gapTxt)}<br><span class="mp-sub">${esc(this._mOtherLine(it.o))}</span></span></button>`;
                 }).join('')}
@@ -1330,6 +1348,238 @@
             </div>`;
         },
 
+        // ─── a photo, video, message or call shown in the dock ──────────
+        // Picked from a map marker or a listed item. The map stays on screen;
+        // the dock's record tab shows the file (picture or playable video),
+        // its EXIF, flag, note and source. "Open in …" still leaves for the list.
+
+        _mKindWord(rec) {
+            if (!rec) return '';
+            if (rec.kind === 'media') return rec.gallery && rec.gallery.type === 'video' ? 'Video' : (rec.gallery && rec.gallery.type && rec.gallery.type !== 'photo' ? 'File' : 'Photo');
+            return KIND_WORD[rec.kind] || (A().KINDS[rec.kind] || {}).one || 'Record';
+        },
+
+        _mapRecWord() { return this._mSide && this._isMap() ? this._mKindWord(this._mSide.rec) : 'Location'; },
+
+        _sel() {
+            if (this._mSide && this._isMap()) return this._mSide.rec;
+            return prevSel.call(this);
+        },
+
+        async _mShow(kind, rid) {
+            const ext = this._listExt;
+            if (!ext || !rid || !A().KINDS[kind]) return;
+            let res = null;
+            try { res = await this.m.loadRecords(ext, kind); } catch (_) { res = null; }
+            const rec = res && (res.records || []).find(r => r.recordId === rid);
+            if (ext !== this._listExt || !this._isMap()) return;
+            if (!rec) {
+                if (typeof root.viperToast === 'function') root.viperToast('This record could not be read from the extraction.', 'info');
+                return;
+            }
+            this._mPlay(false);
+            this._mSideSet({ kind, rid, rec });
+        },
+
+        _mSideSet(side, keepPanel) {
+            if (!this._mSide || !side || this._mSide.rid !== side.rid) this._mMediaDrop();
+            this._mSide = side || null;
+            this.st.dockTab = 'rec';
+            // The investigator asked to see it: open the drawer if it was closed.
+            if (side && UI.DOCK_KEY) { try { localStorage.removeItem(UI.DOCK_KEY); } catch (_) {} }
+            this._mPanel(keepPanel !== false);
+            this._paintDock(this._insCards, this._mLead());
+        },
+
+        /** Drop the dock's photo/video/message. Returns true when one was shown. */
+        _mSideClear() {
+            const had = !!this._mSide;
+            this._mMediaDrop();
+            this._mSide = null;
+            return had;
+        },
+
+        _mEstOf(rid) {
+            for (const grp of (this._mEst ? this._mEst.values() : [])) {
+                const it = grp.items.find(x => x.o.rec.recordId === rid);
+                if (it) return { grp, it };
+            }
+            return null;
+        },
+
+        _sideBarHtml(rec) {
+            const s = this._mSide;
+            if (!s || s.rec !== rec || !this._isMap()) return '';
+            const back = this.st.selId && this._g && this._g.byRid.has(this.st.selId) ? '‹ Back to the location' : '× Close';
+            const K = A().KINDS[rec.kind] || {};
+            return `<div class="mp-mside-bar">
+                <button class="mp-link" data-mp-act="geo-side-close" title="Esc">${back}</button>
+                <span class="mp-grow"></span>
+                <button class="mp-link" data-mp-act="geo-open" data-kind="${esc(rec.kind)}" data-rid="${esc(rec.recordId)}" title="Leave the map and open it in ${esc(K.label || 'its list')}">Open in ${esc(K.label || 'its list')} ↗</button>
+            </div>`;
+        },
+
+        _sideHtml(rec) {
+            const s = this._mSide;
+            if (!s || s.rec !== rec || !this._isMap()) return '';
+            const parts = [];
+            const gp = rec.kind === 'media' ? photoGps(rec) : null;
+            const est = this._mEstOf(rec.recordId);
+            if (gp && !gp.zero) parts.push(`<div class="mp-sub mp-mside-where">On the map at the GPS stored in the file (${esc(ll(gp.lat, gp.lng))}).</div>`);
+            else if (est && this._g) {
+                const geo = G();
+                const gapTxt = est.it.gap < MIN ? 'inside the record\'s time' : `${geo.fmtSpan(est.it.gap)} ${est.it.side === 'before' ? 'after' : 'before'} the location record`;
+                parts.push(`<div class="mp-sub mp-mside-where">Estimated position: it has no position of its own and is drawn at the location record nearest in time (${esc(gapTxt)}).</div>`);
+            } else if (rec.kind === 'media' && gp && gp.zero) parts.push('<div class="mp-sub mp-mside-where">The file records 0, 0 as its GPS, so it is not on the map.</div>');
+            else parts.push('<div class="mp-sub mp-mside-where">Picked from the map panel.</div>');
+            if (rec.kind === 'media') {
+                const g = rec.gallery || {};
+                const dates = [];
+                if (g.takenText) dates.push([g.takenLabel || 'Taken', g.takenText]);
+                if (g.modifiedText) dates.push([g.modifiedLabel || 'Modified', g.modifiedText]);
+                const viewable = g.type === 'photo' || g.type === 'video';
+                parts.push(`<div class="mp-gd mp-mside">
+                    ${viewable ? `<div class="mp-gd-img mp-mside-media" data-mp-mmedia><span class="mp-sub">Reading…</span></div>
+                    <div class="mp-gd-acts">
+                        <button class="mp-btn" data-mp-act="geo-side-reveal" data-mp-mreveal hidden>👁 Reveal</button>
+                        <button class="mp-btn" data-mp-act="geo-side-big" data-mp-mbigbtn hidden title="Show it larger over the map">⤢ Larger</button>
+                    </div>` : '<div class="mp-sub">VIPER shows pictures and plays videos here. Open it in Media to see this file.</div>'}
+                    ${dates.length ? this._kv(dates) : '<div class="mp-sub">No date taken or modified date was recorded for this file.</div>'}
+                    ${g.takenText && g.takenNote ? `<div class="mp-sub mp-gd-note">${esc(g.takenNote)}</div>` : ''}
+                </div>
+                <div class="mp-exif" data-mp-exif><div class="mp-exif-h">EXIF</div><span class="mp-sub">Reading…</span></div>`);
+            }
+            return parts.join('');
+        },
+
+        _sideFill(d, rec) {
+            const s = this._mSide;
+            if (!s || s.rec !== rec || rec.kind !== 'media') return;
+            const slot = d.querySelector('[data-mp-mmedia]');
+            if (slot) this._mMediaInto(slot, rec);
+            const ex = d.querySelector('[data-mp-exif]');
+            if (!ex) return;
+            Promise.resolve(this.m.mediaExif(this._listExt, rec))
+                .catch(e => ({ state: 'error', reason: 'Could not read EXIF: ' + ((e && e.message) || e) }))
+                .then((x) => { if (ex.isConnected && this._mSide && this._mSide.rec === rec) ex.innerHTML = this._exifHtml(x); });
+        },
+
+        _mShownNow(rec) { return typeof this._gShown === 'function' ? this._gShown(rec.recordId) : true; },
+
+        /** Put the picture/video into the dock slot. Read once per pick; repaints reuse the element (a playing video keeps playing). */
+        _mMediaInto(slot, rec) {
+            const parent = slot.parentElement;
+            const btnR = parent && parent.querySelector('[data-mp-mreveal]');
+            const btnB = parent && parent.querySelector('[data-mp-mbigbtn]');
+            const shown = this._mShownNow(rec);
+            let M = this._mMedia;
+            if (!M || M.rid !== rec.recordId) {
+                this._mMediaDrop();
+                M = this._mMedia = { rid: rec.recordId, node: null, url: null, note: null, kind: null };
+                const ext = this._listExt;
+                Promise.resolve(this.m.mediaView(ext, rec))
+                    .catch(e => ({ note: 'Could not read the file: ' + ((e && e.message) || e) }))
+                    .then((r) => {
+                        if (this._mMedia !== M) { if (r && r.revoke && r.url) { try { URL.revokeObjectURL(r.url); } catch (_) {} } return; }
+                        if (r && r.url && typeof document !== 'undefined') {
+                            if (r.revoke) M.url = r.url;
+                            M.kind = r.kind === 'video' ? 'video' : 'image';
+                            const el = document.createElement(M.kind === 'video' ? 'video' : 'img');
+                            if (M.kind === 'video') { el.controls = true; el.preload = 'metadata'; }
+                            else { el.alt = (rec.cells && rec.cells.name) || ''; el.draggable = false; }
+                            el.src = r.url;
+                            M.node = el;
+                        } else M.note = (r && r.note) || 'Nothing to show.';
+                        const cur = this._q('[data-mp-mmedia]');
+                        if (cur) this._mMediaInto(cur, rec);
+                    });
+            }
+            const has = !!M.node;
+            if (slot.classList) slot.classList.toggle('is-blur', has && !shown && !this._mBigEl);
+            if (btnR) btnR.hidden = !has || shown;
+            if (btnB) btnB.hidden = !has || !!this._mBigEl;
+            if (this._mBigEl && has) { slot.innerHTML = '<span class="mp-sub">Shown larger over the map. <button class="mp-link" data-mp-act="geo-side-small">Back here</button></span>'; return; }
+            if (has) { if (M.node.parentNode !== slot) { slot.innerHTML = ''; slot.appendChild(M.node); } return; }
+            slot.innerHTML = M.note
+                ? `<span class="mp-gt-icon">${M.kind === 'video' || (rec.gallery || {}).type === 'video' ? '🎞️' : '🖼️'}</span><div class="mp-sub mp-gd-why">${esc(M.note)}</div>`
+                : '<span class="mp-sub">Reading…</span>';
+        },
+
+        _mMediaDrop() {
+            const M = this._mMedia;
+            this._mMedia = null;
+            if (this._mBigEl) { try { this._mBigEl.remove(); } catch (_) {} this._mBigEl = null; }
+            if (!M) return;
+            if (M.node && M.kind === 'video') { try { M.node.pause(); M.node.removeAttribute('src'); M.node.load(); } catch (_) {} }
+            if (M.node && M.node.parentNode) { try { M.node.parentNode.removeChild(M.node); } catch (_) {} }
+            if (M.url) { try { URL.revokeObjectURL(M.url); } catch (_) {} }
+        },
+
+        /** Larger view over the map (same screen; the element moves, so a video keeps playing). */
+        _mBigOpen() {
+            const M = this._mMedia, s = this._mSide;
+            const host = this._q('[data-mp-mmap]');
+            if (!M || !M.node || !s || !host || typeof document === 'undefined') return;
+            if (!this._mBigEl) {
+                const el = document.createElement('div');
+                el.className = 'mp-mbig';
+                el.setAttribute('data-mp-mbig', '');
+                el.innerHTML = `<div class="mp-mbig-bar">${this._chip(s.rec.provenance.vendor, s.rec.provenance.vendorLabel)}
+                    <b class="mp-grow mp-break">${esc((s.rec.cells && s.rec.cells.name) || '')}</b>
+                    <button class="mp-btn" data-mp-act="geo-side-reveal" data-mp-mbigreveal>👁 Reveal</button>
+                    <button class="mp-x" data-mp-act="geo-side-small" title="Back to the panel (Esc)">×</button></div>
+                    <div class="mp-mbig-media" data-mp-mbigmedia></div>
+                    <div class="mp-mbig-foot">Read-only view of the file inside the extraction. Esc returns it to the panel.</div>`;
+                ['click', 'dblclick', 'mousedown', 'wheel', 'contextmenu'].forEach(t => el.addEventListener(t, (e) => e.stopPropagation()));
+                host.appendChild(el);
+                this._mBigEl = el;
+            }
+            this._mBigPaint();
+            const slot = this._q('[data-mp-mmedia]');
+            if (slot) this._mMediaInto(slot, s.rec);
+        },
+
+        _mBigPaint() {
+            const el = this._mBigEl, M = this._mMedia, s = this._mSide;
+            if (!el || !M || !M.node || !s) return;
+            const box = el.querySelector('[data-mp-mbigmedia]');
+            const shown = this._mShownNow(s.rec);
+            box.classList.toggle('is-blur', !shown);
+            const rb = el.querySelector('[data-mp-mbigreveal]');
+            if (rb) rb.hidden = shown;
+            if (M.node.parentNode !== box) { box.innerHTML = ''; box.appendChild(M.node); }
+        },
+
+        _mBigClose() {
+            const el = this._mBigEl;
+            if (!el) return;
+            this._mBigEl = null;
+            const s = this._mSide;
+            const slot = this._q('[data-mp-mmedia]');
+            if (s && slot) this._mMediaInto(slot, s.rec);   // moves the element back first
+            try { el.remove(); } catch (_) {}
+        },
+
+        /** Small pictures in the photo list of a picked marker (first PICK_THUMBS). */
+        _mFillThumbs(el, tok) {
+            const p = this._mpst();
+            const grp = p.pick && this._mPh && this._mPh.get(p.pick.key);
+            if (!grp || !el || typeof el.querySelectorAll !== 'function') return;
+            const by = new Map(grp.items.slice(0, PICK_THUMBS).map(ph => [ph.rec.recordId, ph.rec]));
+            const ext = this._listExt;
+            for (const slot of el.querySelectorAll('[data-mp-mthumb]')) {
+                const rec = by.get(slot.getAttribute('data-mp-mthumb'));
+                if (!rec || !this.m.mediaThumb) continue;
+                Promise.resolve(this.m.mediaThumb(ext, rec)).then((res) => {
+                    if (tok !== this._mPanelTok || !slot.isConnected) return;
+                    if (res && res.url) {
+                        slot.innerHTML = `<img src="${esc(res.url)}" alt="" draggable="false">`;
+                        if (slot.classList) slot.classList.toggle('is-blur', !this._mShownNow(rec));
+                    } else if (res && res.note) slot.title = res.note;
+                }).catch(() => {});
+            }
+        },
+
         // ─── flags (the investigator presses these) ─────────────────────
 
         _mSetFlags(pts, on) {
@@ -1389,6 +1639,24 @@
                     this._mPlay(false);
                     return this.openRecord(this._listExt, kind, b.getAttribute('data-rid'), '');
                 }
+                case 'geo-show': return this._mShow(b.getAttribute('data-kind'), b.getAttribute('data-rid'));
+                case 'geo-side-close': {
+                    this._mSideClear();
+                    if (p.pick) this._mPanel(true);
+                    return this._paintDock(this._insCards, this._mLead());
+                }
+                case 'geo-side-reveal': {
+                    const s = this._mSide;
+                    if (!s || !this._gkey) return;
+                    (this._gRevealed = this._gRevealed || new Set()).add(this._gkey(s.rid));
+                    const slot = this._q('[data-mp-mmedia]');
+                    if (slot) this._mMediaInto(slot, s.rec);
+                    if (this._mBigEl) this._mBigPaint();
+                    if (p.pick) this._mPanel(true);
+                    return;
+                }
+                case 'geo-side-big': return this._mBigOpen();
+                case 'geo-side-small': return this._mBigClose();
                 case 'geo-when-sel':
                     if (!sel || sel.t == null) return;
                     p.whenMs = sel.t;
@@ -1488,6 +1756,8 @@
             if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); this._mStep(k === 'ArrowRight' ? 1 : -1); return true; }
             if (k === 'Escape') {
                 this._mPlay(false);
+                if (this._mBigEl) { this._mBigClose(); return true; }
+                if (this._mSide) { this._mSideClear(); if (p.pick) this._mPanel(true); this._paintDock(this._insCards, this._mLead()); return true; }
                 if (p.pick) { p.pick = null; this._mPanel(true); return true; }
                 this.st.selId = null;
                 this._mSelCircle(); this._mDraw();

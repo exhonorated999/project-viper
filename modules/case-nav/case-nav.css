@@ -1,0 +1,209 @@
+/* Case navigation: category bar, breadcrumb, category menus, grouped Add Module modal.
+   Colours come only from the skin tokens:
+     --vp-*  every dark skin (RGB triples, modules/viper-skins.css)
+     --sk-*  tactical + holiday skins (modules/viper-skins-*.css)
+     --lm-*  light mode (case-detail inline styles)
+   Bar buttons keep .tab-button so each skin's own tab styling applies. */
+
+.cn-bar, .cn-crumb, .cn-menu, .cn-modal {
+    --cn-fg: var(--sk-text, #e5e7eb);
+    --cn-fg-2: var(--sk-text-2, #9ca3af);
+    --cn-fg-3: var(--sk-text-3, #6b7280);
+    --cn-acc: var(--sk-accent, rgb(var(--vp-cyan)));
+    --cn-acc-soft: var(--sk-accent-soft, rgb(var(--vp-cyan) / .12));
+    --cn-acc-line: var(--sk-accent-border, rgb(var(--vp-cyan) / .35));
+    --cn-surface: rgb(var(--vp-card));
+    --cn-line: var(--sk-card-border, rgb(148 163 184 / .18));
+    --cn-inset: rgb(var(--vp-dark) / .55);
+    --cn-danger: rgb(var(--vp-red));
+}
+body.light-mode .cn-bar, body.light-mode .cn-crumb, body.light-mode .cn-menu, body.light-mode .cn-modal {
+    --cn-fg: var(--lm-text);
+    --cn-fg-2: var(--lm-text-2);
+    --cn-fg-3: var(--lm-text-3);
+    --cn-acc: var(--lm-accent);
+    --cn-acc-soft: var(--lm-accent-soft);
+    --cn-acc-line: var(--lm-accent-border);
+    --cn-surface: var(--lm-card);
+    --cn-line: var(--lm-card-border);
+    --cn-inset: var(--lm-inset);
+    --cn-danger: var(--lm-red);
+}
+
+/* ── bar ───────────────────────────────────────────────────────────────── */
+.cn-tabs { display: flex; flex-wrap: wrap; align-items: stretch; gap: 2px; min-width: 0; }
+.cn-tab {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 12px 14px; font-size: 14px; font-weight: 500; white-space: nowrap;
+    background: transparent; border: 0; border-bottom: 2px solid transparent; cursor: pointer;
+}
+.cn-ic { width: 16px; height: 16px; flex-shrink: 0; }
+.cn-chev { width: 12px; height: 12px; flex-shrink: 0; opacity: .7; transition: transform .15s ease; }
+.cn-cat.is-open .cn-chev { transform: rotate(180deg); }
+.cn-pill {
+    min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px;
+    font-size: 11px; font-weight: 600; line-height: 16px; text-align: center;
+    color: var(--cn-fg); background: var(--cn-acc-soft); border: 1px solid var(--cn-acc-line);
+    font-variant-numeric: tabular-nums;
+}
+.cn-beta {
+    margin-left: 4px; padding: 1px 6px; border-radius: 4px;
+    font-size: 9px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--cn-acc); background: var(--cn-acc-soft); border: 1px solid var(--cn-acc-line);
+}
+/* Active tab in the skin's own accent (the tactical/holiday skins restyle .tab-button.active themselves). */
+body:not(.light-mode) .cn-bar .tab-button.active {
+    color: var(--cn-acc); background: var(--cn-acc-soft); border-bottom-color: var(--cn-acc);
+}
+.cn-tab:focus-visible, .cn-row:focus-visible, .cn-menu-add:focus-visible, .cn-crumb-link:focus-visible,
+.cn-add:focus-visible, .cn-rm:focus-visible, .cn-x:focus-visible, .cn-filter-x:focus-visible,
+.cn-done:focus-visible, .cn-empty-clear:focus-visible, .cn-add-btn:focus-visible {
+    outline: 2px solid var(--cn-acc); outline-offset: -2px;
+}
+.cn-add-btn { align-self: center; }
+
+/* ── breadcrumb ────────────────────────────────────────────────────────── */
+.cn-crumb { border-top: 1px solid var(--cn-line); }
+.cn-crumb ol {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    list-style: none; margin: 0; padding: 6px 0 7px; font-size: 12px; color: var(--cn-fg-3);
+}
+.cn-crumb-link { background: none; border: 0; padding: 0; color: var(--cn-fg-2); cursor: pointer; border-radius: 3px; }
+.cn-crumb-link:hover { color: var(--cn-acc); text-decoration: underline; }
+.cn-crumb-here { color: var(--cn-fg); font-weight: 600; }
+.cn-sep { color: var(--cn-fg-3); }
+
+/* ── category menu (fixed, above maps/tables, below modals) ────────────── */
+.cn-menu {
+    position: fixed; z-index: 1100; min-width: 270px; max-width: min(380px, calc(100vw - 16px));
+    overflow-y: auto; padding: 6px; border-radius: 10px;
+    color: var(--cn-fg); background: var(--cn-surface); border: 1px solid var(--cn-acc-line);
+    box-shadow: 0 12px 32px rgb(0 0 0 / .45);
+}
+body.light-mode .cn-menu { box-shadow: 0 10px 28px rgb(27 39 51 / .16); }
+.cn-menu-head {
+    display: flex; justify-content: space-between; gap: 12px;
+    padding: 6px 8px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--cn-line);
+    font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--cn-fg-3);
+}
+.cn-menu-rows { display: flex; flex-direction: column; gap: 1px; }
+.cn-item:focus-visible { outline: 2px solid var(--cn-acc); outline-offset: -2px; }
+.cn-row {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    padding: 8px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--cn-fg-2); font-size: 13px; text-align: left; cursor: pointer;
+}
+.cn-row:hover { background: var(--cn-acc-soft); color: var(--cn-fg); }
+.cn-row.is-current { background: var(--cn-acc-soft); color: var(--cn-acc); }
+.cn-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-row-end { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }
+.cn-current {
+    padding: 1px 6px; border-radius: 9px; font-size: 10px; font-weight: 600;
+    color: var(--cn-acc); border: 1px solid var(--cn-acc-line);
+}
+.cn-count {
+    min-width: 24px; padding: 1px 6px; border-radius: 9px; text-align: center;
+    font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--cn-fg); background: var(--cn-inset); border: 1px solid var(--cn-line);
+}
+.cn-count.is-zero { color: var(--cn-fg-3); font-weight: 400; }
+.cn-sub {
+    margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--cn-line);
+    font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--cn-fg-3);
+}
+.cn-menu-add {
+    display: block; width: 100%; margin-top: 4px; padding: 9px 8px;
+    border: 0; border-top: 1px solid var(--cn-line); border-radius: 0 0 6px 6px;
+    background: transparent; color: var(--cn-acc); font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
+}
+.cn-menu-add:hover { background: var(--cn-acc-soft); }
+
+/* ── Add Module modal ──────────────────────────────────────────────────── */
+.cn-modal {
+    position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center;
+    padding: 16px; background: rgb(0 0 0 / .7);
+}
+body.light-mode .cn-modal { background: rgb(27 39 51 / .35); }
+.cn-modal [hidden] { display: none !important; }
+.cn-modal-panel {
+    width: 100%; max-width: 1240px; max-height: 88vh; display: flex; flex-direction: column;
+    border-radius: 12px; overflow: hidden; color: var(--cn-fg);
+}
+.cn-modal-head { display: flex; align-items: flex-start; gap: 16px; padding: 20px 24px 14px; border-bottom: 1px solid var(--cn-line); }
+.cn-modal-titles { flex: 1; min-width: 0; }
+.cn-modal-title { margin: 0; font-size: 20px; font-weight: 700; color: var(--cn-fg); }
+.cn-modal-sub { margin: 4px 0 0; font-size: 13px; color: var(--cn-fg-2); }
+.cn-filter { position: relative; width: 260px; flex-shrink: 0; }
+.cn-filter input {
+    width: 100%; padding: 8px 30px 8px 12px; border-radius: 8px; font-size: 13px; outline: none;
+    color: var(--cn-fg); background: var(--cn-inset); border: 1px solid var(--cn-line);
+}
+.cn-filter input:focus { border-color: var(--cn-acc); }
+.cn-filter-x {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent;
+    color: var(--cn-fg-3); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.cn-x {
+    width: 32px; height: 32px; flex-shrink: 0; border: 0; border-radius: 8px; background: transparent;
+    color: var(--cn-fg-2); font-size: 22px; line-height: 1; cursor: pointer;
+}
+.cn-x:hover, .cn-filter-x:hover { color: var(--cn-fg); background: var(--cn-acc-soft); }
+.cn-modal-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px; }
+.cn-grid { align-items: start; }
+.cn-card {
+    padding: 12px; border-radius: 10px; border: 1px solid var(--cn-line); background: var(--cn-inset);
+    transition: box-shadow .2s ease, border-color .2s ease;
+}
+.cn-card.cn-focus { border-color: var(--cn-acc); box-shadow: 0 0 0 3px var(--cn-acc-soft), 0 0 0 1px var(--cn-acc); }
+.cn-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.cn-card-head .cn-ic { color: var(--cn-acc); }
+.cn-card-title { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--cn-fg); }
+.cn-card-status { margin-left: auto; font-size: 11px; color: var(--cn-fg-3); white-space: nowrap; }
+.cn-mrows { display: flex; flex-direction: column; gap: 6px; }
+.cn-mrow {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--cn-line); background: transparent;
+}
+.cn-mrow.is-on { border-color: var(--cn-acc-line); background: var(--cn-acc-soft); }
+.cn-mrow-ic { color: var(--cn-fg-2); }
+.cn-mrow.is-on .cn-mrow-ic { color: var(--cn-acc); }
+.cn-mrow-text { flex: 1; min-width: 0; }
+.cn-mrow-label { font-size: 13px; font-weight: 500; color: var(--cn-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cn-mrow-desc { font-size: 11px; color: var(--cn-fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cn-add {
+    flex-shrink: 0; padding: 3px 10px; border-radius: 999px; cursor: pointer;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    color: var(--cn-acc); background: transparent; border: 1px solid var(--cn-acc-line);
+}
+.cn-add:hover { background: var(--cn-acc-soft); }
+.cn-added { flex-shrink: 0; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--cn-acc); }
+.cn-rm {
+    flex-shrink: 0; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent;
+    color: var(--cn-fg-3); font-size: 15px; line-height: 1; cursor: pointer;
+}
+.cn-rm:hover { color: var(--cn-danger); background: var(--cn-acc-soft); }
+.cn-modal .cn-sub { margin: 10px 0 0; padding: 0 2px 6px; border-top: 0; }
+.cn-subwrap { margin-top: 2px; }
+.cn-subgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.cn-subgrid .cn-mrow { gap: 6px; padding: 6px 8px; }
+.cn-subgrid .cn-added-w { display: none; }
+.cn-empty { padding: 40px 0; text-align: center; font-size: 14px; color: var(--cn-fg-2); }
+.cn-empty-clear {
+    margin-top: 10px; padding: 4px 12px; border-radius: 8px; cursor: pointer;
+    color: var(--cn-acc); background: transparent; border: 1px solid var(--cn-acc-line); font-size: 13px;
+}
+.cn-empty-clear:hover { background: var(--cn-acc-soft); }
+.cn-modal-foot { display: flex; align-items: center; gap: 16px; padding: 12px 24px; border-top: 1px solid var(--cn-line); }
+.cn-note { flex: 1; font-size: 12px; color: var(--cn-fg-3); }
+.cn-done {
+    padding: 8px 22px; border-radius: 8px; border: 0; cursor: pointer; font-size: 14px; font-weight: 600;
+    background: var(--sk-btn, var(--cn-acc)); color: var(--sk-btn-text, rgb(var(--vp-dark)));
+}
+.cn-done:hover { filter: brightness(1.08); }
+body.light-mode .cn-done { background: var(--lm-accent); color: #fff; }
+
+@media (max-width: 767px) {
+    .cn-modal-head { flex-wrap: wrap; }
+    .cn-filter { width: 100%; order: 3; }
+}

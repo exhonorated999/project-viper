@@ -57,25 +57,29 @@ function hits(hay, needle) {
     // -----------------------------------------------------------------
     section('bug 3 — Consent Search can actually be added to a case');
 
-    // moduleConfig is the registry; showAddModuleModal is the only thing
+    // modules/case-nav/case-nav.js holds the module registry and builds the
+    // Add Module window (showAddModuleModal hands off to it), the only thing
     // that can CREATE the tab on a case with no existing consent data.
-    check('consentSearch is registered in moduleConfig',
-        /consentSearch\s*:\s*\{/.test(PAGE));
+    const NAV = fs.readFileSync(path.join(ROOT, 'modules', 'case-nav', 'case-nav.js'), 'utf8').replace(/\r\n/g, '\n');
+    check('consentSearch is registered in the case-nav registry',
+        /id:\s*'consentSearch',\s*label:\s*'Consent Search',\s*cat:\s*'evidence'/.test(NAV));
 
     const pickerStart = PAGE.indexOf('function showAddModuleModal');
     check('the module picker exists', pickerStart > 0);
-    const pickerBody = PAGE.slice(pickerStart, pickerStart + 9000);
-    check('the picker offers Consent Search',
-        /id:\s*'consentSearch'/.test(pickerBody), 'picker body missing the entry');
-    check('  under a human label',
-        /id:\s*'consentSearch',\s*label:\s*'Consent Search'/.test(pickerBody));
+    const pickerBody = PAGE.slice(pickerStart, pickerStart + 600);
+    check('the picker opens the case-nav Add Module window',
+        /CaseNav\.openAddModal\(/.test(pickerBody), 'picker body does not hand off');
+    const NAV_API = require(path.join(ROOT, 'modules', 'case-nav', 'case-nav.js'));
+    const model = NAV_API.modalModel([], { mp: true });
+    const offered = model.cards.some(c => c.rows.some(r => r.m.id === 'consentSearch' && r.m.label === 'Consent Search'));
+    check('the picker offers Consent Search under a human label', offered);
 
     // Regression guard: every other registration site must still be there,
     // because a tab that can be added but not rendered is worse than one
     // that cannot be added.
     check('it still has a render branch', /case\s*'consentSearch'\s*:/.test(PAGE));
-    check('it still has an item count', hits(PAGE, "'consentSearch'") >= 6,
-        'only ' + hits(PAGE, "'consentSearch'") + ' references');
+    check('it still has an item count', hits(PAGE + NAV, "'consentSearch'") >= 6,
+        'only ' + hits(PAGE + NAV, "'consentSearch'") + ' references');
 
     // -----------------------------------------------------------------
     section('bug 2 — a refused write is never reported as a save');

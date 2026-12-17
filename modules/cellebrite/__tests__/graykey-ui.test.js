@@ -418,7 +418,9 @@ ok('facts: free space unknown → null', f2.freeBytes === null);
     ok('case-detail: GrayKey evidence type option', /<option value="graykeyExtraction">/.test(cd));
     ok('case-detail: label map', /graykeyExtraction:\s*'GrayKey Extraction'/.test(cd));
     ok('case-detail: icon map', /graykeyExtraction:\s*'📱'/.test(cd));
-    ok('case-detail: tab label', (cd.match(/label: 'Phone Extractions \(Cellebrite \/ GrayKey\)'/g) || []).length === 4);
+    // Export list in the page + the case navigation registry (bar menus and Add Module window).
+    ok('case-detail: tab label', (cd.match(/label: 'Phone Extractions \(Cellebrite \/ GrayKey\)'/g) || []).length === 1
+        && /id: 'cellebrite', cat: 'digital', label: 'Phone Extractions \(Cellebrite \/ GrayKey\)'/.test(read('modules/case-nav/case-nav.js')));
     ok('case-detail: save hands both types to the tab', /if \(_isPhoneExtractionType\(type\)\)/.test(cd));
     ok('case-detail: filed GrayKey record type', /type: isGk \? 'graykeyExtraction' : 'cellebriteExtraction'/.test(cd));
     ok('case-detail: GrayKey record opens the tab', /evidence\.type === 'graykeyExtraction'\) && evidence\.cellebriteImport/.test(cd));

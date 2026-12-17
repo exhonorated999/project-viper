@@ -1475,14 +1475,23 @@ let hsListJob = null;
     const iArt = page.indexOf('modules/computer-parser/cp-artifacts.js');
     ok('scripts: mp-module < cp-ui < cp-fs < cp-media < cp-contents < cp-viewer < cp-artifacts < cp-module', iMp > 0 && iUi > iMp && iFs > iUi && iMedia > iFs && iCont > iMedia && iView > iCont && iArt > iView && iMod > iArt);
     ok('css linked after mobile-parser.css', page.indexOf('computer-parser.css') > page.indexOf('mobile-parser.css'));
-    ok('tab gated by setting', page.includes("tabId === 'computerParser' && !_e01Enabled()"));
+    const caseNavSrc = fs.readFileSync(path.join(ROOT, 'modules/case-nav/case-nav.js'), 'utf8');
+    ok('tab gated by setting', caseNavSrc.includes("id === 'computerParser' && g.e01 === false") && page.includes('e01 = !!_e01Enabled()'));
     ok('tab container id matches', page.includes('computer-parser-tab-container') && page.includes("init('computer-parser-tab-container'"));
     ok('setting on unless "false" (default on)', page.includes("localStorage.getItem('viperE01Enabled') !== 'false'") && !page.includes("getItem('viperE01Enabled') === 'true'"));
     ok('settings toggle', settings.includes('id="e01EnabledToggle"') && settings.includes("getItem('viperE01Enabled') !== 'false'") && settings.includes("setItem('viperE01Enabled', on ? 'true' : 'false')") && settings.includes('initE01Setting()'));
     ok('settings audits via e01SetEnabled', settings.includes('e01SetEnabled'));
-    // Beta (5.8.0): badge on the tab, in Manage tabs, in Settings and in the module header; no stale "preview" wording.
-    ok('beta: tab config + tab badge', /computerParser: \{ label: 'Computer Parser', beta: true/.test(page) && page.includes("${tab.beta ? '<span"));
-    ok('beta: both module pickers', page.includes("allModules.computerParser = { label: 'Computer Parser (E01)', icon: '💽', beta: true }") && /id: 'computerParser'[^\n]*beta: true/.test(page));
+    // Beta (5.8.0): badge on the bar and in the Add Module window (case-nav), in Settings and in the module header; no stale "preview" wording.
+    ok('beta: registry entry + bar badge', /id: 'computerParser'[^\n]*gate: 'e01', beta: true/.test(caseNavSrc) && caseNavSrc.includes('<span class="cn-beta" title="Beta: please report problems">Beta</span>'));
+    {
+        const CN = require(path.join(ROOT, 'modules/case-nav/case-nav.js'));
+        const g = { e01: true, mp: true };
+        const bar = CN.barHtml(CN.barEntries(CN.activeIds(['computerParser'], g)), 'overview', { gates: g });
+        const cards = CN.cardsHtml(CN.modalModel([], g), g);
+        const row = cards.slice(cards.indexOf('data-cn-row="computerParser"'));
+        ok('beta: bar tab and Add Module row both show Beta', /Computer Parser[^]*cn-beta/.test(bar) && /^[^]{0,1500}cn-beta/.test(row) && cards.includes('data-cn-row="computerParser"'));
+        ok('beta: hidden from bar + picker when the setting is off', !CN.activeIds(['computerParser'], { e01: false }).length && !CN.cardsHtml(CN.modalModel([], { e01: false }), { e01: false }).includes('data-cn-row="computerParser"'));
+    }
     ok('beta: settings card', settings.includes('Computer Parser (E01 disk images) <span') && settings.includes('This is a Beta') && !settings.includes('E01 disk images (preview)') && !settings.includes('come later'));
     ok('beta: off message names the new setting', page.includes('Turn on <strong>Computer Parser (E01 disk images)</strong>') && !page.includes('E01 disk images (preview)'));
     ok('beta: module header tag', /cp-preview"[^>]*>Beta<\/span>/.test(fs.readFileSync(path.join(ROOT, 'modules/computer-parser/cp-ui.js'), 'utf8')));

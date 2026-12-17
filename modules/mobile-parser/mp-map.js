@@ -134,8 +134,9 @@
             } catch (_) {}
         },
 
-        _zoneOptions(tz) {
-            const p = this._mpst();
+        /** Clock choices. cur = the zone in use (default: the map's own setting). */
+        _zoneOptions(tz, cur) {
+            const p = { zone: typeof cur === 'string' && cur ? cur : this._mpst().zone };
             let local = '';
             try { local = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { local = ''; }
             let all = [];

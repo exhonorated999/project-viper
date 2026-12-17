@@ -234,6 +234,13 @@
         _sideHtml() { return ''; }
         _sideBarHtml() { return ''; }
         _sideFill() {}
+        // App records hooks; mp-apps.js replaces these.
+        _isApps() { return false; }
+        _appsStop() {}
+        _appsLocal() {}
+        _appsApply() {}
+        _onKeyApps() { return false; }
+        _appsRecWord() { return 'Record'; }
 
         // ─── refresh ────────────────────────────────────────────────────
 
@@ -259,6 +266,7 @@
                 }
                 else if (this.st.view === 'list' && this._isGallery()) { this._noteMap = null; this._galLocal(); }
                 else if (this.st.view === 'list' && this._isMap()) { this._noteMap = null; this._mapLocal(); }
+                else if (this.st.view === 'list' && this._isApps()) { this._noteMap = null; this._appsLocal(); }
                 else if (this.st.view === 'connections') this._cnLocal();
                 else if (this.st.view === 'list') { this._noteMap = null; this._paintRows(); this._paintDetail(); }
                 else if (this.st.view === 'flagged' || this.st.view === 'notes') this._paintMain();
@@ -344,10 +352,12 @@
             this._closeViewer(true);
             this._cnStop();
             this._mapStop();
+            this._appsStop();
             const body = this._q('[data-mp-body]');
             if (body) body.classList.toggle('is-convo', !!(ext && this._isConvo()));
             if (body) body.classList.toggle('is-gallery', !!(ext && this._isGallery()));
             if (body) body.classList.toggle('is-map', !!(ext && this._isMap()));
+            if (body) body.classList.toggle('is-apps', !!(ext && this._isApps()));
             if (body) body.classList.toggle('is-cn', !!(ext && v === 'connections'));
             if (v === 'flagged') return this._paintFlagged(main, tok);
             if (v === 'notes') return this._paintNotes(main, tok);
@@ -377,8 +387,8 @@
                 </div>`;
             }).join('');
             this._dockCards = cards; this._dockLead = lead;
-            const tabbed = this._isConvo() || this._isGallery() || this._isMap();
-            const recWord = this._isGallery() ? 'File' : this._isMap() ? this._mapRecWord() : 'Message';
+            const tabbed = this._isConvo() || this._isGallery() || this._isMap() || this._isApps();
+            const recWord = this._isGallery() ? 'File' : this._isMap() ? this._mapRecWord() : this._isApps() ? this._appsRecWord() : 'Message';
             // Drawer: the dock can be closed to a thin rail (remembered on this computer).
             const closed = this._dockClosed();
             const mbody = this._q('[data-mp-body]');
@@ -643,6 +653,7 @@
             if (kind === 'message' && this._msgMode() === 'convo') return this._paintConvo(main, ext, tok);
             if (kind === 'media' && this._isGallery()) return this._paintGallery(main, ext, tok);
             if (kind === 'location' && this._isMap()) return this._paintMap(main, ext, tok);
+            if (kind === 'appdata' && this._isApps()) return this._paintApps(main, ext, tok);
             const K = ad.KINDS[kind];
             const chips = this._chipsHtml();
             main.innerHTML = `
@@ -653,6 +664,7 @@
                         ${kind === 'message' ? this._segHtml() : ''}
                         ${kind === 'media' && this._galSegHtml ? this._galSegHtml() : ''}
                         ${kind === 'location' && this._mapSegHtml ? this._mapSegHtml() : ''}
+                        ${kind === 'appdata' && this._appsSegHtml ? this._appsSegHtml() : ''}
                         ${kind === 'appdata' ? '<select class="mp-catsel" data-mp-cat title="Show one category"><option value="">All categories</option></select>' : ''}
                         <input type="text" class="mp-filter" data-mp-filter placeholder="Filter this list" value="${esc(this.st.filter)}" autocomplete="off" spellcheck="false">
                         ${chips}
@@ -982,6 +994,7 @@
             if (this._isConvo()) return this._applyConvoFilter(keepScroll);
             if (this._isGallery()) return this._applyGalleryFilter(keepScroll);
             if (this._isMap()) return this._mapApply(keepScroll);
+            if (this._isApps()) return this._appsApply(keepScroll);
             const ad = A();
             const q = this.st.filter.trim().toLowerCase();
             const pk = this.st.person && this.st.person.key;
@@ -1587,6 +1600,7 @@
             if (this.st.view === 'list' && this._isGallery()) { this._onKeyGallery(e); return; }
             if (this.st.view === 'connections') { this._onKeyConnections(e); return; }
             if (this.st.view === 'list' && this._isMap()) { this._onKeyMap(e); return; }
+            if (this.st.view === 'list' && this._isApps()) { this._onKeyApps(e); return; }
             if (this.st.view === 'list' && this._isConvo()) {
                 const t = this._curThread();
                 if (!t || !this._convoOn) return;

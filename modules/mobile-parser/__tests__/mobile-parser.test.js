@@ -318,7 +318,7 @@ ok('device fields: blank = "no value", "unknown" = "not available"', (() => {
 
 // ─── wording guards over the source ─────────────────────────────────────
 console.log('wording guards');
-for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js', 'mp-translate.js', 'mp-geo.js', 'mp-map.js']) {
+for (const f of ['mp-adapters.js', 'mp-module.js', 'mp-ui.js', 'mp-gallery.js', 'mp-connections.js', 'mp-translate.js', 'mp-geo.js', 'mp-map.js', 'mp-appdata.js', 'mp-apps.js']) {
     const lines = fs.readFileSync(path.join(MP, f), 'utf8').split(/\r?\n/)
         .filter(l => !/VERDICT_WORDS\s*=/.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
     const bad = lines.filter(l => verdictRe.test(l) || (/flagged by/i.test(l) && !/Nothing is flagged by the software/.test(l)));
@@ -340,7 +340,9 @@ const galSrc = fs.readFileSync(path.join(MP, 'mp-gallery.js'), 'utf8');
 const cnSrc = fs.readFileSync(path.join(MP, 'mp-connections.js'), 'utf8');
 const trSrc = fs.readFileSync(path.join(MP, 'mp-translate.js'), 'utf8');
 const mapSrc = fs.readFileSync(path.join(MP, 'mp-map.js'), 'utf8');
+const appsSrc = fs.readFileSync(path.join(MP, 'mp-apps.js'), 'utf8');
 const used = Array.from(new Set((uiSrc.match(/class="[^"]*"/g) || []).concat(galSrc.match(/class(Name)?\s*=\s*['"][^'"]*['"]/g) || [], galSrc.match(/class="[^"]*"/g) || [], cnSrc.match(/class="[^"]*"/g) || [], trSrc.match(/class="[^"]*"/g) || [],
+    appsSrc.match(/class="[^"]*"/g) || [],
     mapSrc.match(/class="[^"]*"/g) || [], mapSrc.match(/className\s*=\s*'[^']*'/g) || [], mapSrc.match(/_mIcon\('[^']*'/g) || [], mapSrc.match(/DomUtil\.create\('div', '[^']*'/g) || [])
     .join(' ').match(/\bmp-[a-z0-9-]+/g) || []));
 const missing = used.filter(c => !new RegExp('\\.' + c.replace(/-/g, '\\-') + '(?![\\w-])').test(css) && !/^mp-(chip|cnsw|cne)-$/.test(c));
@@ -383,6 +385,20 @@ ok('map: every tool states its clock', (mapSrc.match(/this\._mClockLine\(\)/g) |
 ok('map: bulk flags only from buttons that name the count', /Flag the \$\{plural\(visits/.test(mapSrc) && /Flag these \$\{plural\(inside\.size/.test(mapSrc)
     && (mapSrc.match(/this\.m\.setFlags\(/g) || []).length === 1);
 ok('map: online tiles use the shared basemap config', /root\.VIPER_BASEMAP && root\.VIPER_BASEMAP\.dark/.test(mapSrc));
+ok('apps: html loads mp-appdata.js then mp-apps.js after mp-map.js, before lang-detect.js and mp-module.js', (() => {
+    const h = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+    const m = h.indexOf('mobile-parser/mp-map.js'), d = h.indexOf('mobile-parser/mp-appdata.js'), a = h.indexOf('mobile-parser/mp-apps.js'),
+        l = h.indexOf('translation/lang-detect.js'), c = h.indexOf('mobile-parser/mp-module.js');
+    return m > 0 && d > m && a > d && l > a && c > a;
+})());
+ok('apps: app records open by app by default; table is the switch', appsSrc.includes("const MODE_KEY = 'viperMobileParserAppsMode'")
+    && /_appsMode\(\)\s*\{[^}]*=== 'table' \? 'table' : 'apps'/.test(appsSrc) && /data-mp-act="appsmode" data-mode="table"/.test(appsSrc));
+ok('apps: the table view of App records carries the Apps switch', uiSrc.includes("kind === 'appdata' && this._appsSegHtml ? this._appsSegHtml() : ''"));
+ok('apps: bulk flags only from buttons that name the count; one setFlags call', /Flag all \$\{plural\(list\.length/.test(appsSrc) && /Remove the \$\{fl\.toLocaleString\(\)\} flag/.test(appsSrc)
+    && (appsSrc.match(/this\.m\.setFlags\(/g) || []).length === 1);
+ok('apps: every view states its clock', (appsSrc.match(/this\._apClockLine\(\)/g) || []).length >= 2 && /00:00 to 24:00/.test(appsSrc));
+ok('apps: every record row has the source chip and its own flag button', /_apRow\(rec, main, sub, tag\) \{[\s\S]*?this\._chip\(pv\.vendor, pv\.vendorLabel\)[\s\S]*?data-mp-act="ap-flag"/.test(appsSrc));
+ok('apps: preferences keep only the clock and the sort', /_apSave\(\)\s*\{[\s\S]*?JSON\.stringify\(\{ zone: p\.zone, sort: p\.sort \}\)/.test(appsSrc));
 ok('map: preferences never store a spot, a time or a day', (() => {
     const m = /_mpSave\(\)\s*\{[\s\S]*?JSON\.stringify\(\{([^}]*)\}/.exec(mapSrc);
     return !!m && !/\b(spot|whenMs|day|dayT|place|view)\s*:/.test(m[1]);
@@ -691,6 +707,170 @@ async function mapUiTests(UI) {
     store.delete('viperMobileParserMap');
 }
 
+async function appsUiTests(UI) {
+    console.log('app records UI (mixin, no DOM)');
+    require(path.join(MP, 'mp-appdata.js'));
+    require(path.join(MP, 'mp-apps.js'));
+    ok('apps mixin installed', typeof UI.prototype._paintApps === 'function' && UI.APPS_MODE_KEY === 'viperMobileParserAppsMode');
+    const H = 3600000, MN = 60000, T = Date.UTC(2026, 0, 2, 10, 0, 0);
+    const iso = (ms) => new Date(ms).toISOString();
+    let n = 0;
+    const cb = (o) => Object.assign({ id: 'ar' + (++n), member: 'x.db', table: 't', rowid: n }, o);
+    const kc = (appId, app, label, start, end, extra) => cb({ app, appId, category: 'Device activity: ' + label, title: app, timestamp: start, timeLabel: 'Start',
+        fields: [['End (UTC)', end != null ? iso(end) : 'no value', 'converted by VIPER']].concat(extra || []) });
+    const SF = 'com.apple.mobilesafari', NT = 'com.apple.mobilenotes';
+    const rows = [
+        cb({ app: 'Safari', appId: SF, category: 'Web history', title: 'Example', url: 'https://www.example.test/a', timestamp: T }),
+        cb({ app: 'Safari', appId: SF, category: 'Web history', title: 'Example B', url: 'https://example.test/b', timestamp: T + H }),
+        cb({ app: 'Safari', appId: SF, category: 'Web history (search results page)', title: 'pizza - Search', url: 'https://search.test/?q=pizza', text: 'pizza', timestamp: T + 2 * H }),
+        cb({ app: 'Safari', appId: SF, category: 'Bookmark', title: 'Fav', url: 'https://example.test/', timestamp: null }),
+        cb({ app: 'Notes', appId: NT, category: 'Note', title: 'Groceries', text: 'milk', timestamp: T,
+             fields: [['Folder (folder row ZTITLE2)', 'Lists'], ['Note text', 'milk\neggs', 'decoded'], ['Modified (UTC)', iso(T + 5 * H), 'converted by VIPER']] }),
+        cb({ app: 'Maps', appId: 'com.apple.Maps', category: 'Maps search', title: 'coffee', timestamp: T + 2 * H,
+             fields: [['Search text (ZQUERY)', 'coffee'], ['Latitude (ZLATITUDE)', '10.5'], ['Longitude (ZLONGITUDE)', '20.25']] }),
+        kc(SF, 'Safari', 'App in use', T, T + 10 * MN),
+        kc(SF, 'Safari', 'App in use', Date.UTC(2026, 0, 2, 23, 50), Date.UTC(2026, 0, 3, 0, 20)),
+        kc(NT, 'Notes', 'App in use', T + H, T + H + 30 * MN),
+        kc('com.apple.coreduet', 'knowledgeC (device activity)', 'Device lock state', T - H, T - 30 * MN, [['Value integer (ZOBJECT.ZVALUEINTEGER)', '1']]),
+        kc(NT, 'Notes', 'Notification', T + 20 * MN, null),
+    ];
+    const ext = A.summarizeCellebrite({ id: 'gkapps', sourceTool: 'graykey', platform: 'ios', deviceLabel: 'Test iPhone', counts: { appdata: rows.length, sms: 3 } });
+    const recs = A.cellebriteRecords('appdata', { records: rows }, { summary: ext });
+    const prov = { vendor: 'graykey', vendorLabel: 'GrayKey' };
+    const tm = (ms) => ({ ms, basis: 'utc', display: iso(ms).replace('T', ' ').slice(0, 19) + ' (UTC)', basisLabel: 'UTC' });
+    const wa = (id, ms, dir, who, text) => ({ recordId: 'message:' + id, kind: 'message', cells: { service: 'WhatsApp', person: who }, time: tm(ms), src: {}, threadKey: 'chat:wa1',
+        threadTitle: '', text, dir, person: who, personKey: 'name:' + who, attachments: 0, fields: [['Text', text]], raw: {}, provenance: prov, flag: { section: 'sms', key: id }, search: text.toLowerCase() });
+    const msgs = [wa('w1', T + 3 * H, 'in', 'synthetic_a', 'hello from the app'), wa('w2', T + 3 * H + MN, 'out', '', 'reply in the app'),
+        Object.assign(wa('s1', T, 'in', 'synthetic_b', 'plain text'), { cells: { service: 'SMS' } })];
+    const flags = new Set();
+    let setFlagsCalls = 0, toggles = 0, dock = null;
+    const els = {};
+    for (const s of ['[data-mp-listcount]', '[data-mp-abody]', '[data-mp-atrail]', '[data-mp-apps="zone"]']) els[s] = fakeEl();
+    const main = fakeEl({ querySelector: (s) => els[s] || null });
+    const u = Object.create(UI.prototype);
+    Object.assign(u, {
+        st: { view: 'list', kind: 'appdata', filter: '', person: null, day: null, selId: null, dockTab: 'ins' },
+        m: {
+            flagSet: () => new Set(flags),
+            isFlagged: (e, r) => flags.has(String(r.flag.key)),
+            toggleFlag: (e, r) => { toggles++; const k = String(r.flag.key); if (flags.has(k)) flags.delete(k); else flags.add(k); },
+            setFlags: (e, list, on) => { setFlagsCalls++; let c = 0; for (const r of list) { const k = String(r.flag.key); if (on && !flags.has(k)) { flags.add(k); c++; } else if (!on && flags.has(k)) { flags.delete(k); c++; } } return c; },
+            loadRecords: async (e, kind) => (kind === 'message' ? { state: 'imported', records: msgs } : { state: 'imported', records: recs, notes: [] }),
+            deviceTimeZone: async () => ({ zone: 'America/Denver' }),
+        },
+        _q: (s) => els[s] || null, root: null, _paintTok: 1,
+        _paintDock: (cards, lead) => { dock = { cards, lead }; }, _paintDetail: () => {},
+    });
+    const body = () => els['[data-mp-abody]'].innerHTML;
+    const click = (act, attrs) => u._onClickExt(act, fakeEl({ attrs: attrs || {} }));
+    store.delete('viperMobileParserApps'); store.delete('viperMobileParserAppsMode');
+    ok('apps: App records open by app by default; Table is the switch', u._isApps() && /data-mp-act="appsmode" data-mode="table"/.test(u._appsSegHtml()));
+    store.set('viperMobileParserAppsMode', 'table');
+    ok('apps: Table choice is remembered', !u._isApps());
+    store.delete('viperMobileParserAppsMode');
+    await u._paintApps(main, ext, 1);
+    ok('apps: reads app records and app messages (not SMS)', u._apD && u._apD.msgs.length === 2 && u._all.length === recs.length + 2, u._apD && u._apD.msgs.length);
+    ok('apps: count line names apps and records', /^\d+ apps · 13 records$/.test(els['[data-mp-listcount]'].textContent), els['[data-mp-listcount]'].textContent);
+    const g0 = body();
+    ok('grid: a card per app plus the all-apps device activity card', /data-key="id:com\.apple\.mobilesafari"/.test(g0) && /data-key="id:com\.apple\.mobilenotes"/.test(g0)
+        && /data-key="id:com\.apple\.maps"/.test(g0) && /data-key="__activity__"/.test(g0) && /mp-acard is-dev/.test(g0) && /WhatsApp/.test(g0));
+    ok('grid: cards say what was recovered with counts, and first / last time', /🌐 History <b>3<\/b>/.test(g0) && /🔖 Bookmarks <b>1<\/b>/.test(g0)
+        && /2026-01-02 10:00 → /.test(g0) && /with no time/.test(g0));
+    ok('grid: every card carries the source chip; the clock is stated', (g0.match(/mp-chip-graykey/g) || []).length >= 5 && /Times in UTC \(as stored\)/.test(g0));
+    ok('grid: feature chips', /data-mp-act="ap-feat" data-feat="note"/.test(g0) && /data-mp-act="ap-feat" data-feat="chat"/.test(g0));
+    const ids = dock.cards.map(c => c.id);
+    ok('dock: Apps card and the Messages note', ids[0] === 'apps' && ids.includes('appmsg') && /a flag on one is a flag on both/.test(dock.cards.find(c => c.id === 'appmsg').text));
+    ok('dock: no verdict words', !dock.cards.some(c => verdictRe.test(c.title + c.text + (c.how || ''))));
+    click('ap-feat', { 'data-feat': 'note' });
+    ok('grid: a feature chip keeps only apps with it', /data-key="id:com\.apple\.mobilenotes"/.test(body()) && !/data-key="id:com\.apple\.mobilesafari"/.test(body()));
+    click('ap-feat', { 'data-feat': '' });
+    u.st.filter = 'pizza';
+    u._appsApply(false);
+    ok('grid: the filter keeps apps with a matching record and says the count', /data-key="id:com\.apple\.mobilesafari"/.test(body()) && /1 match/.test(body()) && !/data-key="id:com\.apple\.mobilenotes"/.test(body()));
+    u.st.filter = '';
+    // Safari page
+    click('ap-app', { 'data-key': 'id:' + SF });
+    let b = body();
+    ok('page: trail back to all apps; a tab per feature with counts', /All apps/.test(els['[data-mp-atrail]'].innerHTML)
+        && /data-tab="browse"/.test(b) && /data-tab="search"/.test(b) && /data-tab="bookmark"/.test(b) && /data-tab="activity"/.test(b) && /mp-atab is-on" data-mp-act="ap-tab" data-tab="browse"/.test(b));
+    ok('history: sites grouped by domain ("www." left out), records over time', /data-dom="example\.test"/.test(b) && !/data-dom="www\./.test(b) && /mp-abars/.test(b)
+        && /3 history records on 2 sites/.test(b) && /1 search phrase read from these addresses/.test(b));
+    click('ap-dom', { 'data-dom': 'example.test' });
+    b = body();
+    ok('history: a site opens to its rows; each row has the chip and its own flag', (b.match(/data-mp-act="ap-sel"/g) || []).length === 2 && (b.match(/data-mp-act="ap-flag"/g) || []).length === 2
+        && /mp-adom is-open/.test(b) && /Flag all 2 records on this site/.test(b));
+    const bi = /data-mp-act="ap-flagall" data-n="(\d+)">Flag all 2 records on this site/.exec(b);
+    click('ap-flagall', { 'data-n': bi ? bi[1] : '-1' });
+    ok('history: bulk flag from the button that names the count', flags.size === 2 && setFlagsCalls === 1);
+    u._appsLocal();
+    ok('history: after flagging, Remove names the count; rows marked', /Remove the 2 flags on this site/.test(body()) && /mp-arow is-flag|mp-arow  is-flag/.test(body()));
+    flags.clear();
+    click('ap-tab', { 'data-tab': 'search' });
+    b = body();
+    ok('searches: words pulled out, how they were obtained is said', /<b class="mp-break">pizza<\/b>/.test(b) && /read by VIPER from the search page address/.test(b));
+    click('ap-tab', { 'data-tab': 'activity' });
+    b = body();
+    ok('activity (Safari): day strip, latest day open, lanes, clock stated', /mp-aday is-on" data-mp-act="ap-day" data-day="2026-01-03"/.test(b) && /mp-alane/.test(b) && /00:00 to 24:00 UTC/.test(b));
+    u._onKeyApps({ key: 'ArrowLeft', preventDefault() {} });
+    b = body();
+    ok('activity: ← steps to the earlier day', /<b>Fri 2026-01-02<\/b>/.test(b) && /mp-aseg/.test(b), (b.match(/<b>[A-Z][a-z]{2} [\d-]+<\/b>/) || [])[0]);
+    ok('activity: bar tips give start → end and say how the length is worked out', /end minus start/.test(b) && /10:00:00 → 2026-01-02 10:10:00/.test(b));
+    u._onKeyApps({ key: 'Escape', preventDefault() {} });
+    ok('Esc: page → grid', !u._apst().app && /mp-agrid/.test(body()));
+    // Device activity, all apps
+    click('ap-app', { 'data-key': '__activity__' });
+    u._apst().day = '2026-01-02';
+    u._apPaintBody(true);
+    b = body();
+    ok('activity (all apps): app lanes plus phone state and notifications', /Safari · 20 min/.test(b) && /Notes · 30 min/.test(b) && /Lock state/.test(b) && /Notifications · 1/.test(b)
+        && /value as stored: 1/.test(b) && /VIPER does not say what they mean on the phone/.test(b));
+    const segRid = /mp-aseg[^"]*" style="[^"]*" data-mp-act="ap-sel" data-rid="([^"]+)"/.exec(b);
+    click('ap-sel', { 'data-rid': segRid ? segRid[1] : '' });
+    ok('activity: a bar selects its record (record view in the dock)', !!u._sel() && u._sel().recordId === (segRid && segRid[1]) && u.st.dockTab === 'rec' && u._appsRecWord() === 'Record');
+    u._onKeyApps({ key: 'f', preventDefault() {} });
+    ok('F flags the selected record', toggles === 1 && flags.size === 1);
+    flags.clear();
+    u._onKeyApps({ key: 'Escape', preventDefault() {} });
+    ok('Esc: selection first', u.st.selId === null && u._apst().app === '__activity__');
+    u._apHome();
+    // Notes
+    click('ap-app', { 'data-key': 'id:' + NT });
+    b = body();
+    ok('notes: folder chips, list, reader waiting for a pick', /📁 Lists/.test(b) && /mp-anitem/.test(b) && /Select a note to read it/.test(b));
+    const noteRid = recs.find(r => r.src.title === 'Groceries').recordId;
+    click('ap-sel', { 'data-rid': noteRid });
+    b = body();
+    ok('notes: the reader shows the text as decoded, with folder and times', /<div class="mp-antext">milk\neggs<\/div>/.test(b) && /mp-anread-h/.test(b) && /Lists/.test(b) && /2026-01-02 15:00/.test(b));
+    u._apHome();
+    // Maps
+    click('ap-app', { 'data-key': 'id:com.apple.maps' });
+    b = body();
+    ok('maps: searches listed with the stored position; no address lookup', /coffee/.test(b) && /10\.50000, 20\.25000/.test(b) && /VIPER does not look up addresses or draw routes/.test(b));
+    u._apHome();
+    // WhatsApp conversation
+    const waKey = u._apD.model.apps.find(a => a.name === 'WhatsApp').key;
+    click('ap-app', { 'data-key': waKey });
+    b = body();
+    ok('conversations: threads and bubbles, in and out', /mp-athr is-sel/.test(b) && /mp-msg is-in/.test(b) && /mp-msg is-out/.test(b) && /hello from the app/.test(b) && /reply in the app/.test(b));
+    ok('conversations: Open in Messages offered; same records as Messages', /data-mp-act="ap-openmsg"/.test(b) && /Grouped by the conversation id the tool stored/.test(b));
+    click('ap-sel', { 'data-rid': 'message:w1' });
+    ok('conversations: a bubble selects the message; no thread list repeated in the dock', u._sel() && u._sel().recordId === 'message:w1' && u._appsRecWord() === 'Message' && u._threadHtml(u._sel()) === '');
+    let opened = null; u.openRecord = (e, kind, rid) => { opened = [kind, rid]; };
+    click('ap-openmsg', { 'data-rid': 'message:w1' });
+    ok('conversations: Open in Messages goes to the message', opened && opened[0] === 'message' && opened[1] === 'message:w1');
+    u.st.selId = null;
+    u._apHome();
+    // Clock
+    u._onChangeExt({ target: fakeEl({ value: 'America/Denver', attrs: { 'data-mp-apps': 'zone' } }) });
+    ok('clock: another zone is said as converted', /Times in America\/Denver \(converted from the stored UTC\)/.test(body()) && /2026-01-02 03:00/.test(body()));
+    const saved = JSON.parse(store.get('viperMobileParserApps'));
+    ok('prefs: only the clock and the sort are kept', saved.zone === 'America/Denver' && Object.keys(saved).sort().join() === 'sort,zone');
+    ok('apps view: no verdict words', !verdictRe.test(g0 + body()));
+    store.delete('viperMobileParserApps');
+    u._appsStop();
+    ok('stop: drops the view data', u._apD === null);
+}
+
 async function galleryUiTests() {
     console.log('gallery UI (mixin, no DOM)');
     const ssn = new Map();
@@ -770,6 +950,7 @@ async function galleryUiTests() {
     connectionsUiTests(UI);
     await mapUiTests(UI);
     await dockDrawerTests(UI);
+    await appsUiTests(UI);
     delete globalThis.MobileParserUI;   // the module tests below run without a UI
 }
 

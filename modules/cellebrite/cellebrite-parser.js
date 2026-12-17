@@ -101,7 +101,7 @@ function parseUfdx(xmlText) {
         // the tag name, but inner ones carry attributes.)
         const captionMap = {};
         for (const attrs of _xmlElemAttrs(xmlText, 'Fields')) {
-            if (attrs.Caption !== undefined) {
+            if (attrs.Caption !== undefined && !_SECRET_KEY_RE.test(attrs.Caption)) {
                 captionMap[attrs.Caption.trim()] = attrs.Value !== undefined ? attrs.Value : '';
             }
         }
@@ -122,7 +122,8 @@ function parseUfdx(xmlText) {
             return null;
         };
 
-        const deviceInfoAttrs = _xmlElemAttrs(xmlText, 'DeviceInfo')[0] || {};
+        const deviceInfoAttrs = Object.assign({}, _xmlElemAttrs(xmlText, 'DeviceInfo')[0] || {});
+        for (const k of Object.keys(deviceInfoAttrs)) if (_SECRET_KEY_RE.test(k)) delete deviceInfoAttrs[k];
         const extractionAttrs = _xmlElemAttrs(xmlText, 'Extraction');
         const extractions = extractionAttrs.map(a => ({
             transferType: a.TransferType || '',
@@ -211,12 +212,15 @@ function parseUfd(text) {
             if (eq < 1) continue;
             const k = line.slice(0, eq).trim();
             const v = line.slice(eq + 1).trim();
+            // Never keep the unlock passcode / password Cellebrite records.
+            if (k && _SECRET_KEY_RE.test(k)) continue;
             if (k) sections[current][k] = v;
         }
 
         const di = sections.DeviceInfo || sections.Deviceinfo || sections.deviceInfo || {};
         const gen = sections.General || sections.general || {};
         const dumps = sections.Dumps || sections.dumps || {};
+        const fdump = sections.FileDump || sections.filedump || {};
 
         const data = {
             // Canonical fields used by buildDeviceOverview.
@@ -230,12 +234,16 @@ function parseUfd(text) {
             securityPatch:     di.SecurityPatchLevel || di.SecurityPatch || null,
             chipset:           di.Chipset || null,
             extractionType:    gen.ExtractionType || gen.Type || null,
-            extractionMethod:  gen.AcquisitionMethod || gen.Method || null,
+            extractionMethod:  gen.AcquisitionMethod || gen.Method || fdump.ExtractionMethod || null,
             extractionDate:    gen.ExtractionStartDateTime || gen.ExtractionEndDateTime || gen.Date || gen.AcquisitionDate || null,
             acquisitionTool:   gen.AcquisitionTool || gen.Tool || null,
             // Inner zip filename (relative to the .ufd's folder).
             fileDump:          dumps.FileDump || dumps.File || dumps.Dump || null,
             zipLogicalPath:    dumps.ZIPLogicalPath || dumps.LogicalPath || null,
+            // 'ios' when Cellebrite says the phone is an Apple device; else null.
+            platform:          _ufdPlatform(di, gen, fdump),
+            // Cellebrite also dumped the keychain (never opened by VIPER).
+            hasKeychainDump:   !!(dumps.Keychain || sections.Keychain),
             // Full section dump for completeness.
             sections,
         };
@@ -266,6 +274,19 @@ function _parseUfdLegacyXml(xmlText) {
         sections:          {},
     };
     return { success: true, data, errors: [] };
+}
+
+// .ufd / .ufdx keys that hold the phone's unlock secret. Dropped on read so
+// they are never stored, returned over IPC or shown.
+const _SECRET_KEY_RE = /pass\s*(code|word)|^pin(code)?([_\s]*\d+)?$|unlock\s*code|lock\s*code/i;
+
+function _ufdPlatform(di, gen, fdump) {
+    const vendor = String((di && (di.Vendor || di.Manufacturer)) || (gen && gen.Vendor) || '');
+    const method = String((fdump && fdump.ExtractionMethod) || (gen && (gen.AcquisitionMethod || gen.Method)) || '');
+    const os = String((di && di.OS) || '');
+    if (/^apple\b/i.test(vendor) || /^ios[_\s]/i.test(method) || /^ios\b/i.test(os)) return 'ios';
+    if (/android/i.test(os) || /^android[_\s]/i.test(method)) return 'android';
+    return null;
 }
 
 function _splitMaybeList(v) {

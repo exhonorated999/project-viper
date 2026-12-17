@@ -398,6 +398,13 @@ ok('facts: free space unknown → null', f2.freeBytes === null);
         ok('panel: nested _files_full.zip inside a nested zip does not count', !ctx.isPhone({}, { name: 'a.zip' }, [{ name: 'X_files_full.zip', inZip: 'b.zip' }]));
         ok('panel: keychain withheld', ctx.isWithheld({ name: 'SER_keychain.plist' }) && ctx.isWithheld({ name: 'dir/ks/keystore.bin' }));
         ok('panel: hash report not withheld', !ctx.isWithheld({ name: 'SER-FFS-Hashes.txt' }));
+        // A linked item that also holds files the import did NOT read.
+        const linkedCb = { type: 'other', cellebriteImport: { importId: 'cb', sourceTool: 'cellebrite', originalUfdxPath: 'D:\\Ext\\UFED Phone\\EvidenceCollection.ufdx', ufdxPath: 'D:\\Ext\\UFED Phone\\EvidenceCollection.ufdx' } };
+        ok('panel: zip inside the .ufdx folder is the loaded one', ctx.isPhone(linkedCb, { path: 'D:\\Ext\\UFED Phone\\EXTRACTION_FFS 01\\EXTRACTION_FFS.zip' }, []));
+        ok('panel: a backup zip beside it is NOT marked loaded', !ctx.isPhone(linkedCb, { path: 'D:\\Ext\\Backup\\00000000-TEST.zip' }, [{ name: 'Manifest.db' }]));
+        const linkedGk = { type: 'other', cellebriteImport: { importId: 'gk', sourceTool: 'graykey', originalSourcePath: 'D:\\GK\\SER_files_full.zip' } };
+        ok('panel: GrayKey linked zip itself', ctx.isPhone(linkedGk, { path: 'd:/gk/SER_files_full.zip' }, []));
+        ok('panel: other zip on a GrayKey-linked item is not', !ctx.isPhone(linkedGk, { path: 'D:\\GK\\notes.zip' }, []));
     }
 
     // ── static wiring ─────────────────────────────────────────────────────

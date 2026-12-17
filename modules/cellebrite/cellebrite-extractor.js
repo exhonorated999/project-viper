@@ -234,21 +234,54 @@ const PHASE_1_2_KINDS = new Set([
     // render SMS yet. Toggleable via opts.includeMmsParts.
 ]);
 
-function normalizeZipPath(p) {
+function normalizeZipPath(p, roots) {
     let s = String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
     // Strip a single leading wrapper segment if it's a known Cellebrite root.
     // Real UFED bundles wrap everything under "Dump/" per .ufd ZIPLogicalPath.
     // Also tolerate uppercase variants and "ROOT/" seen in some older formats,
     // and "filesystem1/" used by some GrayKey / iOS full file system exports.
+    // `roots` (from detectZipRoots) maps a filesystemN wrapper to its mount
+    // point, e.g. Cellebrite iOS full file system: filesystem2 = /private/var.
     const m = s.match(/^([^/]+)\/(.*)$/);
     if (m) {
         const seg = m[1].toLowerCase();
         if (seg === 'dump' || seg === 'root' || seg === 'physical' || seg === 'logical' || /^filesystem\d+$/.test(seg)) {
             s = m[2].replace(/^\/+/, '');
+            if (roots && roots[seg] && s) s = roots[seg] + s;
         }
     }
     return s;
 }
+
+/**
+ * Cellebrite iOS full file system zips split the phone into partitions:
+ * filesystem1/ = the system volume (/), filesystem2/ = the data volume
+ * mounted at /private/var (mobile/, containers/, root/, db/ ...). Work out
+ * which filesystemN wrapper is the data volume so its entries normalize to
+ * private/var/... like every other iOS source. Returns { filesystemN: prefix }.
+ */
+function detectZipRoots(names) {
+    const data = new Set();
+    const hasPrivate = new Set();
+    for (const raw of names || []) {
+        const n = String(raw || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const m = /^(filesystem\d+)\/(.*)$/i.exec(n);
+        if (!m) continue;
+        const seg = m[1].toLowerCase();
+        const rest = m[2];
+        if (rest.startsWith('private/var/')) hasPrivate.add(seg);
+        else if (rest.startsWith('mobile/Library/') || rest.startsWith('mobile/Containers/') || rest.startsWith('containers/Bundle/')) data.add(seg);
+    }
+    const roots = {};
+    for (const seg of data) if (!hasPrivate.has(seg)) roots[seg] = 'private/var/';
+    return roots;
+}
+
+function _entryNames(entries) {
+    return (entries || []).map(e => e.entryName || e._name || '');
+}
+
+const WITHHELD_PATH_RE = /(^extra\/)|keychain|keystore|passcode/i;
 
 // Every iOS kind is extracted (they are small, and only read once).
 function isExtractKind(kind) {
@@ -273,8 +306,11 @@ function _exact() {
  * root. pathIndex is the position of the matched alternate in the kind's
  * `paths` array — lower = more preferred (used for dedup).
  */
-function matchTarget(entryPath) {
-    const norm = normalizeZipPath(entryPath);
+function matchTarget(entryPath, roots) {
+    const norm = normalizeZipPath(entryPath, roots);
+    // Credentials are never opened: Cellebrite's extra/KeychainDump and any
+    // keychain / keystore / passcode file stay inside the zip.
+    if (WITHHELD_PATH_RE.test(norm)) return null;
     const hit = _exact().get(norm);
     if (hit) return { kind: hit.kind, path: norm, destSubpath: _destFor(hit.kind, norm), pathIndex: hit.pathIndex };
     for (const t of TARGET_FILES) {
@@ -323,9 +359,10 @@ async function scanZipTargets(zipPath, opts = {}) {
         const pkgSet = new Set();
         let anyDataData = false;
         let iosHits = 0, androidHits = 0;
+        const roots = detectZipRoots(_entryNames(entries));
 
         for (const e of entries) {
-            const norm = normalizeZipPath(e.entryName || e._name);
+            const norm = normalizeZipPath(e.entryName || e._name, roots);
             if (iosHits + androidHits < 50) {
                 if (norm.startsWith('private/var/mobile/')) iosHits++;
                 else if (norm.startsWith('data/data/') || norm === 'system/build.prop') androidHits++;
@@ -443,8 +480,9 @@ async function extractTargets(opts) {
         // destSubpath isn't overwritten by a less-preferred copy.
         const bestByKind = new Map(); // kind → {entry, match, size}
         const queue = [];               // prefix-match (mms-parts) entries
+        const roots = detectZipRoots(_entryNames(entries));
         for (const e of entries) {
-            const norm = normalizeZipPath(e.entryName || e._name);
+            const norm = normalizeZipPath(e.entryName || e._name, roots);
             const m = matchTarget(norm);
             if (!m) continue;
             if (!isExtractKind(m.kind) && !(includeMmsParts && m.kind === 'mms-parts')) {
@@ -615,8 +653,8 @@ function extOf(p) {
  * Categorization is the longest-prefix match against MEDIA_PREFIXES so
  * "Pictures/Screenshots/" wins over plain "Pictures/".
  */
-function matchMedia(entryPath) {
-    const norm = normalizeZipPath(entryPath);
+function matchMedia(entryPath, roots) {
+    const norm = normalizeZipPath(entryPath, roots);
     if (!norm || norm.endsWith('/')) return null;
     const ext = extOf(norm);
     const mt = MEDIA_EXTS[ext];
@@ -666,9 +704,10 @@ async function indexMediaInZip(zipPath, opts = {}) {
         const entries = reader.getEntries();
         let items = [];
         let totalBytes = 0;
+        const roots = detectZipRoots(_entryNames(entries));
         for (const e of entries) {
             const raw = e.entryName || e._name || '';
-            const m = matchMedia(raw);
+            const m = matchMedia(raw, roots);
             if (!m) continue;
             const sz = e.size || 0;
             items.push({
@@ -710,6 +749,7 @@ module.exports = {
     scanZipTargets,
     extractTargets,
     normalizeZipPath,
+    detectZipRoots,
     MULTI_KINDS,
     isExtractKind,
     // Phase 1.4 — media

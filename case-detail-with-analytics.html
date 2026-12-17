@@ -15815,9 +15815,28 @@
             return !!base && EV_PHONE_WITHHELD_RE.test(base);
         }
 
+        function _evPathKey(p) {
+            return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        }
+
+        // An Evidence item linked to a phone import can hold other files too
+        // (e.g. an iTunes backup zip next to the Cellebrite folder). Only the
+        // files the import actually read are "loaded on the Phone Extractions
+        // tab": the GrayKey zip itself, or anything inside the .ufdx folder.
+        function _evFileIsImportSource(evidence, file) {
+            const ci = evidence && evidence.cellebriteImport;
+            const fp = _evPathKey(file && file.path);
+            if (!ci || !fp) return true;
+            const exact = [ci.originalSourcePath, ci.originalUfdxPath, ci.ufdxPath].filter(Boolean).map(_evPathKey);
+            if (!exact.length) return true;
+            if (exact.includes(fp)) return true;
+            return exact.some(s => /\.ufdx$/.test(s) && fp.startsWith(s.slice(0, s.lastIndexOf('/') + 1)));
+        }
+
         function _evZipIsPhoneExtraction(evidence, file, entries) {
             if (evidence && (evidence.type === 'graykeyExtraction' || evidence.type === 'cellebriteExtraction'
-                || (evidence.cellebriteImport && evidence.cellebriteImport.importId))) return true;
+                || (evidence.cellebriteImport && evidence.cellebriteImport.importId))
+                && _evFileIsImportSource(evidence, file)) return true;
             const name = String((file && (file.name || file.path)) || '').replace(/\\/g, '/');
             if (EV_PHONE_INNER_RE.test(name)) return true;
             return Array.isArray(entries) && entries.some(e => e && !e.inZip && EV_PHONE_INNER_RE.test(String(e.name || '')));

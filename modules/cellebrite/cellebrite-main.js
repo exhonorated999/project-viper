@@ -841,112 +841,17 @@ function registerIpc(ipcMain) {
     });
 
     // ── scan-bundle: real scan ───────────────────────────────────────────
-    // Opens .ufdx, parses XML, finds each *.ufd + each FileSystem NN/*.zip,
-    // walks each zip's central directory, reports target presence + sizes.
+    // Opens .ufdx, parses XML, finds each *.ufd + each extraction folder's
+    // *.zip (see runScan), walks each zip's central directory, reports
+    // target presence + sizes.
     ipcMain.handle('cellebrite-scan-bundle', async (event, { ufdxPath } = {}) => {
         try {
-            if (!ufdxPath || !fs.existsSync(ufdxPath)) {
-                return { success: false, error: 'ufdx path does not exist' };
-            }
-            const parentDir = path.dirname(ufdxPath);
-
-            // 1. Parse .ufdx XML.
-            const ufdxText = fs.readFileSync(ufdxPath, 'utf-8');
-            const ufdx = Parser.parseUfdx(ufdxText);
-
-            // 2. Enumerate sibling files + FileSystem NN dirs.
-            const fileSystems = [];
-            const ufdFiles = [];
-            const otherSiblings = [];
-
-            for (const ent of readDirSafe(parentDir)) {
-                const full = path.join(parentDir, ent.name);
-                if (ent.isDirectory() && /^FileSystem\s+\d+$/i.test(ent.name)) {
-                    fileSystems.push({ name: ent.name, path: full });
-                } else if (ent.isFile()) {
-                    const s = statSafe(full);
-                    if (ent.name.toLowerCase().endsWith('.ufd')) {
-                        ufdFiles.push({ name: ent.name, path: full, size: s?.size || 0 });
-                    } else {
-                        otherSiblings.push({ name: ent.name, path: full, size: s?.size || 0 });
-                    }
-                }
-            }
-
-            // Also walk into each FileSystem NN/ for .ufd files inside.
-            for (const fsDir of fileSystems) {
-                for (const ent of readDirSafe(fsDir.path)) {
-                    const full = path.join(fsDir.path, ent.name);
-                    if (!ent.isFile()) continue;
-                    const s = statSafe(full);
-                    if (ent.name.toLowerCase().endsWith('.ufd')) {
-                        ufdFiles.push({ name: ent.name, path: full, size: s?.size || 0, fileSystemName: fsDir.name });
-                    }
-                }
-            }
-
-            // 3. Parse each .ufd
-            const ufds = [];
-            for (const u of ufdFiles) {
-                try {
-                    const text = fs.readFileSync(u.path, 'utf-8');
-                    const parsed = Parser.parseUfd(text);
-                    ufds.push({ name: u.name, path: u.path, size: u.size, fileSystemName: u.fileSystemName || null, parsed });
-                } catch (e) {
-                    ufds.push({ name: u.name, path: u.path, size: u.size, fileSystemName: u.fileSystemName || null, parsed: { success: false, errors: [e.message] } });
-                }
-            }
-
-            // 4. Scan each FileSystem NN/*.zip central directory.
-            const zips = [];
-            for (const fsDir of fileSystems) {
-                for (const ent of readDirSafe(fsDir.path)) {
-                    if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.zip')) continue;
-                    const full = path.join(fsDir.path, ent.name);
-                    const s = statSafe(full);
-                    const scan = await Extractor.scanZipTargets(full);
-                    zips.push({
-                        name: ent.name,
-                        path: full,
-                        size: s?.size || 0,
-                        fileSystemName: fsDir.name,
-                        entryCount: scan.entryCount,
-                        targets: scan.targets,
-                        dataDataPackages: scan.dataDataPackages,
-                        anyDataData: scan.anyDataData,
-                        errors: scan.errors,
-                    });
-                }
-            }
-
-            // 5. Aggregate target index across all zips.
-            const targetIndex = {};
-            for (const z of zips) {
-                for (const t of z.targets) {
-                    if (!targetIndex[t.kind]) targetIndex[t.kind] = [];
-                    targetIndex[t.kind].push({ zip: z.name, path: t.path, size: t.size });
-                }
-            }
-
-            // 6. Compute totals.
-            const bundleSize = sumBundleSize(ufdxPath);
-            const targetSizeTotal = Object.values(targetIndex).flat().reduce((a, t) => a + (t.size || 0), 0);
-
-            return {
-                success: true,
-                ufdxPath,
-                parentDir,
-                bundleSize,
-                ufdx: ufdx.data || null,
-                ufdxErrors: ufdx.errors,
-                ufds,
-                fileSystems: fileSystems.map(f => ({ name: f.name, path: f.path })),
-                otherSiblings,
-                zips,
-                targetIndex,
-                targetSizeTotal,
+            const r = await runScan(ufdxPath);
+            if (!r.success) return r;
+            return Object.assign(r, {
+                fileSystems: r.fileSystems.map(f => ({ name: f.name, path: f.path })),
                 phase: '1.2',
-            };
+            });
         } catch (e) {
             console.error('[Cellebrite] scan-bundle error:', e);
             return { success: false, error: e.message };
@@ -1139,9 +1044,12 @@ function registerIpc(ipcMain) {
                 writeManifest({ status: 'failed', lastCompletedStage: 'scanning', importId, ufdxPath: importedUfdxPath, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, scan });
                 return { success: false, error: scan.error, importId };
             }
-            log(`Scan OK: ${scan.zips.length} inner zip(s), ${scan.ufds.length} .ufd file(s), ${Object.keys(scan.targetIndex).length} target kind(s)`);
+            log(`Scan OK: ${scan.zips.length} inner zip(s), ${scan.ufds.length} .ufd file(s), ${Object.keys(scan.targetIndex).length} target kind(s), platform=${scan.platform || 'unknown'}`);
+            if ((scan.ufds || []).some(u => u.parsed && u.parsed.data && u.parsed.data.hasKeychainDump)) {
+                log('Keychain dump listed in the extraction - not opened (credentials are never read).');
+            }
             } // end Cellebrite source branch
-            const platform = isGrayKey ? (scan.platform || null) : 'android';
+            const platform = isGrayKey ? (scan.platform || null) : (scan.platform || 'android');
             const isIos = platform === 'ios';
             const cancelManifest = (stage, extra) => writeManifest(Object.assign({ status: 'cancelled', lastCompletedStage: stage, importId, ufdxPath: importedUfdxPath, sourceTool, platform, sourceMode, caseNumber, evidenceTag, deviceLabel, counts, errors, bundleSize, graykey }, extra || {}));
 
@@ -1193,6 +1101,24 @@ function registerIpc(ipcMain) {
             let deviceData;
             if (isIos) {
                 deviceData = ios.device;
+                if (!isGrayKey) {
+                    // Cellebrite iOS: the extraction block (tool, version,
+                    // date, type) comes from the .ufdx / .ufd, not GrayKey.
+                    const cb = buildDeviceOverview(scan, extractedFiles);
+                    const ex = Object.assign({}, cb.extraction || {});
+                    if (!ex.tool) ex.tool = 'Cellebrite';
+                    deviceData.extraction = ex;
+                    const d = deviceData.device || (deviceData.device = {});
+                    const c = cb.device || {};
+                    for (const k of ['make', 'model', 'serial']) if (!d[k] && c[k]) d[k] = c[k];
+                    for (const k of ['imei', 'iccid']) {
+                        const cur = Array.isArray(d[k]) ? d[k] : [];
+                        for (const x of (c[k] || [])) if (x && !cur.includes(x)) cur.push(x);
+                        d[k] = cur;
+                    }
+                    d.platform = 'ios';
+                    if (!deviceData.source) deviceData.source = cb.source;
+                }
             } else {
                 deviceData = buildDeviceOverview(scan, extractedFiles);
                 if (isGrayKey) {
@@ -1865,14 +1791,12 @@ async function runScan(ufdxPath) {
     const ufdxText = fs.readFileSync(ufdxPath, 'utf-8');
     const ufdx = Parser.parseUfdx(ufdxText);
 
-    const fileSystems = [];
+    const fileSystems = discoverExtractionDirs(parentDir, ufdx.data);
     const ufdFiles = [];
     const otherSiblings = [];
     for (const ent of readDirSafe(parentDir)) {
         const full = path.join(parentDir, ent.name);
-        if (ent.isDirectory() && /^FileSystem\s+\d+$/i.test(ent.name)) {
-            fileSystems.push({ name: ent.name, path: full });
-        } else if (ent.isFile()) {
+        if (ent.isFile()) {
             const s = statSafe(full);
             if (ent.name.toLowerCase().endsWith('.ufd')) ufdFiles.push({ name: ent.name, path: full, size: s?.size || 0 });
             else otherSiblings.push({ name: ent.name, path: full, size: s?.size || 0 });
@@ -1913,6 +1837,7 @@ async function runScan(ufdxPath) {
                 targets: scan.targets,
                 dataDataPackages: scan.dataDataPackages,
                 anyDataData: scan.anyDataData,
+                platform: scan.platform || null,
                 errors: scan.errors,
             });
         }
@@ -1924,7 +1849,59 @@ async function runScan(ufdxPath) {
     }
     const bundleSize = sumBundleSize(ufdxPath);
     const targetSizeTotal = Object.values(targetIndex).flat().reduce((a, t) => a + (t.size || 0), 0);
-    return { success: true, ufdxPath, parentDir, bundleSize, ufdx: ufdx.data || null, ufds, fileSystems, otherSiblings, zips, targetIndex, targetSizeTotal };
+    const platform = cellebritePlatform(ufdx.data, ufds, zips);
+    return { success: true, ufdxPath, parentDir, bundleSize, ufdx: ufdx.data || null, ufdxErrors: ufdx.errors, ufds, fileSystems, otherSiblings, zips, targetIndex, targetSizeTotal, platform };
+}
+
+/**
+ * Folders that hold a Cellebrite extraction (.ufd + its zip). Classic UFED
+ * bundles use "FileSystem NN"; newer ones (e.g. iOS full file system) use
+ * the folder named in the .ufdx <Extraction Path="EXTRACTION_FFS 01\X.ufd">.
+ * Any direct subfolder holding a .ufd also counts. Never leaves parentDir.
+ */
+function discoverExtractionDirs(parentDir, ufdxData) {
+    const out = [];
+    const seen = new Set();
+    const root = path.resolve(parentDir);
+    const add = (dir) => {
+        const full = path.resolve(dir);
+        const rel = path.relative(root, full);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+        const key = full.toLowerCase();
+        if (seen.has(key)) return;
+        const st = statSafe(full);
+        if (!st || !st.isDirectory()) return;
+        seen.add(key);
+        out.push({ name: rel.split(path.sep).join('/'), path: full });
+    };
+    for (const ent of readDirSafe(root)) {
+        if (ent.isDirectory() && /^FileSystem\s+\d+$/i.test(ent.name)) add(path.join(root, ent.name));
+    }
+    for (const ex of ((ufdxData && ufdxData.extractions) || [])) {
+        const p = String((ex && ex.path) || '').replace(/[\\/]+/g, path.sep);
+        if (!p) continue;
+        add(/\.ufd$/i.test(p) ? path.dirname(path.join(root, p)) : path.join(root, p));
+    }
+    for (const ent of readDirSafe(root)) {
+        if (!ent.isDirectory()) continue;
+        const dir = path.join(root, ent.name);
+        if (readDirSafe(dir).some(e => e.isFile() && /\.ufd$/i.test(e.name))) add(dir);
+    }
+    return out;
+}
+
+/** 'ios' | 'android' for a Cellebrite bundle: the zip contents win, then the .ufd. */
+function cellebritePlatform(ufdxData, ufds, zips) {
+    const fromZips = (zips || []).map(z => z && z.platform).filter(Boolean);
+    if (fromZips.includes('ios') && !fromZips.includes('android')) return 'ios';
+    if (fromZips.includes('android')) return 'android';
+    for (const u of (ufds || [])) {
+        const p = u && u.parsed && u.parsed.success && u.parsed.data && u.parsed.data.platform;
+        if (p) return p;
+    }
+    const v = ufdxData && ufdxData.deviceInfo && (ufdxData.deviceInfo.Vendor || ufdxData.deviceInfo.Manufacturer);
+    if (v && /^apple\b/i.test(String(v))) return 'ios';
+    return 'android';
 }
 
 function buildDeviceOverview(scan, extractedFiles) {
@@ -1984,6 +1961,7 @@ function buildDeviceOverview(scan, extractedFiles) {
         extraction.type = _take(extraction.type, d.extractionType);
         extraction.date = _take(extraction.date, d.extractionDate);
         extraction.tool = _take(extraction.tool, d.acquisitionTool);
+        extraction.version = _take(extraction.version, d.sections && d.sections.General && d.sections.General.Version);
     }
 
     // Layer 3: build.prop (ground truth — highest precedence)
@@ -2223,5 +2201,5 @@ module.exports = {
     setSourceFingerprint,
     setCasesDirGetter,
     copyFlaggedMedia,
-    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, _mediaIndexCache, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
+    _internals: { _cellebriteFingerprint, _crc32, _checkMediaItem, _rawEntryStream, _withDumpReader, _closeDumpReaders, _dumpReaders, DUMP_READER_IDLE_MS, _ufdRecordFor, _grayKeyRecordFor, _loadMediaItem, _mediaIndexCache, genImportId, sumBundleSize, isCancelled, setCancelled, clearCancelled, runScan, discoverExtractionDirs, cellebritePlatform, buildDeviceOverview, parseAppsForBundle, freeSpaceFor, inspectPhoneSource, rmrfSafe, _cbDedupeMessages, _cbNormAddr, _secureWriteJson, _secureReadJson, setSecurityManager },
 };

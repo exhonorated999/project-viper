@@ -278,6 +278,12 @@ ok('norm is case-insensitive', CS._norm('ABC') === CS._norm('abc'));
 ok('norm tolerates null', CS._norm(null) === '');
 ok('digits strips punctuation', CS._digits('(817) 555-0133') === '8175550133');
 
+const cvipStore = CS.byKey('cvipSubmissions');
+ok('CVIP submissions are a registered per-case list', !!cvipStore && cvipStore.pattern === 2 && cvipStore.shape === 'array' && cvipStore.merge === 'list');
+ok('CVIP identity is the submission id', idOf('cvipSubmissions', { id: 'cvip_abc', number: 1 }) === idOf('cvipSubmissions', { id: 'cvip_abc', number: 2 }) &&
+    idOf('cvipSubmissions', { id: 'cvip_abc' }) !== idOf('cvipSubmissions', { id: 'cvip_def' }));
+ok('CVIP record without id has no identity', idOf('cvipSubmissions', { number: 1 }) === '');
+
 /* ====================================================================== *
  * envelopes
  * ====================================================================== */

@@ -113,6 +113,17 @@ const EVENT_TYPES = Object.freeze({
   CASE_FORM_SIGNED_ON_PHONE: 'case_form_signed_on_phone',
   PROSECUTION_INTAKE_EXPORTED: 'prosecution_intake_exported',
 
+  // NCMEC CVIP submissions (ICAC cases; details never carry a victim name)
+  CVIP_CREATED:         'cvip_created',
+  CVIP_UPDATED:         'cvip_updated',
+  CVIP_DUPLICATED:      'cvip_duplicated',
+  CVIP_EXPORTED:        'cvip_exported',
+  CVIP_PRINTED:         'cvip_printed',
+  CVIP_SUBMITTED:       'cvip_submitted',
+  CVIP_UNSUBMITTED:     'cvip_unsubmitted',
+  CVIP_DELETED:         'cvip_deleted',
+  CVIP_REFRESHED:       'cvip_refreshed',
+
   // Update
   UPDATE_CHECKED:       'update_checked',
   UPDATE_DOWNLOADED:    'update_downloaded',

@@ -179,6 +179,11 @@
          * victims identified/rescued, evidence-needed and CVIP dates. */
         { key: 'icac', pattern: 2, label: 'ICAC Reporting', shape: 'object',
           identity: null, merge: 'replace' },
+        /* NCMEC CVIP submissions (ICAC cases): copies filled from the case;
+         * each has its own id and number. */
+        { key: 'cvipSubmissions', pattern: 2, label: 'CVIP Submissions', shape: 'array',
+          identity: function (r) { return r && r.id ? _id('cvip', _s(r.id)) : ''; },
+          merge: 'list' },
         /* Series Analysis (crime analyst): the incidents of a series worked
          * under one case. Siblings (columns, cameras, footage observations,
          * bulletin options) ride along in the envelope. Observations point at

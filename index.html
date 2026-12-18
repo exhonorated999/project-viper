@@ -4672,10 +4672,10 @@
 
         // ═══ ICAC case flag (IDS reporting) ═══════════════════════════════
         // Off unless Settings → ICAC Task Force Reporting is on. While the
-        // officer has not touched the box it follows the CyberTip field, and
-        // the case is saved WITHOUT an explicit flag — so a tip imported later
-        // still makes it an ICAC case. Touching the box records their choice,
-        // and that choice always wins.
+        // officer has not touched the box it follows the CyberTip field. A
+        // ticked box saves icac: true; an untouched, unticked box saves NO
+        // flag — so a tip imported later still makes it an ICAC case for IDS.
+        // Touching the box records their choice, and that choice always wins.
         function _idsEnabled() { return localStorage.getItem('viperIdsEnabled') === 'true'; }
         function ncSyncIcac(fresh) {
             const row = document.getElementById('newCaseIcacRow');
@@ -4794,9 +4794,14 @@
                     ? (document.getElementById('newCaseLeadAgency')?.value || '').trim() : '';
                 const ncOff = ncReadOffenses();
                 const ncMetricVals = ncCollectMetricValues();
-                // Only an explicit choice is stored (see ncSyncIcac).
+                // A ticked box is stored as ICAC (auto-ticked for a CyberTip or
+                // ticked by hand) — what the officer saw is what the case records,
+                // and CVIP (Victims tab) keys off icac === true. An untick is only
+                // stored when the officer touched the box (see ncSyncIcac).
                 const icacBox = document.getElementById('newCaseIcac');
-                const icacChoice = (_idsEnabled() && icacBox && icacBox.dataset.touched) ? !!icacBox.checked : undefined;
+                const icacChoice = (_idsEnabled() && icacBox)
+                    ? (icacBox.checked ? true : (icacBox.dataset.touched ? false : undefined))
+                    : undefined;
                 
                 // Check if case number already exists. Re-read from storage
                 // first — the in-memory copy can be minutes old — and compare

@@ -184,6 +184,13 @@
         { key: 'cvipSubmissions', pattern: 2, label: 'CVIP Submissions', shape: 'array',
           identity: function (r) { return r && r.id ? _id('cvip', _s(r.id)) : ''; },
           merge: 'list' },
+        /* Discovery Tracker (Prosecution → Intake / Discovery checklist):
+         * tracked items, officers, line overrides and the import log with
+         * each source file's SHA-256. Whole value — two import logs are
+         * never interleaved; kept local unless Overwrite. The source files
+         * themselves live in the case folder's "Discovery Imports". */
+        { key: 'discoveryTracker', pattern: 2, label: 'Discovery Tracker', shape: 'object',
+          identity: null, merge: 'replace', files: 'Discovery Imports' },
         /* Series Analysis (crime analyst): the incidents of a series worked
          * under one case. Siblings (columns, cameras, footage observations,
          * bulletin options) ride along in the envelope. Observations point at

@@ -284,6 +284,11 @@ ok('CVIP identity is the submission id', idOf('cvipSubmissions', { id: 'cvip_abc
     idOf('cvipSubmissions', { id: 'cvip_abc' }) !== idOf('cvipSubmissions', { id: 'cvip_def' }));
 ok('CVIP record without id has no identity', idOf('cvipSubmissions', { number: 1 }) === '');
 
+const dtStore = CS.byKey('discoveryTracker');
+ok('Discovery Tracker is a registered per-case whole value (kept local unless Overwrite)',
+    !!dtStore && dtStore.pattern === 2 && dtStore.shape === 'object' && dtStore.merge === 'replace');
+ok('Discovery Tracker source files live in cases/<n>/Discovery Imports', CS.fileDirs().includes('Discovery Imports'));
+
 /* ====================================================================== *
  * envelopes
  * ====================================================================== */

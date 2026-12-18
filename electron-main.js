@@ -4115,6 +4115,14 @@ const _caseForms = (() => {
     defaultDir: () => app.getPath('documents'),
     audit: (ev, data) => { if (AUDIT_EVENTS[ev]) audit.write(AUDIT_EVENTS[ev], data); },
   });
+  // Victims tab → NCMEC CVIP submission PDF (ICAC cases). The renderer writes the
+  // history + audit entries (with the PDF's SHA-256); preview / print use the same
+  // temp viewer copy as forms and are refused while Field Security is locked.
+  require('./modules/cvip/cvip-pdf.js').registerCvipIpc(ipcMain, {
+    caseForms, dialog, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
+    defaultDir: () => app.getPath('documents'),
+    exists: (p) => fs.existsSync(p), shell,
+  });
   return store;
 })();
 

@@ -1,0 +1,274 @@
+/* Discovery Tracker main-process side (dt-ipc.js). Run:  node modules/discovery-tracker/__tests__/dt-ipc.test.js
+ *
+ * Retained source files (exact bytes, SHA-256 of the plaintext, tamper check before every
+ * open), Field Security refusal while locked, and filling the county .docx checklists.
+ * Everything is written under a throwaway temp folder. All names and numbers are made up.
+ */
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const AdmZip = require('adm-zip');
+const D = require(path.join(__dirname, '..', 'dt-core.js'));
+const M = require(path.join(__dirname, '..', 'dt-model.js'));
+const X = require(path.join(__dirname, '..', 'dt-ipc.js'));
+const AL = require(path.join(__dirname, '..', '..', 'audit-log.js'));
+
+let pass = 0, fail = 0; const fails = [];
+async function t(name, fn) { try { await fn(); pass++; } catch (e) { fail++; fails.push(`✗ ${name}\n    ${String(e.stack).split('\n').slice(0, 3).join('\n    ')}`); } }
+const eq = (a, b, m) => { const A = JSON.stringify(a), B = JSON.stringify(b); if (A !== B) throw new Error(`${m || ''} expected ${B}, got ${A}`); };
+const ok = (v, m) => { if (!v) throw new Error(m || 'expected true'); };
+
+const CASE = '202500777';
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'dtipc-'));
+const CASES = path.join(ROOT, 'cases');
+const TEMP = path.join(ROOT, 'temp');
+const OUT = path.join(ROOT, 'out');
+fs.mkdirSync(OUT, { recursive: true });
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+
+// A stand-in for Field Security: "VIPENC" + every byte flipped.
+const SEC = { enabled: false, unlocked: true };
+const MAGIC = Buffer.from('VIPENC');
+const enc = b => Buffer.concat([MAGIC, Buffer.from(b.map(x => x ^ 0xff))]);
+const isEnc = b => b.length >= 6 && b.subarray(0, 6).equals(MAGIC);
+const dec = b => Buffer.from(b.subarray(6).map(x => x ^ 0xff));
+function writeCaseFile(cn, sub, name, buf) {
+  const dir = path.join(CASES, cn, sub); fs.mkdirSync(dir, { recursive: true });
+  const bytes = SEC.enabled && SEC.unlocked ? enc(buf) : buf;
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  let fn = name;
+  for (let n = 1; ; n++) {
+    try { fs.writeFileSync(path.join(dir, fn), bytes, { flag: 'wx' }); break; }
+    catch (e) { if (e.code !== 'EEXIST') throw e; fn = `${stem} (${n})${ext}`; }
+  }
+  return { fileName: fn, size: buf.length };
+}
+function readCaseFile(cn, sub, name) {
+  const raw = fs.readFileSync(path.join(CASES, cn, sub, name));
+  if (isEnc(raw)) { if (!SEC.unlocked) throw new Error('File is encrypted; unlock Field Security to view.'); return dec(raw); }
+  return raw;
+}
+const audits = [], opened = [], shown = [];
+let dialogAnswer = null;
+const handlers = {};
+const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
+const api = X.registerDiscoveryTrackerIpc(ipcMain, {
+  safeCaseNumber: s => (typeof s === 'string' && s.trim() && !/[\\/]|\.\./.test(s) ? s.trim() : null),
+  casesDir: () => CASES, writeCaseFile, readCaseFile,
+  locked: () => SEC.enabled && !SEC.unlocked,
+  shell: { openPath: async p => { opened.push(p); return ''; }, showItemInFolder: p => shown.push(p) },
+  dialog: {
+    showSaveDialog: async () => dialogAnswer || { canceled: true },
+    showOpenDialog: async () => dialogAnswer || { canceled: true },
+  },
+  getWindow: () => null, restoreFocus: () => {}, defaultDir: () => OUT, tempDir: TEMP,
+  audit: (ev, data) => audits.push({ ev, data }),
+});
+const call = r => handlers['discovery-tracker'](null, r);
+
+const CSV = Buffer.from('"Evidence ID","ID","Title"\n"AB-1","' + CASE + '","Body camera Doe"\n', 'utf8');
+const rec = (o) => Object.assign({ id: 'abcd1234', name: 'Evidence export.csv', saved: '2026-12-18T10:11:12.000Z' }, o);
+
+(async () => {
+  await t('registers one channel; every audit event it writes exists in EVENT_TYPES', async () => {
+    eq(Object.keys(handlers), ['discovery-tracker']);
+    const src = fs.readFileSync(path.join(__dirname, '..', 'dt-ipc.js'), 'utf8');
+    const used = [...new Set((src.match(/audit\('([A-Z_]+)'/g) || []).map(s => s.slice(7, -1)))];
+    ok(used.length >= 4, 'audit calls found');
+    used.forEach(ev => ok(AL.EVENT_TYPES && AL.EVENT_TYPES[ev], 'missing EVENT_TYPES.' + ev));
+    ['DISCOVERY_TRACKER_CREATED', 'DISCOVERY_TRACKER_IMPORTED', 'DISCOVERY_TRACKER_ITEM_UPDATED'].forEach(ev => ok(AL.EVENT_TYPES[ev], 'renderer event ' + ev));
+  });
+
+  await t('unknown op / junk request → a sentence, never a throw', async () => {
+    const a = await call({ op: 'rm' }); eq(a.success, false); ok(/Unknown Discovery Tracker request/.test(a.error));
+    const b = await call(null); eq(b.success, false);
+    const c = await call({ op: 'toString' }); eq(c.success, false);
+  });
+
+  let saved;
+  await t('saveSource keeps the exact bytes under Discovery Imports with the plaintext SHA-256', async () => {
+    const r = await call({ op: 'saveSource', caseNumber: CASE, rec: rec(), dataBase64: CSV.toString('base64') });
+    ok(r.success, r.error);
+    eq(r.sha, sha(CSV)); eq(r.size, CSV.length);
+    eq(r.fileName, M.sourceFileName(rec()), 'name comes from DTModel.sourceFileName');
+    eq(r.path, ['Discovery Imports', r.fileName]);
+    ok(fs.readFileSync(path.join(CASES, CASE, 'Discovery Imports', r.fileName)).equals(CSV), 'bytes identical');
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_SOURCE_SAVED'); eq(a.data.sha256, sha(CSV)); eq(a.data.case_number, CASE);
+    saved = r;
+  });
+
+  await t('saveSource never overwrites: same name again gets " (1)"', async () => {
+    const r = await call({ op: 'saveSource', caseNumber: CASE, rec: rec(), dataBase64: CSV.toString('base64') });
+    ok(r.success); ok(/ \(1\)\.csv$/.test(r.fileName), r.fileName);
+    ok(fs.readFileSync(path.join(CASES, CASE, 'Discovery Imports', saved.fileName)).equals(CSV), 'first copy intact');
+  });
+
+  await t('saveSource refuses: no case, path-y case number, empty file, SHA mismatch, hostile name is sanitised', async () => {
+    eq((await call({ op: 'saveSource', caseNumber: '', rec: rec(), dataBase64: CSV.toString('base64') })).error, 'Open a case first');
+    eq((await call({ op: 'saveSource', caseNumber: '../x', rec: rec(), dataBase64: CSV.toString('base64') })).error, 'Open a case first');
+    ok(/no file/.test((await call({ op: 'saveSource', caseNumber: CASE, rec: rec(), dataBase64: '' })).error));
+    ok(/changed while/.test((await call({ op: 'saveSource', caseNumber: CASE, rec: rec({ sha: 'ab'.repeat(32) }), dataBase64: CSV.toString('base64') })).error));
+    const r = await call({ op: 'saveSource', caseNumber: CASE, rec: rec({ name: '..\\..\\evil:name?.csv' }), dataBase64: CSV.toString('base64') });
+    ok(r.success, r.error); ok(!/[\\/:?]/.test(r.fileName), r.fileName);
+    ok(fs.existsSync(path.join(CASES, CASE, 'Discovery Imports', r.fileName)), 'stayed inside Discovery Imports');
+  });
+
+  await t('readSource returns the bytes when the SHA matches', async () => {
+    const r = await call({ op: 'readSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha });
+    ok(r.success, r.error); ok(Buffer.from(r.dataBase64, 'base64').equals(CSV)); eq(r.sha, saved.sha);
+  });
+
+  await t('readSource: unknown / traversal names refused; missing file named honestly', async () => {
+    ok(/Unknown imported file/.test((await call({ op: 'readSource', caseNumber: CASE, fileName: '..\\electron-main.js' })).error));
+    ok(/Unknown imported file/.test((await call({ op: 'readSource', caseNumber: CASE, fileName: 'a/b.csv' })).error));
+    ok(/no longer in the case folder/.test((await call({ op: 'readSource', caseNumber: CASE, fileName: 'gone.csv', sha: saved.sha })).error));
+  });
+
+  await t('a saved copy that was edited after import is refused everywhere (tamper check)', async () => {
+    const p = path.join(CASES, CASE, 'Discovery Imports', saved.fileName);
+    const orig = fs.readFileSync(p);
+    fs.writeFileSync(p, Buffer.concat([orig, Buffer.from('"ZZ-9","x","added later"\n')]));
+    try {
+      const r = await call({ op: 'readSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha });
+      eq(r.success, false); ok(r.tampered); ok(/changed since it was imported/.test(r.error)); ok(r.sha && r.sha !== saved.sha);
+      const n = opened.length;
+      const o = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha, action: 'open' });
+      eq(o.success, false); ok(o.tampered); eq(opened.length, n, 'nothing opened');
+      dialogAnswer = { canceled: false, filePath: path.join(OUT, 'copy.csv') };
+      const s = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha, action: 'saveAs' });
+      eq(s.success, false); ok(!fs.existsSync(path.join(OUT, 'copy.csv')), 'nothing exported');
+    } finally { fs.writeFileSync(p, orig); dialogAnswer = null; }
+  });
+
+  await t('openSource open → a temp copy (never the case file), audited', async () => {
+    const r = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha, name: 'Evidence export.csv', action: 'open' });
+    ok(r.success, r.error);
+    const p = opened[opened.length - 1];
+    ok(p.startsWith(TEMP), 'opened from temp'); ok(/Evidence export\.csv$/.test(p), 'shows the original name');
+    ok(fs.readFileSync(p).equals(CSV));
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_SOURCE_OPENED'); eq(a.data.sha256, saved.sha);
+  });
+
+  await t('openSource show → the case folder file; saveAs → plaintext where picked; cancel writes nothing', async () => {
+    const r = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, action: 'show' });
+    ok(r.success && r.shown); eq(shown.pop(), path.join(CASES, CASE, 'Discovery Imports', saved.fileName));
+    const c = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha, action: 'saveAs' });
+    ok(c.success && c.canceled);
+    dialogAnswer = { canceled: false, filePath: path.join(OUT, 'copy.csv') };
+    const s = await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, sha: saved.sha, action: 'saveAs' });
+    dialogAnswer = null;
+    ok(s.success, s.error); ok(fs.readFileSync(path.join(OUT, 'copy.csv')).equals(CSV));
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_SOURCE_EXPORTED'); eq(a.data.exported_as, 'copy.csv');
+    ok(/Unknown action/.test((await call({ op: 'openSource', caseNumber: CASE, fileName: saved.fileName, action: 'delete' })).error));
+  });
+
+  let encSaved;
+  await t('Field Security on: stored encrypted, SHA is of the plaintext, read back decrypted', async () => {
+    SEC.enabled = true; SEC.unlocked = true;
+    const r = await call({ op: 'saveSource', caseNumber: CASE, rec: rec({ id: 'ffff0000', name: 'PE List.pdf' }), dataBase64: CSV.toString('base64') });
+    ok(r.success, r.error); eq(r.sha, sha(CSV));
+    const raw = fs.readFileSync(path.join(CASES, CASE, 'Discovery Imports', r.fileName));
+    ok(isEnc(raw) && !raw.equals(CSV), 'encrypted on disk');
+    const b = await call({ op: 'readSource', caseNumber: CASE, fileName: r.fileName, sha: r.sha });
+    ok(b.success, b.error); ok(Buffer.from(b.dataBase64, 'base64').equals(CSV));
+    encSaved = r;
+  });
+
+  await t('Field Security locked: save / read / open / generate refused with a sentence; show still works', async () => {
+    SEC.unlocked = false;
+    try {
+      const n = fs.readdirSync(path.join(CASES, CASE, 'Discovery Imports')).length;
+      ok(/Unlock Field Security/.test((await call({ op: 'saveSource', caseNumber: CASE, rec: rec({ id: 'eeee' }), dataBase64: CSV.toString('base64') })).error));
+      eq(fs.readdirSync(path.join(CASES, CASE, 'Discovery Imports')).length, n, 'nothing written in plaintext');
+      ok(/Unlock Field Security/.test((await call({ op: 'readSource', caseNumber: CASE, fileName: encSaved.fileName, sha: encSaved.sha })).error));
+      ok(/Unlock Field Security/.test((await call({ op: 'openSource', caseNumber: CASE, fileName: encSaved.fileName, sha: encSaved.sha, action: 'open' })).error));
+      ok(/Unlock Field Security/.test((await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [{ form: 'I', fileName: 'x.docx', fill: {} }] })).error));
+      ok((await call({ op: 'openSource', caseNumber: CASE, fileName: encSaved.fileName, action: 'show' })).shown);
+    } finally { SEC.unlocked = true; SEC.enabled = false; }
+  });
+
+  // ---- the county checklists
+  const tplI = fs.readFileSync(path.join(__dirname, '..', 'assets', 'forms', X.TEMPLATES.I));
+  const tplF = fs.readFileSync(path.join(__dirname, '..', 'assets', 'forms', X.TEMPLATES.F));
+  const docXml = b => new AdmZip(b).getEntry('word/document.xml').getData().toString('utf8');
+  const L0 = Object.values(D.LINES).find(L => D.isFormLine(L) && L.forms.includes('I'));
+  const ids = [L0.id];
+  const v0 = L0.type === 'check' ? true : D.DD_VALUES[1];
+
+  await t('both shipped templates are recognised (≥10 lines mapped)', async () => {
+    const a = X.fillDocx(tplI, {}), b = X.fillDocx(tplF, {});
+    ok(a.mapped >= 10, 'Intake mapped ' + a.mapped); ok(b.mapped >= 10, 'FCU mapped ' + b.mapped);
+  });
+
+  await t('fillDocx == dt-core fillChecklistXml on the same inputs (header, values, notes)', async () => {
+    const fill = { values: { [ids[0]]: v0 }, notes: ['Outstanding: body camera (Doe)'], header: { defendants: 'ROE, RICHARD', agency: 'Test PD', caseNo: CASE, assist: '', assistNos: '' } };
+    const out = X.fillDocx(tplI, fill);
+    const want = D.fillChecklistXml(docXml(tplI), fill).xml;
+    eq(docXml(out.bytes) === want, true, 'document.xml identical to the core result');
+    ok(docXml(out.bytes).includes('ROE, RICHARD') && docXml(out.bytes).includes(CASE), 'header filled');
+    ok(docXml(out.bytes).includes('Outstanding: body camera (Doe)'), 'notes filled');
+    ok(new AdmZip(out.bytes).getEntries().length === new AdmZip(tplI).getEntries().length, 'every other part kept');
+  });
+
+  await t('generate → Forms folder, safe names, SHA of the bytes written, audited', async () => {
+    const r = await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [
+      { form: 'I', fileName: `${CASE} DOCS_OTHER Discovery Checklist Intake.docx`, fill: { header: { caseNo: CASE } } },
+      { form: 'F', fileName: `${CASE} DOCS_OTHER Discovery Checklist FCU - a/b:c.docx`, fill: { header: { caseNo: CASE } } },
+    ] });
+    ok(r.success, r.error); eq(r.files.length, 2);
+    eq(r.files[0].fileName, `${CASE} DOCS_OTHER Discovery Checklist Intake.docx`);
+    ok(!/[\\/:]/.test(r.files[1].fileName), r.files[1].fileName);
+    r.files.forEach(f => eq(sha(fs.readFileSync(path.join(CASES, CASE, 'Forms', f.fileName))), f.sha));
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_GENERATED'); eq(a.data.destination, 'case'); eq(a.data.files.length, 2);
+    const again = await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [{ form: 'I', fileName: `${CASE} DOCS_OTHER Discovery Checklist Intake.docx`, fill: {} }] });
+    ok(/ \(1\)\.docx$/.test(again.files[0].fileName), 'second copy never overwrites');
+    audits.pop();
+  });
+
+  await t('generate folder (pick, no-clobber), cancel, open (temp, unaudited), bad input', async () => {
+    const c = await call({ op: 'generate', caseNumber: CASE, mode: 'folder', docs: [{ form: 'I', fileName: 'x.docx', fill: {} }] });
+    ok(c.success && c.canceled);
+    dialogAnswer = { canceled: false, filePaths: [OUT] };
+    fs.writeFileSync(path.join(OUT, 'Mine.docx'), 'officer file');
+    const f = await call({ op: 'generate', caseNumber: CASE, mode: 'folder', docs: [{ form: 'F', fileName: 'Mine.docx', fill: {} }] });
+    dialogAnswer = null;
+    ok(f.success, f.error); eq(f.files[0].fileName, 'Mine (1).docx'); eq(fs.readFileSync(path.join(OUT, 'Mine.docx'), 'utf8'), 'officer file');
+    eq(audits.pop().data.destination, 'export');
+    const n = audits.length;
+    const o = await call({ op: 'generate', caseNumber: CASE, mode: 'open', docs: [{ form: 'I', fileName: 'Look.docx', fill: {} }] });
+    ok(o.success, o.error); ok(opened[opened.length - 1].startsWith(TEMP)); eq(audits.length, n, 'a look is not an export');
+    ok(/Unknown checklist form/.test((await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [{ form: 'Z' }] })).error));
+    ok(/at least one/.test((await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [] })).error));
+    ok(/Unknown save option/.test((await call({ op: 'generate', caseNumber: CASE, mode: 'email', docs: [{ form: 'I' }] })).error));
+    eq((await call({ op: 'generate', caseNumber: '', mode: 'case', docs: [{ form: 'I' }] })).error, 'Open a case first');
+  });
+
+  await t('openForm opens a generated .docx from Forms as a temp copy; only .docx names', async () => {
+    const r = await call({ op: 'openForm', caseNumber: CASE, fileName: `${CASE} DOCS_OTHER Discovery Checklist Intake.docx` });
+    ok(r.success, r.error); ok(opened[opened.length - 1].startsWith(TEMP));
+    ok(/Unknown checklist file/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'x.pdf' })).error));
+    ok(/no longer/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'gone.docx' })).error));
+  });
+
+  await t('docxName / cleanFileName', async () => {
+    eq(X.docxName('a:b?.docx'), 'a_b_.docx'); eq(X.docxName(''), 'Discovery Checklist.docx'); eq(X.docxName('x'), 'x.docx');
+    eq(X.cleanFileName('..'), null); eq(X.cleanFileName('a\\b'), null); eq(X.cleanFileName('ok.csv'), 'ok.csv'); eq(X.cleanFileName('ok.csv', '.docx'), null);
+  });
+
+  await t('wired: electron-main registers it with the case-media read/write + lock; preload exposes it', async () => {
+    const main = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'electron-main.js'), 'utf8');
+    const i = main.indexOf("require('./modules/discovery-tracker/dt-ipc.js').registerDiscoveryTrackerIpc(ipcMain, {");
+    ok(i > 0, 'registered');
+    const blk = main.slice(i, main.indexOf('});', i));
+    ['_writeCaseMediaFile', '_readCaseMediaFile', 'caseForms.locked()', 'viper-view-discovery', 'AUDIT_EVENTS[ev]'].forEach(s => ok(blk.includes(s), s));
+    const pre = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'preload.js'), 'utf8');
+    ok(pre.includes("discoveryTracker: (req) => ipcRenderer.invoke('discovery-tracker', req)"), 'preload');
+  });
+
+  try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (_) { /* temp */ }
+  fails.forEach(f => console.log(f));
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

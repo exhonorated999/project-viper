@@ -124,6 +124,18 @@ const EVENT_TYPES = Object.freeze({
   CVIP_DELETED:         'cvip_deleted',
   CVIP_REFRESHED:       'cvip_refreshed',
 
+  // Discovery Tracker (Prosecution → Intake / Discovery checklist): third-party
+  // exports imported (each kept in the case folder with its SHA-256), a kept
+  // source opened / saved elsewhere, the county checklist generated, items or
+  // checklist lines changed by hand.
+  DISCOVERY_TRACKER_CREATED:        'discovery_tracker_created',
+  DISCOVERY_TRACKER_SOURCE_SAVED:   'discovery_tracker_source_saved',
+  DISCOVERY_TRACKER_IMPORTED:       'discovery_tracker_imported',
+  DISCOVERY_TRACKER_SOURCE_OPENED:  'discovery_tracker_source_opened',
+  DISCOVERY_TRACKER_SOURCE_EXPORTED: 'discovery_tracker_source_exported',
+  DISCOVERY_TRACKER_GENERATED:      'discovery_tracker_generated',
+  DISCOVERY_TRACKER_ITEM_UPDATED:   'discovery_tracker_item_updated',
+
   // Update
   UPDATE_CHECKED:       'update_checked',
   UPDATE_DOWNLOADED:    'update_downloaded',

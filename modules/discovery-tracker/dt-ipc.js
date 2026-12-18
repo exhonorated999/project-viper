@@ -1,0 +1,301 @@
+'use strict';
+/**
+ * Discovery Tracker — main-process side (one channel: 'discovery-tracker').
+ *
+ * The officer drops third-party exports (Evidence.com / Laserfiche CSV, DA Portal
+ * email or attachment list, PE List PDF) onto the Intake / Discovery checklist.
+ * The renderer parses them; this file keeps the exact bytes in the case folder
+ * (cases/<n>/Discovery Imports/, encrypted under Field Security) as the proof of
+ * what was imported, and fills the county .docx checklist from the case.
+ *
+ *   op 'saveSource'  { caseNumber, rec: {id, name, saved, sha?}, dataBase64 }  (stored as DTModel.sourceFileName(rec))
+ *                    → { sha, size, fileName, path: ['Discovery Imports', fileName] }
+ *   op 'readSource'  { caseNumber, fileName, sha } → { dataBase64, size }
+ *   op 'openSource'  { caseNumber, fileName, sha, name, action: 'open'|'show'|'saveAs' }
+ *   op 'generate'    { caseNumber, mode: 'case'|'folder'|'open',
+ *                      docs: [{ form: 'I'|'F', fileName, fill: {values, notes, header} }] }
+ *                    → { files: [{ fileName, sha, size, mapped, unmapped }] }
+ *   op 'openForm'    { caseNumber, fileName, action: 'open'|'show' }  (a generated .docx in Forms)
+ *
+ * The SHA-256 is always of the plaintext. A saved copy whose bytes no longer
+ * match the SHA-256 recorded at import is never handed back as if it were the
+ * original. Nothing here talks to the network.
+ */
+const nodePath = require('path');
+const nodeCrypto = require('crypto');
+
+const SOURCE_DIR = 'Discovery Imports';
+const FORMS_DIR = 'Forms';
+const TEMPLATES = Object.freeze({
+    I: 'Intake Discovery Checklist- FINAL_.docx',
+    F: 'FCU Intake Discovery Checklist.docx',
+});
+const MAX_SOURCE_BYTES = 200 * 1024 * 1024;
+const MAX_DOCS = 40;
+
+const sha256 = (buf) => nodeCrypto.createHash('sha256').update(buf).digest('hex');
+
+function cleanFileName(s, ext) {
+    if (typeof s !== 'string') return null;
+    const v = s.trim();
+    if (!v || v.length > 255 || v !== nodePath.basename(v) || /[\\/\x00-\x1f<>:"|?*]/.test(v) || /^\.+$/.test(v)) return null;
+    if (ext && !v.toLowerCase().endsWith(ext)) return null;
+    return v;
+}
+
+// "<case#> DOCS_OTHER Discovery Checklist Intake.docx" — what generateDocs names it, made filesystem-safe.
+function docxName(s) {
+    const v = String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').replace(/[. ]+$/, '');
+    if (!v) return 'Discovery Checklist.docx';
+    const stem = v.replace(/\.docx$/i, '').slice(0, 180);
+    return stem + '.docx';
+}
+
+/**
+ * Fill one county checklist template. Pure apart from reading the template.
+ * fill: { values, notes, header } exactly as dt-core fillChecklistXml takes them.
+ */
+function fillDocx(templateBytes, fill, deps) {
+    const AdmZip = (deps && deps.AdmZip) || require('adm-zip');
+    const D = (deps && deps.core) || require('./dt-core.js');
+    const zip = new AdmZip(templateBytes);
+    const entry = zip.getEntry('word/document.xml');
+    if (!entry) throw new Error('the checklist template is damaged (no word/document.xml)');
+    const xml = entry.getData().toString('utf8');
+    const f = fill && typeof fill === 'object' ? fill : {};
+    const r = D.fillChecklistXml(xml, {
+        values: f.values && typeof f.values === 'object' ? f.values : {},
+        notes: Array.isArray(f.notes) ? f.notes.map(String) : [],
+        header: f.header && typeof f.header === 'object' ? f.header : {},
+    });
+    zip.updateFile('word/document.xml', Buffer.from(r.xml, 'utf8'));
+    return { bytes: zip.toBuffer(), mapped: r.mapped.length, unmapped: r.unmapped.slice() };
+}
+
+/**
+ * deps: { safeCaseNumber, casesDir(), writeCaseFile(cn, sub, name, bytes) → {fileName,size},
+ *         readCaseFile(cn, sub, name) → Buffer (throws), locked(), shell, dialog, getWindow,
+ *         restoreFocus, defaultDir(), tempDir, templateDir, fs, audit(ev, data), now() }
+ */
+function registerDiscoveryTrackerIpc(ipcMain, deps) {
+    const api = createDiscoveryTrackerApi(deps);
+    ipcMain.handle('discovery-tracker', (_e, r) => api.handle(r));
+    return api;
+}
+
+function createDiscoveryTrackerApi(deps) {
+    deps = deps || {};
+    const fs = deps.fs || require('fs');
+    const now = deps.now || (() => Date.now());
+    const audit = (ev, data) => { try { if (deps.audit) deps.audit(ev, data); } catch (_) { /* never block */ } };
+    const fail = (msg) => { const e = new Error(msg); e.userMessage = true; throw e; };
+    const templateDir = deps.templateDir || nodePath.join(__dirname, 'assets', 'forms');
+
+    const needCase = (cn) => {
+        const v = deps.safeCaseNumber ? deps.safeCaseNumber(cn) : null;
+        if (!v) fail('Open a case first');
+        return v;
+    };
+    const needUnlocked = (what) => {
+        if (deps.locked && deps.locked()) fail(`Unlock Field Security first — ${what}`);
+    };
+    const absPath = (cn, sub, name) => {
+        const root = deps.casesDir && deps.casesDir();
+        if (!root) fail('The cases folder is not available');
+        return nodePath.join(root, cn, sub, name);
+    };
+    const saveDialog = async (opts) => {
+        const win = deps.getWindow && deps.getWindow();
+        try { return await deps.dialog.showSaveDialog(win || undefined, opts); }
+        finally { try { if (deps.restoreFocus) deps.restoreFocus(); } catch (_) { /* ignore */ } }
+    };
+    const folderDialog = async (opts) => {
+        const win = deps.getWindow && deps.getWindow();
+        try { return await deps.dialog.showOpenDialog(win || undefined, opts); }
+        finally { try { if (deps.restoreFocus) deps.restoreFocus(); } catch (_) { /* ignore */ } }
+    };
+    const defaultPath = (name) => {
+        const dir = (typeof deps.defaultDir === 'function' && deps.defaultDir()) || '';
+        return dir ? nodePath.join(dir, name) : name;
+    };
+    // A temp copy for the officer's viewer — never the case-folder file itself, so
+    // nothing opened from the tracker can edit the retained original.
+    const openTempCopy = async (name, bytes) => {
+        if (!deps.shell || !deps.tempDir) fail('Opening files is not available');
+        fs.mkdirSync(deps.tempDir, { recursive: true });
+        const target = nodePath.join(deps.tempDir, `${now()}_${name}`);
+        fs.writeFileSync(target, bytes);
+        const err = await deps.shell.openPath(target);
+        if (err) fail('Could not open the file: ' + err);
+        return target;
+    };
+    // Plaintext of a retained source, checked against the SHA-256 recorded at import.
+    const readVerified = (cn, fileName, sha) => {
+        needUnlocked('the imported files are saved encrypted with the case');
+        if (!fs.existsSync(absPath(cn, SOURCE_DIR, fileName))) fail('That file is no longer in the case folder (Discovery Imports)');
+        let buf;
+        try { buf = deps.readCaseFile(cn, SOURCE_DIR, fileName); }
+        catch (e) { fail((e && e.message) || 'Could not read the saved copy'); }
+        const got = sha256(buf);
+        if (sha && got !== String(sha).toLowerCase()) {
+            const e = new Error('The saved copy has been changed since it was imported (its SHA-256 no longer matches). It was not opened.');
+            e.userMessage = true; e.tampered = true; e.sha = got;
+            throw e;
+        }
+        return { buf, sha: got };
+    };
+
+    async function saveSource(r) {
+        const cn = needCase(r.caseNumber);
+        needUnlocked('imported files are saved encrypted with the case');
+        const rec = r.rec && typeof r.rec === 'object' ? r.rec : {};
+        if (typeof r.dataBase64 !== 'string' || !r.dataBase64) fail('There is no file to keep');
+        const buf = Buffer.from(r.dataBase64, 'base64');
+        if (!buf.length) fail('That file is empty');
+        if (buf.length > MAX_SOURCE_BYTES) fail('That file is too large to keep with the case (200 MB limit)');
+        const sha = sha256(buf);
+        if (rec.sha && String(rec.sha).toLowerCase() !== sha) fail('The file changed while it was being imported — drop it again');
+        const DTM = deps.model || require('./dt-model.js');
+        const name = cleanFileName(DTM.sourceFileName({ id: String(rec.id || ''), saved: String(rec.saved || ''), name: String(rec.name || 'file') }));
+        if (!name) fail('Unusable file name');
+        const saved = deps.writeCaseFile(cn, SOURCE_DIR, name, buf);
+        audit('DISCOVERY_TRACKER_SOURCE_SAVED', { case_number: cn, file: saved.fileName, original_name: String(rec.name || ''), size: buf.length, sha256: sha });
+        return { sha, size: buf.length, fileName: saved.fileName, path: [SOURCE_DIR, saved.fileName] };
+    }
+
+    async function readSource(r) {
+        const cn = needCase(r.caseNumber);
+        const fileName = cleanFileName(r.fileName) || fail('Unknown imported file');
+        const { buf, sha } = readVerified(cn, fileName, r.sha);
+        return { dataBase64: buf.toString('base64'), size: buf.length, sha };
+    }
+
+    async function openSource(r) {
+        const cn = needCase(r.caseNumber);
+        const fileName = cleanFileName(r.fileName) || fail('Unknown imported file');
+        const action = r.action;
+        if (!['open', 'show', 'saveAs'].includes(action)) fail('Unknown action');
+        const display = cleanFileName(String(r.name || '')) || fileName;
+        if (action === 'show') {
+            const p = absPath(cn, SOURCE_DIR, fileName);
+            if (!fs.existsSync(p)) fail('That file is no longer in the case folder (Discovery Imports)');
+            if (!deps.shell) fail('Opening files is not available');
+            deps.shell.showItemInFolder(p);
+            return { shown: true };
+        }
+        const { buf, sha } = readVerified(cn, fileName, r.sha);
+        if (action === 'open') {
+            await openTempCopy(display, buf);
+            audit('DISCOVERY_TRACKER_SOURCE_OPENED', { case_number: cn, file: fileName, sha256: sha });
+            return { opened: true, sha };
+        }
+        const res = await saveDialog({ title: 'Save a copy of the imported file', defaultPath: defaultPath(display) });
+        if (!res || res.canceled || !res.filePath) return { canceled: true };
+        fs.writeFileSync(res.filePath, buf);
+        audit('DISCOVERY_TRACKER_SOURCE_EXPORTED', { case_number: cn, file: fileName, exported_as: nodePath.basename(res.filePath), sha256: sha });
+        return { fileName: nodePath.basename(res.filePath), filePath: res.filePath, sha };
+    }
+
+    async function generate(r) {
+        const mode = r.mode;
+        if (!['case', 'folder', 'open'].includes(mode)) fail('Unknown save option');
+        const docs = Array.isArray(r.docs) ? r.docs : [];
+        if (!docs.length) fail('Choose at least one checklist');
+        if (docs.length > MAX_DOCS) fail('Too many checklists at once');
+        const cn = mode === 'case' ? needCase(r.caseNumber) : (deps.safeCaseNumber && deps.safeCaseNumber(r.caseNumber)) || null;
+        if (mode !== 'folder') needUnlocked('the checklist is saved encrypted with the case');
+        const tpl = {};
+        const built = docs.map((d) => {
+            const form = d && d.form === 'F' ? 'F' : (d && d.form === 'I' ? 'I' : null);
+            if (!form) fail('Unknown checklist form');
+            if (!tpl[form]) {
+                try { tpl[form] = fs.readFileSync(nodePath.join(templateDir, TEMPLATES[form])); }
+                catch (_) { fail('The checklist template is missing from this install'); }
+            }
+            let out;
+            try { out = fillDocx(tpl[form], d.fill, deps); }
+            catch (e) { fail('Could not fill the checklist: ' + ((e && e.message) || e)); }
+            return { form, name: docxName(d.fileName), bytes: out.bytes, mapped: out.mapped, unmapped: out.unmapped };
+        });
+        let dir = null;
+        if (mode === 'folder') {
+            const res = await folderDialog({ title: 'Choose a folder for the checklist', defaultPath: defaultPath(''), properties: ['openDirectory', 'createDirectory'] });
+            if (!res || res.canceled || !res.filePaths || !res.filePaths[0]) return { canceled: true };
+            dir = res.filePaths[0];
+        }
+        const files = [];
+        for (const b of built) {
+            const sha = sha256(b.bytes);
+            let fileName = b.name;
+            if (mode === 'case') {
+                fileName = deps.writeCaseFile(cn, FORMS_DIR, b.name, b.bytes).fileName;
+            } else if (mode === 'folder') {
+                fileName = writeNoClobber(fs, dir, b.name, b.bytes);
+            } else {
+                await openTempCopy(b.name, b.bytes);
+            }
+            files.push({ form: b.form, fileName, sha, size: b.bytes.length, mapped: b.mapped, unmapped: b.unmapped });
+        }
+        if (mode !== 'open') {
+            audit('DISCOVERY_TRACKER_GENERATED', {
+                case_number: cn, destination: mode === 'case' ? 'case' : 'export',
+                files: files.map(f => ({ file: f.fileName, sha256: f.sha })),
+            });
+        }
+        return { files, destination: mode, folder: dir };
+    }
+
+    async function openForm(r) {
+        const cn = needCase(r.caseNumber);
+        const fileName = cleanFileName(r.fileName, '.docx') || fail('Unknown checklist file');
+        const action = r.action === 'show' ? 'show' : 'open';
+        const p = absPath(cn, FORMS_DIR, fileName);
+        if (!fs.existsSync(p)) fail('That checklist is no longer in the case folder (Forms)');
+        if (!deps.shell) fail('Opening files is not available');
+        if (action === 'show') { deps.shell.showItemInFolder(p); return { shown: true }; }
+        needUnlocked('the checklist is saved encrypted with the case');
+        let buf;
+        try { buf = deps.readCaseFile(cn, FORMS_DIR, fileName); }
+        catch (e) { fail((e && e.message) || 'Could not read the checklist'); }
+        await openTempCopy(fileName, buf);
+        return { opened: true };
+    }
+
+    const OPS = { saveSource, readSource, openSource, generate, openForm };
+
+    async function handle(r) {
+        try {
+            r = (r && typeof r === 'object' && !Array.isArray(r)) ? r : {};
+            const fn = Object.prototype.hasOwnProperty.call(OPS, r.op) ? OPS[r.op] : null;
+            if (!fn) fail('Unknown Discovery Tracker request');
+            return Object.assign({ success: true }, await fn(r));
+        } catch (e) {
+            const msg = (e && e.userMessage) ? e.message : ('Discovery Tracker error: ' + ((e && e.message) || e));
+            const out = { success: false, error: msg };
+            if (e && e.tampered) { out.tampered = true; out.sha = e.sha; }
+            return out;
+        }
+    }
+
+    return { handle, saveSource, readSource, openSource, generate, openForm };
+}
+
+// Never overwrite an officer's file in a folder they picked: "name (1).docx", …
+function writeNoClobber(fs, dir, name, bytes) {
+    const ext = nodePath.extname(name);
+    const stem = name.slice(0, name.length - ext.length);
+    let finalName = name;
+    for (let n = 1; ; n++) {
+        try { fs.writeFileSync(nodePath.join(dir, finalName), bytes, { flag: 'wx' }); return finalName; }
+        catch (e) {
+            if (!e || e.code !== 'EEXIST') throw e;
+            if (n > 999) throw new Error('Too many files with that name');
+            finalName = `${stem} (${n})${ext}`;
+        }
+    }
+}
+
+module.exports = {
+    registerDiscoveryTrackerIpc, createDiscoveryTrackerApi, fillDocx, docxName, cleanFileName, sha256,
+    SOURCE_DIR, FORMS_DIR, TEMPLATES,
+};

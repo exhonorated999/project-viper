@@ -158,6 +158,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   prosecutionIntakePdf: (req) => ipcRenderer.invoke('prosecution-intake-pdf', req),
   // Victims tab → NCMEC CVIP submission PDF (ICAC cases): preview / print / saveAs / reveal.
   cvipPdf: (req) => ipcRenderer.invoke('cvip-pdf', req),
+  discoveryTracker: (req) => ipcRenderer.invoke('discovery-tracker', req),
   fieldWorkSignSend: (req) => ipcRenderer.invoke('fieldwork-sign-send', req),
   fieldWorkSignCollect: (req) => ipcRenderer.invoke('fieldwork-sign-collect', req),
 

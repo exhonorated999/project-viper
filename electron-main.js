@@ -4123,6 +4123,26 @@ const _caseForms = (() => {
     defaultDir: () => app.getPath('documents'),
     exists: (p) => fs.existsSync(p), shell,
   });
+  // Prosecution tab → Intake / Discovery Checklist → Discovery Tracker: the exact
+  // bytes of each dropped third-party export kept in cases/<n>/Discovery Imports/
+  // (SHA-256 of the plaintext, verified before every open), and the county .docx
+  // checklists filled into the Forms folder. Refused while Field Security is locked.
+  require('./modules/discovery-tracker/dt-ipc.js').registerDiscoveryTrackerIpc(ipcMain, {
+    safeCaseNumber: C.safeCaseNumber,
+    casesDir: () => casesDir,
+    writeCaseFile: (caseNumber, subdir, name, bytes) => _writeCaseMediaFile(caseNumber, subdir, name, bytes),
+    readCaseFile: (caseNumber, subdir, name) => {
+      const r = _readCaseMediaFile(caseNumber, subdir, name);
+      if (!r.success) throw new Error(r.error || 'File not found');
+      return Buffer.from(r.dataBase64, 'base64');
+    },
+    locked: () => caseForms.locked(),
+    dialog, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
+    defaultDir: () => app.getPath('documents'),
+    tempDir: path.join(app.getPath('temp'), 'viper-view-discovery'),
+    shell,
+    audit: (ev, data) => { if (AUDIT_EVENTS[ev]) audit.write(AUDIT_EVENTS[ev], data); },
+  });
   return store;
 })();
 

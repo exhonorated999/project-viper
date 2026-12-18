@@ -866,6 +866,10 @@
     <link rel="stylesheet" href="modules/case-nav/case-nav.css">
     <!-- Case navigation: category bar, breadcrumb, Add Module window -->
     <script src="modules/case-nav/case-nav.js"></script>
+    <!-- NCMEC CVIP submissions (Victims tab, ICAC cases only) -->
+    <link rel="stylesheet" href="modules/cvip/cvip.css">
+    <script src="modules/cvip/cvip-model.js"></script>
+    <script src="modules/cvip/cvip-ui.js"></script>
     <link rel="stylesheet" href="modules/warrant-author/warrant-author-styles.css">
     <!-- Shared infrastructure: must load BEFORE any warrant module -->
     <script src="modules/_shared/warrant-flags.js"></script>
@@ -2710,6 +2714,7 @@
             // This path CAN await, so attachments queued in the form are
             // written properly rather than skipped the way unload has to.
             try { if (typeof _noteAutosave === 'function') await _noteAutosave('leave-page'); } catch (_) {}
+            try { if (window.CvipUI) CvipUI.flush(); } catch (_) {}
             if (hasUnsavedChanges) {
                 if (await viperConfirm('You have unsaved changes. Do you want to save before leaving?')) {
                     saveCase();
@@ -2726,6 +2731,8 @@
             // Attachments still queued in the form are the one thing that
             // cannot be rescued here — the text always can.
             try { if (typeof _noteAutosave === 'function') _noteAutosave('unload'); } catch (_) {}
+            // An open CVIP submission saves its pending edits (synchronous localStorage).
+            try { if (window.CvipUI) CvipUI.flush(); } catch (_) {}
             if (hasUnsavedChanges) {
                 e.preventDefault();
                 e.returnValue = 'You have unsaved changes. Are you sure you want to leave?';
@@ -2859,6 +2866,65 @@
                 add: (id) => _caseNavAddModule(id),
                 remove: (id) => removeModuleFromCase(id)
             };
+        }
+
+        // NCMEC CVIP submissions (modules/cvip): a button in the Victims tab of
+        // ICAC cases opens the list + editor in place of the victim list.
+        // Submissions are copies saved in cvipSubmissions_<caseId>; they never
+        // write to the case records they were filled from.
+        function _cvipAvailable() {
+            try { return !!(currentCase && window.CvipModel && CvipModel.available(currentCase)); } catch (_) { return false; }
+        }
+        function _cvipProfile() {
+            let s1 = '', s2 = '';
+            try { s1 = localStorage.getItem('viper_customer_name') || ''; } catch (_) {}
+            try { s2 = localStorage.getItem('viper_agency') || ''; } catch (_) {}
+            return {
+                userInfo: _lsParse('viperUserInfo', {}) || {},
+                agencyProfile: _lsParse('viperAgencyProfile', {}) || {},
+                customerName: s1,
+                agency: s2
+            };
+        }
+        function _cvipCtx() {
+            return {
+                caseId: () => (currentCase && currentCase.id) || '',
+                caseNumber: () => (currentCase && currentCase.caseNumber) || '',
+                caseObj: () => currentCase || {},
+                raw: () => {
+                    const id = currentCase && currentCase.id;
+                    const num = currentCase && currentCase.caseNumber;
+                    const dev = Array.isArray(caseForensicDevices) && caseForensicDevices.length
+                        ? caseForensicDevices
+                        : ((_lsParse('viperCaseForensicDevices', {}) || {})[num] || []);
+                    return {
+                        caseObj: currentCase || {},
+                        victims: _lsParse(`victims_${id}`, []),
+                        suspects: _lsParse(`suspects_${id}`, []),
+                        cyberTips: _lsParse(`cyberTips_${id}`, []),
+                        devices: dev,
+                        profile: _cvipProfile()
+                    };
+                },
+                user: () => {
+                    const p = _cvipProfile();
+                    return (p.userInfo && p.userInfo.officerName) || (p.agencyProfile && p.agencyProfile.affiantName) || p.customerName || '';
+                },
+                load: (key, def) => _lsParse(key, def),
+                save: (key, value, label) => _lsSetSafe(key, value, label),
+                audit: (event, data) => audit(event, data),
+                toast: (msg, type) => viperToast(msg, type),
+                confirm: (msg, opts) => viperConfirm(msg, opts),
+                back: () => { try { CvipUI.leave(); } catch (_) {} renderTabContent('victims'); },
+                pdf: (req) => (window.electronAPI && window.electronAPI.cvipPdf)
+                    ? window.electronAPI.cvipPdf(JSON.parse(JSON.stringify(req)))
+                    : Promise.resolve({ ok: false, error: 'PDF output is not available in this window.' })
+            };
+        }
+        function _cvipOpen() {
+            if (!_cvipAvailable() || !window.CvipUI) return;
+            CvipUI.open(_cvipCtx());
+            renderTabContent('victims');
         }
 
         function renderTabs() {
@@ -6394,6 +6460,10 @@
                 try { _noteAutosave('leave-tab'); } catch (_) {}
                 try { _noteStopAutosave(); } catch (_) {}
             }
+            // Leaving Victims closes an open CVIP submission (pending edits are saved).
+            if (currentTab === 'victims' && tabId !== 'victims') {
+                try { if (window.CvipUI) CvipUI.leave(); } catch (_) {}
+            }
             // Mobile Parser stands in for the Phone Extractions + DataPilot tabs
             // (old tabs come back with the Settings switch).
             if (mobileParserMode()) {
@@ -6474,7 +6544,14 @@
             } else if (tabId === 'suspects') {
                 contentDiv.innerHTML = renderSuspectsTab();
             } else if (tabId === 'victims') {
-                contentDiv.innerHTML = renderVictimsTab();
+                // CVIP Submissions (ICAC cases) open in place of the victim list.
+                if (window.CvipUI && _cvipAvailable() && CvipUI.isOpen(currentCase.id)) {
+                    contentDiv.innerHTML = '<div id="cvipMount"></div>';
+                    CvipUI.mount(document.getElementById('cvipMount'), _cvipCtx());
+                } else {
+                    try { if (window.CvipUI) CvipUI.leave(); } catch (_) {}
+                    contentDiv.innerHTML = renderVictimsTab();
+                }
             } else if (tabId === 'witnesses') {
                 contentDiv.innerHTML = renderWitnessesTab();
             } else if (tabId === 'involvedPersons') {
@@ -24212,6 +24289,14 @@
                                 </svg>
                                 Add Victim
                             </button>
+                            ${_cvipAvailable() ? `
+                                <button onclick="_cvipOpen()" class="cvip-open-btn px-4 py-2 bg-viper-cyan/20 hover:bg-viper-cyan/30 border border-viper-cyan rounded-lg text-viper-cyan transition flex items-center gap-2" title="NCMEC Newly Identified Child Victim submissions (ICAC cases)">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                                    </svg>
+                                    CVIP Submissions
+                                </button>
+                            ` : ''}
                             ${victims.length > 0 ? `
                                 <button onclick="exportVictimsPDF()" class="px-4 py-2 bg-viper-green/20 hover:bg-viper-green/30 border border-viper-green rounded-lg text-viper-green transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

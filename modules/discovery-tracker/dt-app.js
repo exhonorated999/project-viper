@@ -22,7 +22,7 @@
     'Victim interview', 'Suspect interview', 'Witness interview', 'Forensic interview', 'Witness list', 'Prosecution report', 'Arrest report', 'Tow report',
     'Property Evidence List', 'Bank statements', 'Certificate of authenticity', 'Records affidavit', 'Proof of value', 'Protection order', 'Recorded phone call', 'Social media records', 'Drone footage'];
 
-  // ------------------------------------------------------------------ view preferences (layout only, never case data)
+  // ------------------------------------------------------------------ view preferences and the user's contacts (never case data)
   const LS = {
     get(k, d) { try { const v = localStorage.getItem('viperDT.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem('viperDT.' + k, JSON.stringify(v)); } catch (e) { /* ignore */ } },
@@ -68,6 +68,8 @@
     ready: false, cases: [], cur: null, view: 'case', tab: 'checklist', sel: null, filter: 'all', q: '',
     outQ: '', outTile: 'all', outScope: 'open', outGroup: LS.get('outGroup', 'case'), outMore: {}, open: {}, openG: {}, openB: {}, hideEmpty: LS.get('hideEmpty', false), groupBy: LS.get('groupBy', 'checklist'),
     dirty: false, saving: false, saveErr: '', lastSaved: null, savedWhere: '',
+    // DA / Dispatch contacts, email wording and the officer's form details, saved on this computer: { contacts: {key: {name, to}}, templates: {}, me: {} }
+    mail: (m => ({ contacts: (m && m.contacts) || {}, templates: (m && m.templates) || {}, me: (m && m.me) || {} }))(LS.get('mail', null)), filOpen: null,
   };
 
   // ------------------------------------------------------------------ save
@@ -499,11 +501,207 @@
   };
   function checkLine(c, k, stale, act) {
     const d = (c.checks[k] || {}).date;
+    const na = D.checkNA(c, k), byHand = !!(c.checks[k] || {}).na;
+    const ev = c.filing.evidence;
+    const hint = k === 'qtel' && ev.physical && !c.items.some(i => i.loc.qtel) ? 'The Prosecution Report lists custodial items, but no Qtel list has been imported.'
+      : k === 'ecom' && ev.digital && !c.items.some(i => i.loc.ecom) ? 'The Prosecution Report says there is digital evidence, but no Evidence.com export has been imported.' : '';
+    if (na) return `<div class="chkline na" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0">
+      <span class="st faint">–</span><span class="grow faint" style="font-size:12.5px">${esc(CHECK_TEXT[k].split(':')[0])}: not applicable<div>${esc(na)}${byHand ? ` · <a href="#" data-${act}="checkNA" data-k="${k}" data-v="">undo</a>` : ''}</div></span></div>`;
     return `<div class="chkline ${stale ? 'stale' : ''}" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0">
       <span class="st ${stale ? 'st-awaiting' : 'st-discovered'}">${stale ? '!' : ICON.discovered}</span>
       <span class="grow" style="font-size:12.5px">${esc(CHECK_TEXT[k])}<div class="faint">${d ? `Checked ${fmt(d)}${stale ? ': before the latest import' : ''}` : 'Never checked'}</div>
+        ${hint ? `<div style="color:var(--warn);font-size:12px">${esc(hint)}</div>` : ''}
         ${k === 'rms' ? `<label class="faint" style="font-size:12px">Highest supplement # in RMS: <input type="number" min="0" max="999" id="${act === 'mact' ? 'g' : 'c'}-rms-high" data-rmshigh="1" value="${esc((c.checks.rms || {}).highest || '')}" style="width:70px" placeholder=".0__"></label>` : ''}</span>
-      <button class="btn sm" data-${act}="checkDone" data-k="${k}">Checked today</button></div>`;
+      <span style="display:flex;flex-direction:column;gap:4px"><button class="btn sm" data-${act}="checkDone" data-k="${k}">Checked today</button>
+        ${k !== 'rms' ? `<button class="btn sm ghost" data-${act}="checkNA" data-k="${k}" data-v="1" title="This case has no ${k === 'qtel' ? 'property in Qtel' : 'Evidence.com evidence'}">Not applicable</button>` : ''}</span></div>`;
+  }
+
+  // ------------------------------------------------------------------ filing (v1.1.0: Filing Checklist, who to tell)
+  // Contacts and email wording are saved on this computer (localStorage viperDT.mail). VIPER ships them blank.
+  const contacts = () => DM.mailContacts(S.mail);
+  function saveMail(next) {
+    S.mail = { contacts: next.contacts || {}, templates: next.templates || {}, me: next.me || {} };
+    LS.set('mail', S.mail);
+  }
+  const REQ_ICON = { done: ['st-discovered', ICON.discovered], partial: ['st-stored', ICON.stored], requested: ['st-awaiting', ICON.awaiting], missing: ['st-todo', ICON.todo], na: ['faint', '–'] };
+  const filingSet = c => DM.filingSet(c);
+  const filingSummary = c => DM.filingSummary(c);
+  function filingFields(c) {
+    const f = c.filing;
+    const opt = (v, cur, l) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+    const tri = cur => [['', 'Not known'], ['yes', 'Yes'], ['no', 'No']].map(([v, l]) => opt(v, cur === true ? 'yes' : cur === false ? 'no' : '', l)).join('');
+    return `<div class="fil-grid">
+      <label class="f">County<select data-fl="county">${opt('', f.county, 'Choose…')}${D.COUNTIES.map(([v, l]) => opt(v, f.county, l)).join('')}</select></label>
+      <label class="f">Filing<select data-fl="type">${opt('', f.type, 'Choose…')}${D.FILING_TYPES.map(([v, l]) => opt(v, f.type, l)).join('')}</select></label>
+      <label class="f">DA unit<select data-fl="unit">${D.UNITS.map(([v, l]) => opt(v, f.unit, l)).join('')}</select></label>
+      <label class="chk" style="align-self:end"><input type="checkbox" data-fl="juvenile" ${f.juvenile ? 'checked' : ''}> Juvenile</label>
+      <label class="f">Property booked (Qtel)<select data-fl="physical">${tri(f.evidence.physical)}</select></label>
+      <label class="f">Digital evidence (Evidence.com)<select data-fl="digital">${tri(f.evidence.digital)}</select></label>
+      ${c.defendants.map(d => `<label class="f">DOB · ${esc(d)}<input type="date" data-fdob="${esc(d)}" value="${esc((f.people[d] || {}).dob || '')}"></label>
+        ${f.juvenile && f.county === 'adams' ? `<label class="f">School · ${esc(d)}<input type="text" data-fschool="${esc(d)}" value="${esc((f.people[d] || {}).school || '')}" placeholder="School enrollment"></label>` : '<span></span>'}`).join('')}
+    </div>`;
+  }
+  function reqRow(c, r) {
+    const [cls, ic] = REQ_ICON[r.state] || REQ_ICON.missing;
+    return `<div class="req"><span class="st ${cls}">${ic}</span><span class="grow"><b>${esc(r.label)}</b> <span class="faint">${esc(r.where)}</span>
+        ${r.detail ? `<div class="faint">${esc(r.detail)}</div>` : ''}
+        ${r.manual ? `<div class="faint">Marked ${r.state === 'na' ? 'N/A' : 'done'} by hand · <a href="#" data-act="reqSet" data-id="${esc(r.id)}" data-v="">undo</a></div>` : ''}
+        ${r.dispatch && r.state !== 'done' && r.state !== 'na' ? `<div class="row" style="margin-top:4px"><button class="btn sm" data-act="mailDispatch">${c.filing.dispatchReq ? 'Email Dispatch again…' : 'Email Dispatch…'}</button>
+          <label class="chk faint" style="font-size:12px" title="Anything related to an M-1 (mental health hold) goes through Records for redaction before it's shared"><input type="checkbox" data-fl="m1" ${c.filing.m1 ? 'checked' : ''}> Involves an M-1 (mental health hold)</label></div>` : ''}
+        ${r.id === 'misd_intake' ? '<div class="row" style="margin-top:4px"><button class="btn sm" data-act="jeffcoForm">Fill in the form…</button></div>' : ''}</span>
+      ${!r.manual && r.state !== 'done' && r.state !== 'na' ? `<span class="req-b"><button class="btn sm ghost" data-act="reqSet" data-id="${esc(r.id)}" data-v="done" title="It's done, in a way the app can't see">Done</button><button class="btn sm ghost" data-act="reqSet" data-id="${esc(r.id)}" data-v="na" title="Doesn't apply to this case">N/A</button></span>` : ''}</div>`;
+  }
+  function notifyRow(c) {
+    const f = c.filing, plan = D.notifyPlan(c, contacts());
+    if (plan.mode === 'unknown') return '';
+    if (plan.mode === 'none') return `<div class="req"><span class="st faint">–</span><span class="grow"><b>Notify the DA</b><div class="faint">${esc(plan.why)}</div></span></div>`;
+    const addr = plan.to ? esc(plan.to) : '<span style="color:var(--warn)">No address set</span> · <a href="#" data-act="contacts">Contacts…</a>';
+    return `<div class="req"><span class="st ${f.notified ? 'st-discovered' : 'st-todo'}">${f.notified ? ICON.discovered : ICON.todo}</span>
+      <span class="grow"><b>${plan.purpose === 'appointment' ? 'Email the DA for an appointment' : 'Email the DA'}</b> <span class="faint">${esc(plan.who.label)}${plan.who.name ? ' · ' + esc(plan.who.name) : ''}</span>
+        <div class="faint">${f.notified ? `Emailed ${esc(fmt(f.notified.date))} · <a href="#" data-act="unNotify">undo</a>` : addr}${plan.need.length && !f.notified ? ` · <span style="color:var(--warn)">needs ${esc(plan.need.join(', '))}</span>` : ''}</div>
+        ${plan.notes.map(n => `<div style="color:var(--warn);font-size:12px">${esc(n)}</div>`).join('')}</span>
+      <span class="req-b"><button class="btn sm${f.notified ? ' ghost' : ' primary'}" data-act="mailDA">Email DA…</button></span></div>`;
+  }
+  function filingBox(c) {
+    const f = c.filing, set = filingSet(c);
+    const reqs = set ? D.filingRequirements(c) : [];
+    const open = reqs.filter(r => r.state !== 'done' && r.state !== 'na');
+    const editOpen = S.filOpen != null ? S.filOpen : !set;
+    return `<div class="d-sec fil"><h3>Filing${set ? ` <span class="faint" style="font-weight:500;text-transform:none;letter-spacing:0">${esc(filingSummary(c))}</span>` : ''}</h3>
+      ${!set ? '<div class="explain">Drop the <b>Prosecution Report</b> PDF on this case to fill this in, or set the county and filing type here.</div>' : ''}
+      ${f.fromReport ? `<div class="faint" style="font-size:12px">Filled in from the Prosecution Report on ${esc(fmt(f.fromReport.date))}</div>` : ''}
+      <details class="fil-edit" ${editOpen ? 'open' : ''}><summary data-act="filEdit">${set ? 'Change filing details' : 'Filing details'}</summary>${filingFields(c)}</details>
+      ${set ? `<div class="reqs">${reqs.map(r => reqRow(c, r)).join('')}${notifyRow(c)}</div>
+        ${open.length ? `<div class="faint" style="font-size:12px">${open.length} of ${reqs.length} still needed for the filing</div>` : '<div class="okbox">Everything this filing needs is in.</div>'}` : ''}
+      <div class="row" style="margin-top:4px"><span class="grow"></span><a href="#" class="faint" style="font-size:12px" data-act="contacts">DA and Dispatch contacts…</a></div>
+    </div><div class="sep"></div>`;
+  }
+  // In the Generate window: what the filing still needs (from the Filing Checklist). Generating is still allowed.
+  function genFiling(c) {
+    if (!filingSet(c)) return '<div class="warnbox">The filing details (county and filing type) aren\'t set, so the app can\'t check this case against the Filing Checklist. Drop the Prosecution Report on the case, or set them on the case overview.</div>';
+    const open = D.filingRequirements(c).filter(r => r.state !== 'done' && r.state !== 'na');
+    if (!open.length) return '';
+    return `<div class="warnbox"><b>Still needed for a ${esc(filingSummary(c))} filing:</b>${open.map(r => `<div>${(REQ_ICON[r.state] || REQ_ICON.missing)[1]} ${esc(r.label)}${r.detail ? ` <span class="faint">(${esc(r.detail)})</span>` : ''}</div>`).join('')}</div>`;
+  }
+  // ------------------------------------------------------------------ email drafts (never sent by VIPER: the officer presses Send)
+  async function openMail(m, kind) {
+    await callApi({ op: 'openMail', caseNumber: CTX.caseNumber, kind, url: D.mailtoUrl(m) });
+  }
+  function mailModal(kind) {
+    const c = S.cur;
+    const { plan, m } = DM.mailDraft(c, kind, S.mail);
+    if (!m) { toast(plan && plan.why ? plan.why : 'No email is needed for this filing'); return; }
+    const st = { busy: false };
+    openModal({
+      title: kind === 'da' ? (plan.purpose === 'appointment' ? 'Email the DA for an appointment' : 'Email the DA') : 'Ask Dispatch for 911 / CAD / radio',
+      body: () => `${kind === 'da' && plan.need.length ? `<div class="warnbox">Still needed: ${esc(plan.need.join(', '))}. Fill ${plan.need.length > 1 ? 'them' : 'it'} in on the case overview, or type ${plan.need.length > 1 ? 'them' : 'it'} into the email.</div>` : ''}
+        ${kind === 'da' ? plan.notes.map(n => `<div class="warnbox">${esc(n)}</div>`).join('') : ''}
+        ${!m.to.trim() ? '<div class="warnbox">No address is set for this contact. Type it below, or add it once under <a href="#" data-mact="contacts">Contacts…</a> so it is filled in next time.</div>' : ''}
+        <label class="f">To<input type="text" id="m-to" value="${esc(m.to)}"></label>
+        <label class="f">Subject<input type="text" id="m-subject" value="${esc(m.subject)}"></label>
+        <label class="f">Message<textarea id="m-body" rows="11">${esc(m.body)}</textarea></label>
+        <div class="faint" style="font-size:12px">Opens a draft in your mail program so you can check it and press Send. VIPER never sends it. Addresses and wording are under Contacts.</div>`,
+      foot: () => `<span class="grow"></span><button class="btn" data-mact="close">Cancel</button><button class="btn primary" data-mact="open">Open in mail program</button>`,
+      onInput: e => { const k = { 'm-to': 'to', 'm-subject': 'subject', 'm-body': 'body' }[e.target.id]; if (k) m[k] = e.target.value; },
+      act: {
+        contacts: (el, e) => { if (e && e.preventDefault) e.preventDefault(); contactsModal(); },
+        open: async () => {
+          if (st.busy) return; st.busy = true;
+          try {
+            await openMail(m, kind);
+            DM.recordEmail(c, kind, m.to);
+            closeModal(); touch(); toast('Draft opened in your mail program. Press Send there.');
+          } catch (e) { console.error(e); toast('Could not open the mail program: ' + (e.message || e), true); }
+          finally { st.busy = false; }
+        },
+      },
+    });
+  }
+  // DA / Dispatch contacts and the Dispatch email wording. Saved on this computer only; VIPER ships them blank.
+  function contactsModal() {
+    const T = () => DM.mailTemplates(S.mail);
+    openModal({
+      title: 'DA and Dispatch contacts', wide: true,
+      body: () => `<div class="explain">Who gets the “Email DA” and “Email Dispatch” drafts. Enter each address once; they are saved on this computer and used for every case.</div>
+        <table class="tbl contacts"><thead><tr><th>Who</th><th>Name(s)</th><th>Email (separate several with ;)</th></tr></thead><tbody>
+        ${Object.entries(contacts()).map(([k, v]) => `<tr><td>${esc(v.label)}</td><td><input type="text" data-ck="${esc(k)}" data-cf2="name" aria-label="${esc(v.label)} name" value="${esc(v.name || '')}"></td><td><input type="text" data-ck="${esc(k)}" data-cf2="to" aria-label="${esc(v.label)} email" value="${esc(v.to || '')}"></td></tr>`).join('')}
+        </tbody></table>
+        <label class="f">Dispatch email subject <span class="faint">({case} = the case number)</span><input type="text" data-tk="dispatchSubject" value="${esc(T().dispatchSubject)}"></label>
+        <label class="f">Dispatch email message<textarea data-tk="dispatchBody" rows="4">${esc(T().dispatchBody)}</textarea></label>`,
+      foot: () => `<button class="btn ghost" data-mact="reset">Clear contacts and reset wording</button><span class="grow"></span><button class="btn primary" data-mact="close">Done</button>`,
+      onChange: e => {
+        const t = e.target;
+        if (t.dataset.ck) saveMail(DM.editContact(S.mail, t.dataset.ck, t.dataset.cf2, t.value));
+        else if (t.dataset.tk) saveMail(DM.editTemplate(S.mail, t.dataset.tk, t.value));
+        else return;
+        if (S.view === 'case') render();
+      },
+      act: {
+        reset: async () => {
+          if (!(await ask('Clear every DA and Dispatch contact and put the Dispatch email wording back to the default?', { danger: true, okText: 'Clear' }))) return;
+          saveMail({ contacts: {}, templates: {}, me: S.mail.me }); drawModal(); if (S.view === 'case') render();
+        },
+      },
+    });
+  }
+  // ------------------------------------------------------------------ Jeffco Misdemeanor Intake Form (fillable PDF, filled by the main process)
+  function jeffcoFormModal() {
+    const c = S.cur, rep = c.filing.fromReport || {};
+    const s0 = DM.jeffcoStart(c, S.mail.me);
+    const st = { me: s0.me, charges: s0.charges, contact: s0.contact, remember: true, busy: false };
+    const defs = c.defendants.length ? c.defendants : [''];
+    const inp = (key, label, val, ph) => `<label class="f">${esc(label)}<input type="text" data-jf="${key}" value="${esc(val)}" placeholder="${esc(ph || '')}"></label>`;
+    const go = async mode => {
+      if (st.busy) return; st.busy = true;
+      try {
+        const docs = defs.map(d => ({ form: 'J', fileName: DM.jeffcoFileName(c, d, defs.length > 1), pdf: { values: DM.jeffcoValues(c, d, st.me, st.charges), contact: Object.assign({}, st.contact) } }));
+        const r = await callApi({ op: 'generate', caseNumber: CTX.caseNumber, mode, docs });
+        if (r.canceled) return;
+        (r.files || []).forEach(f => { if (f.unmapped && f.unmapped.length) console.warn('Jeffco form fields not found:', f.unmapped); });
+        if (st.remember) saveMail({ contacts: S.mail.contacts, templates: S.mail.templates, me: Object.fromEntries(DM.JEFFCO_ME.map(k => [k, String(st.me[k] || '').trim()])) });
+        if (mode !== 'open') DM.recordJeffco(c, st, r.files.map(f => f.fileName));
+        else c.filing.misdForm = { charges: st.charges.slice(), contact: Object.assign({}, st.contact) };
+        closeModal(); touch();
+        const n = r.files.length, what = n > 1 ? `${n} forms` : 'Form';
+        toast(mode === 'open' ? `${what} opened` : mode === 'case' ? `${what} saved to the case (Forms)` : `${what} saved`);
+      } catch (e) { console.error(e); toast('Could not fill the form: ' + (e.message || e), true); }
+      finally { st.busy = false; }
+    };
+    openModal({
+      title: 'Jeffco Misdemeanor Intake Form', wide: true,
+      body: () => `<div class="explain">Jeffco's misdemeanor warrant charging request (*DO NOT DISCOVER*: it goes to the DA, not the defense). ${defs.length > 1 ? `One form per defendant: ${esc(defs.join(' · '))}.` : `Defendant: <b>${esc(defs[0] || 'none listed')}</b>.`} Case ${esc(c.caseNo)}.</div>
+        <div class="fgrid">
+          ${inp('me.officer', 'Filing officer', st.me.officer, 'Name and badge #')}${inp('me.phone', 'Phone number', st.me.phone)}
+          ${inp('me.email', 'Email address', st.me.email)}<span></span>
+          ${inp('me.supName', 'Supervisor name', st.me.supName)}${inp('me.supEmail', 'Supervisor email', st.me.supEmail)}
+          ${inp('me.alt1', 'Alternate contact #1', st.me.alt1)}${inp('me.alt1Email', 'Email', st.me.alt1Email)}
+          ${inp('me.alt2', 'Alternate contact #2', st.me.alt2)}${inp('me.alt2Email', 'Email', st.me.alt2Email)}
+        </div>
+        <label class="chk"><input type="checkbox" data-jk="remember" ${st.remember ? 'checked' : ''}> Remember my details on this computer for next time</label>
+        <div class="d-sec"><h3>Recommended charges for filing</h3>
+          <div class="faint" style="font-size:12px">List the statute and any aggravators. ${rep.charges && rep.charges.length ? 'Filled in from the Prosecution Report.' : 'Drop the Prosecution Report on the case to fill these in.'}</div>
+          ${st.charges.map((v, i) => `<label class="f">${i + 1}.<input type="text" data-jf="charge.${i}" value="${esc(v)}"></label>`).join('')}
+          ${s0.extra.length ? `<div class="warnbox">The report has ${s0.extra.length + 8} charges and the form has 8 lines. Not included: ${esc(s0.extra.join(' · '))}</div>` : ''}</div>
+        <div class="d-sec"><h3>Contact by the Intake DDA if their filing decision is different</h3>
+          <div class="row"><label class="chk"><input type="radio" name="jyes" data-jk="yes" value="1" ${st.contact.yes ? 'checked' : ''}> Yes, at the above:</label>
+            <label class="chk"><input type="checkbox" data-jk="phone" ${st.contact.phone ? 'checked' : ''} ${st.contact.yes ? '' : 'disabled'}> phone number</label>
+            <label class="chk"><input type="checkbox" data-jk="email" ${st.contact.email ? 'checked' : ''} ${st.contact.yes ? '' : 'disabled'}> email address</label></div>
+          <label class="chk"><input type="radio" name="jyes" data-jk="yes" value="0" ${st.contact.yes ? '' : 'checked'}> No, I defer to the assigned DDA.</label></div>`,
+      foot: () => `<span class="grow faint">Fills the fillable PDF. Upload it with the case.</span><button class="btn" data-mact="close">Cancel</button><button class="btn" data-mact="go" data-mode="open" title="Opens a temporary copy; nothing is kept">Open</button><button class="btn" data-mact="go" data-mode="folder">Save to folder…</button><button class="btn primary" data-mact="go" data-mode="case">Save to case</button>`,
+      onInput: e => {
+        const k = e.target.dataset.jf; if (!k) return;
+        const [a, b] = k.split('.');
+        if (a === 'me') st.me[b] = e.target.value; else st.charges[+b] = e.target.value;
+      },
+      onChange: e => {
+        const k = e.target.dataset.jk; if (!k) return;
+        if (k === 'yes') st.contact.yes = e.target.value === '1';
+        else if (k === 'remember') st.remember = e.target.checked;
+        else st.contact[k] = e.target.checked;
+        drawModal();
+      },
+      act: { go: el => go(el.dataset.mode || 'case') },
+    });
   }
   function markChecked(c, k) {
     const el = k === 'rms' ? ROOT.querySelector('[data-rmshigh]') : null;
@@ -607,6 +805,7 @@
     });
     return `<aside class="card detail">
       <div class="d-h"><div class="grow"><div class="kicker">Case overview</div><div class="title">Where things are</div></div></div>
+      ${filingBox(c)}
       ${checksBox(c)}
       ${lfPortalBox(c, D.lfPortalCheck(c), false)}
       ${(() => { const n = c.items.filter(D.otherDAOnly).length; return n ? `<div class="explain">${n} Evidence.com item${n > 1 ? 's were' : ' was'} shared only with another DA's office, not the ${esc(D.HOME_DA_NAME)}. ${n > 1 ? 'They count' : 'It counts'} as Discovered.</div>` : ''; })()}
@@ -622,7 +821,7 @@
         ${rows.length ? `<div class="members">${rows.slice(0, 200).join('')}</div>` : '<div class="okbox">Everything discoverable has been discovered.</div>'}</div>
       <div class="sep"></div>
       <div class="d-sec"><h3>Tips</h3><div class="faint" style="font-size:12.5px;display:flex;flex-direction:column;gap:5px">
-        <div>Drag Evidence.com / Laserfiche CSVs, the Portal confirmation PDF, or a Qtel PE List PDF anywhere on this page to import.</div>
+        <div>Drag the Prosecution Report PDF, Evidence.com / Laserfiche CSVs, the Portal confirmation PDF, or a Qtel PE List PDF anywhere on this page to import.</div>
         <div>Click a checklist line to override its value (e.g. <b>N/A</b>) or add items to it.</div>
         <div><span class="kbd">N</span> add item · <span class="kbd">I</span> import · <span class="kbd">/</span> search · <span class="kbd">Esc</span> close</div>
         <div><span class="st st-todo">○</span> To Do · <span class="st st-awaiting">◔</span> Awaiting · <span class="st st-stored">◑</span> Stored · <span class="st st-discovered">●</span> Discovered</div>
@@ -663,8 +862,8 @@
   function historyView(c) {
     const ev = c.imports.slice().reverse();
     return `<div class="card tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>What</th><th>File</th><th>Result</th></tr></thead><tbody>
-      ${ev.length ? ev.map(e => `<tr><td>${new Date(e.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(e.label)}</td><td class="faint">${srcLinks(e) || esc(e.file || '')}${e.type !== 'generate' && !(e.files || []).length ? ` <button class="btn ghost sm" data-act="attach" data-id="${e.id}" title="Keep a copy of the original file as proof">Attach file…</button>` : ''}</td>
-        <td>${e.type === 'generate' ? esc(e.result || '') : `${e.added || 0} added · ${e.updated || 0} updated <span class="faint">(${e.records || 0} rows)</span>`}</td></tr>`).join('')
+      ${ev.length ? ev.map(e => `<tr><td>${new Date(e.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(e.label)}</td><td class="faint">${srcLinks(e) || esc(e.file || '')}${!D.NOT_IMPORTS.includes(e.type) && !(e.files || []).length ? ` <button class="btn ghost sm" data-act="attach" data-id="${e.id}" title="Keep a copy of the original file as proof">Attach file…</button>` : ''}</td>
+        <td>${D.NOT_IMPORTS.includes(e.type) ? esc(e.result || '') : `${e.added || 0} added · ${e.updated || 0} updated <span class="faint">(${e.records || 0} rows)</span>`}</td></tr>`).join('')
         : '<tr><td colspan="4" class="faint" style="padding:16px">No imports or generated checklists yet.</td></tr>'}
     </tbody></table></div>`;
   }
@@ -1003,11 +1202,12 @@
       const pages = await pdfPages(buf);
       const text = pages.map(p => p.items.map(i => i.str).join(' ')).join(' ');
       const type = D.detectText(f.name, text);
+      if (type === 'prosreport') return Object.assign(D.parseProsReportPages(pages), { fileName: f.name });
       if (type === 'portallist') return Object.assign(D.parseAttachmentListPages(pages, people()), { fileName: f.name });
       if (type === 'portal') return Object.assign(D.parsePortalText(text, people()), { fileName: f.name });
       if (type === 'qtel') return Object.assign(D.parseQtelPages(pages), { fileName: f.name });
       if (!text.trim()) throw new Error('this PDF has no readable text (scanned image?)');
-      throw new Error('PDF not recognized as a Portal confirmation, Portal attachment list, or Qtel Evidence List');
+      throw new Error('PDF not recognized as a Prosecution Report, Portal confirmation, Portal attachment list, or Qtel Evidence List');
     }
     let text = D.decodeBytes(buf);
     if (/\.(eml|mht|html?)$/i.test(f.name) || /<html[\s>]/i.test(text.slice(0, 5000))) text = htmlToText(text);
@@ -1026,7 +1226,50 @@
     for (const f of files) {
       try { out.push(Object.assign(await parseFile(f), { srcFiles: [f] })); } catch (e) { console.error(e); out.push({ error: e.message || String(e), fileName: f.name }); }
     }
-    importReview(mergeEcomParts(out));
+    // A Prosecution Report fills in the filing details (its own window); everything else goes through the import review.
+    const reports = out.filter(p => p.type === 'prosreport'), rest = out.filter(p => p.type !== 'prosreport');
+    const next = () => { if (rest.length) importReview(mergeEcomParts(rest)); };
+    if (reports.length) prosReportModal(reports, next, rest.length); else next();
+  }
+
+  // ------------------------------------------------------------------ Prosecution Report → filing details
+  // Fills in county, filing type, juvenile, evidence, defendants (+DOB) and victims. Never creates items or marks anything Discovered.
+  function prosReportModal(reports, then, more) {
+    const c = S.cur, f = c.filing, p = reports[0];
+    const mism = DM.prosReportMismatch(c, reports);
+    const st = { apply: !mism.length, busy: false };
+    openModal({
+      title: 'Prosecution Report', wide: true,
+      body: () => {
+        const ch = DM.prosReportChanges(c, reports);
+        return `${mism.length ? `<div class="warnbox">This report is for case <b>${esc(mism[0].caseNo)}</b>, but this case is <b>${esc(c.caseNo)}</b>. Nothing is filled in unless you check the box below.</div>
+            <label class="chk"><input type="checkbox" data-pk="apply" ${st.apply ? 'checked' : ''}> Use it anyway</label>` : ''}
+          ${reports.map(r => `<div class="explain"><b>${esc(r.filingTypeRaw || 'Filing type not found')}${r.countyName ? ` · ${esc(r.countyName)} County` : ''}</b> · case ${esc(r.caseNo || '?')}${r.filingDate ? ` · filed ${esc(fmt(r.filingDate))}` : ''}${r.officer ? ` by ${esc(r.officer)}` : ''}
+            <div>Defendant: <b>${esc(r.defendant.name || '?')}</b>${r.defendant.dob ? `, DOB ${esc(fmt(r.defendant.dob))}` : ''}${r.ageAtOffense != null ? ` (${r.ageAtOffense} at the offense)` : ''}</div>
+            <div>${r.charges.length} charge${r.charges.length === 1 ? '' : 's'}${r.charges.length ? `: ${esc(r.charges.map(x => `${x.desc} (${x.cls || '?'})`).slice(0, 6).join(' · '))}${r.charges.length > 6 ? ' …' : ''}` : ''}</div>
+            <div>Evidence: ${esc(r.evidenceText || 'not stated')}</div>
+            ${r.witnesses.length ? `<div>${r.witnesses.length} civilian witness${r.witnesses.length > 1 ? 'es' : ''} listed (the report's witness list counts for the checklist's Witness List line once the report is on the Portal)</div>` : ''}</div>`).join('')}
+          ${!p.ftype && p.filingTypeRaw ? `<div class="warnbox">Filing type “${esc(p.filingTypeRaw)}” isn't one the Filing Checklist covers. Set it by hand on the case overview.</div>` : ''}
+          ${p.suggestUnit && !f.unit ? `<div class="explain">The charges look like an <b>${esc(String(p.suggestUnit).toUpperCase())}</b> case. The unit decides which DA contact to use; set it on the case overview if so.</div>` : ''}
+          <div class="d-sec"><h3>Fills in</h3>${ch.length ? `<table class="tbl"><tbody>${ch.map(([l, a, b]) => `<tr><td>${esc(l)}</td><td class="faint">${a ? esc(a) : '—'}</td><td>→ <b>${esc(b)}</b></td></tr>`).join('')}</tbody></table>` : '<div class="okbox">The case already matches this report.</div>'}</div>
+          <div class="faint" style="font-size:12px">The report itself is tracked from the Portal and Laserfiche imports; this only fills in the filing details. You can change any of them on the case overview.</div>`;
+      },
+      foot: () => `<span class="grow faint">${more ? `Then: review ${more} other file${more > 1 ? 's' : ''}` : ''}</span><button class="btn" data-mact="skip">Skip</button><button class="btn primary" data-mact="apply" ${st.apply ? '' : 'disabled'}>Fill in</button>`,
+      onChange: e => { if (e.target.dataset.pk === 'apply') { st.apply = e.target.checked; drawModal(); } },
+      act: {
+        skip: () => { closeModal(); then(); },
+        apply: async () => {
+          if (st.busy || !st.apply) return; st.busy = true;
+          const files = [], lost = [];
+          for (const r of reports) for (const file of r.srcFiles || []) { try { files.push(await Sources.keep(c, file)); } catch (e) { console.error(e); lost.push(file.name); } }
+          DM.applyProsReport(c, reports, files);
+          closeModal(); saveCase(c); flush(); toast('Filing details filled in from the Prosecution Report');
+          if (CTX && CTX.audit) CTX.audit('discovery_tracker_imported', { case_number: CTX.caseNumber, type: 'prosreport', records: reports.length, files: files.map(x => ({ file: x.path ? x.path[1] : x.name, sha256: x.sha || '' })) });
+          if (lost.length) toast(`Filled in, but no copy could be kept of: ${lost.join(', ')}.`, true);
+          then();
+        },
+      },
+    });
   }
   // Evidence.com names exports by row range: "Evidence Search Results (1001-1638).csv". Parts dropped together become one
   // import; a part that doesn't start at row 1 (or parts with a gap) is partial, so nothing is reported missing from it.
@@ -1218,7 +1461,7 @@
       title: 'Import',
       body: () => `<div class="faint">Choose one or more exports — or just drag them onto the case page. The file type is detected automatically.</div>
         <div class="dlist" style="display:grid;gap:8px;grid-template-columns:1fr 1fr">
-          ${[['Evidence.com', 'Evidence search results (.csv) — shared-to-DA status, owners, file types'], ['Laserfiche', 'Report export (.csv) — “Uploaded to DA” column'], ['DA Portal', 'Case Attachment List PDF (everything sent, with dates) or the confirmation email printed to PDF'], ['Qtel', 'Property Evidence List (.pdf) — tells you whether it needs uploading to the Portal again']].map(([a, b]) => `<div class="card" style="padding:10px 12px;box-shadow:none"><b>${a}</b><div class="faint" style="font-size:12px">${b}</div></div>`).join('')}
+          ${[['Prosecution Report', 'RMS Prosecution Report (.pdf) — fills in the county, filing type, DOB, victims and evidence'], ['Evidence.com', 'Evidence search results (.csv) — shared-to-DA status, owners, file types'], ['Laserfiche', 'Report export (.csv) — “Uploaded to DA” column'], ['DA Portal', 'Case Attachment List PDF (everything sent, with dates) or the confirmation email printed to PDF'], ['Qtel', 'Property Evidence List (.pdf) — tells you whether it needs uploading to the Portal again']].map(([a, b]) => `<div class="card" style="padding:10px 12px;box-shadow:none"><b>${a}</b><div class="faint" style="font-size:12px">${b}</div></div>`).join('')}
         </div>`,
       foot: () => `<button class="btn ghost" data-mact="paste">Paste email text instead…</button><button class="btn ghost" data-mact="compare">Compare Evidence.com vs. share list…</button><span class="grow"></span><button class="btn" data-mact="close">Cancel</button><button class="btn primary" data-mact="choose">Choose files…</button>`,
       act: { choose: () => { closeModal(); $('#file-import').click(); }, paste: () => { pastePortalModal(); }, compare: () => compareModal() },
@@ -1259,7 +1502,10 @@
           <label class="chk"><input type="checkbox" data-gk="blankNA" ${g.blankNA ? 'checked' : ''}> Mark lines with no items as “N/A”</label>
           <label class="chk"><input type="checkbox" data-gk="pending" ${g.pending ? 'checked' : ''}> List outstanding items in the DA notes ${pend ? `<span class="chip warn">${pend}</span>` : ''}</label>
         </div>
+        ${c.filing.county === 'jeffco' ? `<div class="explain">Jefferson County (1st JD) has no discovery checklist form right now. This makes the 17th JD form; only send it if the Jeffco DA asks for one.
+          ${c.filing.type === 'mwarrant' ? '<div class="row" style="margin-top:6px"><span class="grow">Misdemeanor warrant: Jeffco wants its own intake form.</span><button class="btn sm" data-mact="jeffcoForm">Fill in the Jeffco Misdemeanor Intake Form…</button></div>' : ''}</div>` : ''}
         ${genChecks(c)}
+        ${genFiling(c)}
         ${bwcWarning(c)}
         ${!c.defendants.length ? '<div class="warnbox">No defendant is listed on this case — the DEFENDANT(S) line will be blank.</div>' : ''}
         <div class="d-sec"><h3>Checklist lines — ${g.forms.map(f => (f === 'I' ? 'Intake' : 'FCU')).join(' + ') || 'choose a form'}</h3>
@@ -1284,6 +1530,8 @@
       act: {
         perDef: el => { g.perDef = el.dataset.v === '1'; touch(false); drawModal(); },
         checkDone: el => { markChecked(c, el.dataset.k); touch(false); drawModal(); },
+        checkNA: (el, e) => { if (e && e.preventDefault) e.preventDefault(); DM.setCheckNA(c, el.dataset.k, !!el.dataset.v); touch(false); drawModal(); },
+        jeffcoForm: () => jeffcoFormModal(),
         go: async el => {
           if (genBusy) return; genBusy = true;
           try {
@@ -1399,6 +1647,15 @@
     rmDef: el => { S.cur.defendants.splice(+el.dataset.i, 1); touch(); },
     rmVic: el => { S.cur.victims.splice(+el.dataset.i, 1); touch(); },
     checkDone: el => { markChecked(S.cur, el.dataset.k); touch(); },
+    checkNA: (el, e) => { if (e && e.preventDefault) e.preventDefault(); DM.setCheckNA(S.cur, el.dataset.k, !!el.dataset.v); touch(); },
+    // filing (v1.1.0)
+    filEdit: (el, e) => { if (e && e.preventDefault) e.preventDefault(); S.filOpen = !(S.filOpen != null ? S.filOpen : !filingSet(S.cur)); render(); },
+    reqSet: (el, e) => { if (e && e.preventDefault) e.preventDefault(); DM.setReq(S.cur, el.dataset.id, el.dataset.v); touch(); },
+    mailDA: () => mailModal('da'),
+    mailDispatch: () => mailModal('dispatch'),
+    unNotify: (el, e) => { if (e && e.preventDefault) e.preventDefault(); S.cur.filing.notified = null; touch(); },
+    jeffcoForm: () => jeffcoFormModal(),
+    contacts: (el, e) => { if (e && e.preventDefault) e.preventDefault(); contactsModal(); },
     // a Laserfiche file renamed after it went to the Portal: fold the Portal entry into it
     sameFile: el => {
       const c = S.cur, it = findItem(el.dataset.id), p = findItem(el.dataset.p); if (!it || !p) return;
@@ -1455,6 +1712,9 @@
     if (t.id === 'f-vic-new') { addVictim(); return; }
     if (t.dataset.rmshigh) { c.checks.rms = Object.assign({}, c.checks.rms, { highest: t.value === '' ? 0 : Math.max(0, Math.min(999, parseInt(t.value, 10) || 0)) }); touch(); return; }
     if (t.dataset.cf) { render(); return; }
+    if (t.dataset.fl) { DM.setFiling(c, t.dataset.fl, t.type === 'checkbox' ? t.checked : t.value); touch(); return; }
+    if (t.dataset.fdob != null) { DM.setPerson(c, t.dataset.fdob, 'dob', t.value); touch(); return; }
+    if (t.dataset.fschool != null) { DM.setPerson(c, t.dataset.fschool, 'school', t.value); touch(); return; }
     const it = S.sel && S.sel.t === 'item' ? findItem(S.sel.id) : null;
     if (t.dataset.also && S.sel) { const list = it ? [it] : S.sel.t === 'group' ? groupList(S.sel.g) : []; if (list.length) { setAlso(list, t.dataset.also, t.checked); touch(); } return; }
     if (t.dataset.if && it) {
@@ -1512,7 +1772,7 @@
   }
 
   // ------------------------------------------------------------------ V.I.P.E.R. overlay
-  const DROP_TEXT = 'Evidence.com CSV · Laserfiche CSV · DA Portal email or attachment-list PDF · Qtel PE List PDF';
+  const DROP_TEXT = 'Prosecution Report PDF · Evidence.com CSV · Laserfiche CSV · DA Portal email or attachment-list PDF · Qtel PE List PDF';
   function build() {
     HOST = document.createElement('div');
     HOST.id = 'viperDiscoveryTracker';
@@ -1579,5 +1839,5 @@
     open(ctx);
     if (list.length) startImport(list);
   }
-  window.DTApp = { open, close, isOpen, importFiles, _test: { S, Sources, render, importReview, startImport, compareModal, applyImport, parseFile, generateDocs, migrate } };
+  window.DTApp = { open, close, isOpen, importFiles, _test: { S, Sources, render, importReview, startImport, compareModal, applyImport, parseFile, generateDocs, migrate, prosReportModal, mailModal, contactsModal, jeffcoFormModal, filingBox, getModal: () => M } };
 })();

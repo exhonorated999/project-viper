@@ -127,7 +127,7 @@ const EVENT_TYPES = Object.freeze({
   // Discovery Tracker (Prosecution → Intake / Discovery checklist): third-party
   // exports imported (each kept in the case folder with its SHA-256), a kept
   // source opened / saved elsewhere, the county checklist generated, items or
-  // checklist lines changed by hand.
+  // checklist lines changed by hand, an email draft opened in the mail program.
   DISCOVERY_TRACKER_CREATED:        'discovery_tracker_created',
   DISCOVERY_TRACKER_SOURCE_SAVED:   'discovery_tracker_source_saved',
   DISCOVERY_TRACKER_IMPORTED:       'discovery_tracker_imported',
@@ -135,6 +135,7 @@ const EVENT_TYPES = Object.freeze({
   DISCOVERY_TRACKER_SOURCE_EXPORTED: 'discovery_tracker_source_exported',
   DISCOVERY_TRACKER_GENERATED:      'discovery_tracker_generated',
   DISCOVERY_TRACKER_ITEM_UPDATED:   'discovery_tracker_item_updated',
+  DISCOVERY_TRACKER_EMAIL_OPENED:   'discovery_tracker_email_opened',
 
   // Update
   UPDATE_CHECKED:       'update_checked',

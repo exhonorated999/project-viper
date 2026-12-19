@@ -10,9 +10,10 @@
       ['pros_report', 'Prosecution Report / Case Summary', 'check', 'IF', 'prosecutionreport'],
       // the rest of the prosecution packet: not part of the report itself, but required with it
       ['pros_custody', 'Custody forms (Custody Report, Initial Arrest)', 'sub', 'IF', '', 'pros_report'],
-      ['pros_detention', 'Detention log', 'sub', 'IF', '', 'pros_report'],
+      ['pros_detention', 'Detention / jail log', 'sub', 'IF', '', 'pros_report'],
       ['pros_prints', 'Fingerprints', 'sub', 'IF', '', 'pros_report'],
       ['pros_dnd', 'DO NOT DISCOVER sheet (1st JD: DA only)', 'sub', 'IF', '', 'pros_report'],
+      ['pros_misd_intake', 'Jeffco Misdemeanor Intake Form', 'sub', 'IF', '', 'pros_report'],
       ['ncic', 'NCIC / CCIC', 'check', 'IF', 'ncicccic'],
       ['affidavit', 'Affidavit (warrantless arrest or arrest warrant)', 'check', 'IF', 'affidavitinsupport'],
       ['confirm_id', 'Confirmatory ID', 'check', 'IF', 'confirmatoryid'],
@@ -135,8 +136,9 @@
     [/\brequest(s|ed)?\b/, 'other_docs'],
     [/autopsy|coroner|medical examiner|\bome\b|death certificate/, 'coroner'],
     [/probable cause/, 'affidavit'],                  // PC statement = the warrantless-arrest affidavit
-    [/custody report|^initial arrest\b|\barrest aa\d/, 'pros_custody'],
-    [/detention log/, 'pros_detention'],
+    [/custody report|warrant custody|^initial arrest\b|\barrest aa\d/, 'pros_custody'],
+    [/detention log|jail log/, 'pros_detention'],
+    [/misd\w* intake/, 'pros_misd_intake'],          // Jeffco's misdemeanor intake form (warrants)
     [/^fingerprints\b(?!.*(comparison|latent|exam))/, 'pros_prints'],
     [/case dispo/, 'other_docs'],                     // final disposition from the DA after a plea: Laserfiche only, never discovered
     [/evidence list|\bpe list\b|property evidence list/, 'pe_list'],
@@ -417,6 +419,9 @@
   // RMS adds "SUPP DOCS 12345" to a file it sends; the Laserfiche copy doesn't have it
   const noSupp = s => String(s || '').replace(/[_\s]+supp[_\s]+docs[_\s]*\d*/ig, '');
   function normName(s) { return noSupp(String(s || '').toLowerCase().replace(/\.pdf$/i, '')).replace(/[_\s]+/g, ' ').trim(); }
+  // A Laserfiche key as today's parser builds it. Keys saved by older versions can still hold "supp docs 75211"
+  // (the "To Be Worked" name), which Records drops when it files the document.
+  function normKey(k) { return /^lf:/.test(k || '') ? 'lf:' + normName(k.slice(3)) : k; }
   function looseKey(s, caseNo) {
     let n = noSupp(String(s || '').toLowerCase().replace(/\.pdf$/i, ''));
     const cd = digits(caseNo); if (cd) n = n.split(cd).join(' ');
@@ -463,6 +468,7 @@
     if (/Evidence ID/i.test(head.split(/\r?\n/, 1)[0]) && /Title|File Type|Shared To/i.test(head.split(/\r?\n/, 1)[0])) return 'ecom'; // share columns are optional
     if (/Uploaded to DA/i.test(head) && /Template Name|Path/i.test(head)) return 'lf';
     if (/CASE ATTACHMENT LIST/i.test(text) && /Date Sent To DA/i.test(text)) return 'portallist';
+    if (/Prosecution Report/i.test(head) && /Case Filing Information/i.test(head) && /Filing Type/i.test(head)) return 'prosreport';
     if (/successfully sent to the DA|Attachment Count/i.test(text)) return 'portal';
     if (/Evidence List/i.test(text) && /Barcode/i.test(text)) return 'qtel';
     return null;
@@ -844,6 +850,303 @@
     return { verdict, added, changed, removed, lastSent: sentLists[0] || null, sentCount: sent.size, unsent, portalLists };
   }
 
+  // ---------------------------------------------------------------- RMS Prosecution Report → filing details
+  // The Prosecution Report (the case packet's cover sheet) gives the filing type and court, the defendant and DOB,
+  // the charges and their class, the victims, and what evidence there is. It prefills the case's filing details.
+  // It never marks anything Discovered: only the Portal does that.
+  function pdfRows(pages) {
+    const out = [];
+    pages.forEach((pg, pn) => {
+      const rows = [];
+      pg.items.forEach(i => {
+        const s = String(i.str || '').trim(); if (!s) return;
+        let r = rows.find(r => Math.abs(r.y - i.y) <= 2);
+        if (!r) rows.push(r = { y: i.y, page: pn, cells: [] });
+        r.cells.push({ s, x: i.x });
+      });
+      rows.sort((a, b) => b.y - a.y).forEach(r => { r.cells.sort((a, b) => a.x - b.x); r.text = r.cells.map(c => c.s).join(' '); out.push(r); });
+    });
+    return out;
+  }
+  const DATE_RE = /(\d{1,2})\/(\d{1,2})\/(\d{4})/;
+  const PR_SECTIONS = [[/^case filing information$/i, 'filing'], [/^incident information$/i, 'incident'], [/^incident location$/i, 'location'], [/^defendant information$/i, 'defendant'],
+    [/^charges \(\d+\)$/i, 'charges'], [/^victims$/i, 'victims'], [/^case synopsis$/i, 'synopsis'], [/^witnesses$/i, 'witnesses'], [/employee witnesses$/i, 'employees'], [/^evidence$/i, 'evidence']];
+  // what the report's Evidence section says exists: true / false / null (not said)
+  function evidenceFlags(text) {
+    const s = String(text || '').toLowerCase();
+    if (/^\s*(none|n\/a|no evidence)\b/.test(s)) return { physical: false, digital: false };
+    const physical = /no (custodial|physical)|no property/.test(s) ? false : /custodial|evidence list|property|physical/.test(s) ? true : null;
+    const digital = /no digital/.test(s) ? false : /digital|evidence\.com/.test(s) ? true : null;
+    return { physical, digital };
+  }
+  // age in whole years on a date (ISO strings)
+  function ageOn(dobISO, onISO) {
+    const a = /^(\d{4})-(\d{2})-(\d{2})/.exec(dobISO || ''), b = /^(\d{4})-(\d{2})-(\d{2})/.exec(onISO || ''); if (!a || !b) return null;
+    let y = +b[1] - +a[1]; if (+b[2] < +a[2] || (+b[2] === +a[2] && +b[3] < +a[3])) y--; return y;
+  }
+  const SVU_RE = /sex(ual)? (assault|contact|exploitation|offense)|incest|indecent exposure|child (sexual|pornography)|unlawful sexual|internet (luring|sexual)/i;
+  function parseProsReportPages(pages) {
+    const all = pdfRows(pages);
+    const txt = all.map(r => r.text).join('\n');
+    const cont = /^Filing Type:\s*(.+)$/im.exec(txt);                 // continuation pages: "Return - Adams County"
+    const wpd = /WPD Case Number\s*:?\s*:?\s*([\d-]+)/i.exec(txt);
+    // skip the footer and the header repeated on each continuation page
+    const rows = all.filter(r => !/^Page \d+ of \d+$/i.test(r.text) && !/Prosecution Report\s*-\s*Continued/i.test(r.text) && !/^(Defendant|Filing Type):/i.test(r.text) && !/^WPD Case Number/i.test(r.text));
+    const near = (cells, x) => cells.reduce((best, c) => (!best || Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best), null);
+    const valueUnder = (hdrIdx, label) => {
+      const h = rows[hdrIdx], v = rows[hdrIdx + 1]; if (!h || !v) return '';
+      const hc = h.cells.find(c => c.s.toLowerCase() === label.toLowerCase()); if (!hc) return '';
+      // each value belongs to the header it sits closest to
+      const mine = v.cells.filter(c => near(h.cells, c.x) === hc);
+      return mine.map(c => c.s).join(' ').trim();
+    };
+    const hdr = re => rows.findIndex(r => re.test(r.text));
+    const fi = hdr(/Filing Type .*Case Number/i);
+    const filingTypeRaw = (fi >= 0 ? valueUnder(fi, 'Filing Type') : '') || (cont ? cont[1].split(/\s+-\s+/)[0] : '');
+    const filingDate = fi >= 0 ? usToISO(valueUnder(fi, 'Date Of Filing')) : '';
+    const officer = fi >= 0 ? valueUnder(fi, 'Filing Officer/Detective') : '';
+    const caseNo = (fi >= 0 ? valueUnder(fi, 'Case Number') : '') || (wpd ? wpd[1] : '');
+    const cm = (cont && /(\w+)\s+County/i.exec(cont[1])) || /^(\w+)\s+County Court$/im.exec(txt) || /\((\w+)\s+County\)/i.exec(txt);
+    const countyName = cm ? titleName(cm[1]) : '';
+    const county = /^adams$/i.test(countyName) ? 'adams' : /^jeff/i.test(countyName) ? 'jeffco' : '';
+    const ii = hdr(/Date Reported .*Occurred From/i);
+    let occurred = '';
+    if (ii >= 0 && rows[ii + 1]) {
+      const h = rows[ii].cells.find(c => /^occurred from$/i.test(c.s));
+      const dates = rows[ii + 1].cells.filter(c => DATE_RE.test(c.s));
+      const d = h ? near(dates, h.x) : dates[1] || dates[0];
+      occurred = d ? usToISO(DATE_RE.exec(d.s)[0]) : '';
+    }
+    const di = hdr(/^Defendant Name .*Date Of Birth/i);
+    const defendant = { name: '', dob: '', age: null };
+    if (di >= 0 && rows[di + 1]) {
+      const dobH = rows[di].cells.find(c => /^date of birth$/i.test(c.s));
+      const v = rows[di + 1].cells;
+      defendant.name = v.filter(c => !dobH || c.x < dobH.x - 10).map(c => c.s).join(' ').trim();
+      const d = v.find(c => DATE_RE.test(c.s)); defendant.dob = d ? usToISO(DATE_RE.exec(d.s)[0]) : '';
+      const ageH = rows[di].cells.find(c => /^age$/i.test(c.s)); const a = ageH && near(v.filter(c => /^\d{1,3}$/.test(c.s)), ageH.x);
+      defendant.age = a ? +a.s : null;
+    }
+    // walk the sections
+    const charges = [], victims = [], witnesses = [], evid = [], syn = [];
+    let sec = '', expect = '';
+    for (const r of rows) {
+      const s = PR_SECTIONS.find(([re]) => r.cells.length === 1 && re.test(r.text));
+      if (s) { sec = s[1]; expect = ''; continue; }
+      const first = r.cells[0];
+      if (sec === 'charges') {
+        if (/^\d{1,2}-\d{1,2}(\.\d+)?-\d{3}/.test(first.s)) { charges.push({ statute: first.s, desc: r.cells.slice(1).map(c => c.s).join(' '), cls: '', dv: null }); continue; }
+        const ch = charges[charges.length - 1]; if (!ch) continue;
+        const k = r.cells.findIndex(c => /^severity\/class$/i.test(c.s)); if (k >= 0 && r.cells[k + 1]) ch.cls = r.cells[k + 1].s;
+        const d = r.cells.findIndex(c => /domestic violence\?$/i.test(c.s)); if (d >= 0 && r.cells[d + 1]) ch.dv = /^yes$/i.test(r.cells[d + 1].s);
+      } else if (sec === 'victims') {
+        if (/^victim name$/i.test(first.s)) { expect = 'victim'; continue; }
+        if (/^victim organization name$/i.test(first.s)) { expect = 'org'; continue; }
+        if (/date of birth/i.test(r.text) && first.x > 100) continue;            // the DOB/Age/Race labels
+        if (expect === 'victim' && first.x < 100) { victims.push({ name: first.s, dob: '' }); expect = 'vdob'; continue; }
+        if (expect === 'org') { expect = ''; continue; }
+        if (expect === 'vdob') { const d = r.cells.find(c => DATE_RE.test(c.s)); if (d) { victims[victims.length - 1].dob = usToISO(DATE_RE.exec(d.s)[0]); expect = ''; } }
+      } else if (sec === 'witnesses') {
+        if (/^witness #\d+$/i.test(first.s)) { expect = 'witness'; continue; }
+        if (expect === 'witness') { witnesses.push({ name: first.s, comment: '' }); expect = ''; continue; }
+        const k = r.cells.findIndex(c => /^witness comments:?$/i.test(c.s));
+        if (k >= 0 && witnesses.length) witnesses[witnesses.length - 1].comment = r.cells.slice(k + 1).map(c => c.s).join(' ');
+      } else if (sec === 'evidence') evid.push(r.text);
+      else if (sec === 'synopsis') syn.push(r.text);
+    }
+    const evidenceText = evid.join(' ').replace(/\s+/g, ' ').trim();
+    const felony = charges.some(c => /felony/i.test(c.cls));
+    const misdemeanor = !felony && charges.some(c => /misd|^m\d|\/m\d/i.test(c.cls));
+    const ftype = /return/i.test(filingTypeRaw) ? 'return' : /warrant/i.test(filingTypeRaw) ? (felony ? 'fwarrant' : charges.length ? 'mwarrant' : '') : '';
+    const age = defendant.dob ? ageOn(defendant.dob, occurred || filingDate || todayISO()) : defendant.age;
+    return {
+      type: 'prosreport', label: 'Prosecution Report', records: [],
+      caseNo, filingTypeRaw, filingDate, officer, county, countyName, ftype, felony, misdemeanor, occurred,
+      defendant, juvenile: age != null && age < 18, ageAtOffense: age, charges, victims, witnesses,
+      evidenceText, evidence: evidenceFlags(evidenceText), synopsis: syn.join(' ').replace(/\s+/g, ' ').trim(),
+      suggestUnit: charges.some(c => SVU_RE.test(c.desc)) ? 'svu' : '',
+    };
+  }
+
+  // ---------------------------------------------------------------- filing: what each county DA needs, and who to tell
+  // From the department's Filing Checklist (VI. Checklist). c.filing = { county, type, juvenile, unit, evidence: {physical, digital},
+  // people: {<defendant>: {dob, school}}, req: {<requirement id>: 'done'|'na'}, notified: {date, to}, dispatchReq: {date}, m1, fromReport }
+  const COUNTIES = [['adams', 'Adams (17th JD)'], ['jeffco', 'Jefferson (1st JD)']];
+  const FILING_TYPES = [['return', 'Return (in custody)'], ['fwarrant', 'Felony warrant'], ['mwarrant', 'Misdemeanor warrant']];
+  const UNITS = [['', 'General'], ['cvu', 'CVU'], ['svu', 'SVU'], ['drug', 'Drug Trafficking / Economic Crimes']];
+  // Editable in Settings (saved as Settings\contacts.json), so a changed address needs no new version.
+  const DEFAULT_CONTACTS = {
+    adams_felony: { label: 'Adams: felony intake (appointments)', name: '', to: '' },
+    adams_misdwarrant: { label: 'Adams: misdemeanor warrants', name: '', to: '' },
+    adams_cvu: { label: 'Adams: CVU', name: '', to: '' },
+    adams_svu: { label: 'Adams: SVU', name: '', to: '' },
+    adams_drug: { label: 'Adams: Drug Trafficking / Economic Crimes', name: '', to: '' },
+    adams_juvenile: { label: 'Adams: Juvenile Division', name: '', to: '' },
+    jeffco_intake: { label: 'Jeffco: intake scheduling', name: '', to: '' },
+    jeffco_cvu: { label: 'Jeffco: CVU', name: '', to: '' },
+    jeffco_juvenile: { label: 'Jeffco: Juvenile', name: '', to: '' },
+    dispatch: { label: 'Dispatch: 911 / CAD / radio requests', name: '', to: '' },
+  };
+  const DEFAULT_TEMPLATES = {
+    dispatchSubject: '{case}',
+    dispatchBody: 'Can you please update CAD/radio/call for this case to Evidence.com?\n\nThank you,',
+  };
+  const typeLabel = t => (FILING_TYPES.find(x => x[0] === t) || [, ''])[1];
+  // "Testerman, Jordan Vale" → "Jordan Vale Testerman"
+  const firstLast = n => { const m = /^([^,]+),\s*(.+)$/.exec(String(n || '').trim()); return m ? `${m[2]} ${m[1]}` : String(n || '').trim(); };
+
+  // Who the DA wants to hear from, and how. mode: 'email' | 'none' (Portal only) | 'unknown' (filing details not set)
+  function notifyPlan(c, K) {
+    K = K || DEFAULT_CONTACTS;
+    const f = c.filing || {};
+    if (!f.county || !f.type) return { mode: 'unknown', why: 'Set the county and filing type to see who to notify.' };
+    const contact = k => Object.assign({ key: k }, DEFAULT_CONTACTS[k] || {}, K[k] || {});
+    const unitKey = f.unit && (K[`${f.county}_${f.unit}`] || DEFAULT_CONTACTS[`${f.county}_${f.unit}`]) ? `${f.county}_${f.unit}` : '';
+    let key, purpose;
+    const notes = [];
+    if (f.juvenile) { key = `${f.county}_juvenile`; purpose = 'notify'; }
+    else if (unitKey) { key = unitKey; purpose = f.type === 'return' || (f.county === 'adams' && f.type === 'fwarrant') ? 'appointment' : 'notify'; }
+    else if (f.county === 'adams') { key = f.type === 'mwarrant' ? 'adams_misdwarrant' : 'adams_felony'; purpose = f.type === 'mwarrant' ? 'notify' : 'appointment'; }
+    else if (f.type === 'return') { key = 'jeffco_intake'; purpose = 'appointment'; }
+    else return { mode: 'none', why: 'Jeffco warrants: put everything on the DA Portal. No notification needed.' + (f.unit && f.unit !== 'cvu' ? ' (Only CVU has its own Jeffco contact.)' : '') };
+    const who = contact(key);
+    const defs = (c.defendants || []).length ? c.defendants : [''];
+    const people = f.people || {};
+    const need = [];
+    const lines = defs.map(d => {
+      const p = people[d] || {};
+      if (!d) need.push('defendant name');
+      if (!p.dob) need.push(`DOB${defs.length > 1 ? ` for ${d}` : ''}`);
+      const out = [`Defendant: ${firstLast(d) || '[name]'}`, `DOB: ${p.dob ? fmtDate(p.dob) : '[DOB]'}`];
+      if (f.juvenile && f.county === 'adams') { if (!p.school) need.push(`school enrollment${defs.length > 1 ? ` for ${d}` : ''}`); out.push(`School enrollment: ${p.school || '[school]'}`); }
+      return out.join('\n');
+    });
+    const caseNo = c.caseNo || '[case #]';
+    const what = `${f.juvenile ? 'Juvenile ' : ''}${typeLabel(f.type).replace(/^./, s => (f.juvenile ? s.toLowerCase() : s))}`;
+    const subject = `${purpose === 'appointment' ? 'Filing appointment request' : 'Case on the DA Portal'}: ${caseNo} - ${defs.filter(Boolean).map(firstLast).join(', ') || '[defendant]'}`;
+    const body = [
+      purpose === 'appointment' ? 'I would like to make an appointment to file the following case.' : 'Everything for the following case is up on the DA Portal.',
+      '', lines.join('\n\n'), `Agency case number: ${caseNo}`, `Filing: ${what}`, '', 'Thank you,',
+    ].join('\n');
+    return { mode: 'email', key, who, to: who.to, purpose, subject, body, need, notes };
+  }
+  function dispatchEmail(c, K, T) {
+    const who = Object.assign({}, DEFAULT_CONTACTS.dispatch, (K || {}).dispatch || {});
+    const t = Object.assign({}, DEFAULT_TEMPLATES, T || {});
+    const fill = s => String(s || '').replace(/\{case\}/g, c.caseNo || '');
+    return { to: who.to, subject: fill(t.dispatchSubject), body: fill(t.dispatchBody) };
+  }
+  function mailtoUrl(m) {
+    const to = String(m.to || '').split(/[;,]\s*/).map(s => s.trim()).filter(Boolean).join(';');
+    const q = [['subject', m.subject], ['body', m.body]].filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%0A/g, '%0D%0A')}`).join('&');
+    return `mailto:${to}${q ? '?' + q : ''}`;
+  }
+
+  // ---------------------------------------------------------------- Jeffco Misdemeanor Intake Form (fillable PDF)
+  // One charge per line: "18-3-208 Reckless Endangerment (M2, DV)". The form asks for the statute and any aggravators.
+  function chargeLine(ch) {
+    const cls = String(ch.cls || '').split('/').pop().trim();
+    const tags = [cls, ch.dv ? 'DV' : ''].filter(Boolean).join(', ');
+    return `${ch.statute || ''} ${ch.desc || ''}`.replace(/\s+/g, ' ').trim() + (tags ? ` (${tags})` : '');
+  }
+  const JEFFCO_FIELDS = { caseNo: 'Agency Case Number', defendant: 'Defendant Name', officer: 'Detective', phone: 'Phone Number', email: 'Email Address',
+    supName: 'Supervisor Name', supEmail: 'Supervisor Email', alt1: 'Alternative Contact 1', alt1Email: 'Alternative Contact Email 1', alt2: 'Alternative Contact 2', alt2Email: 'Alternative Contact Email 2' };
+  // Helvetica advance widths (1/1000 em) for ASCII 32-126
+  const HELV_W = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+  const helvWidth = s => [...s].reduce((w, ch) => { const k = ch.charCodeAt(0); return w + (k >= 32 && k <= 126 ? HELV_W[k - 32] : 556); }, 0) / 1000;
+  // pdf.js writes each filled text field's appearance as "/Helv 14.51 Tf … (text) Tj", sized to the field's height only
+  // (it can't measure the form's Helvetica). Shrink each to fit its width, writing the new size in the same number of
+  // bytes so no offset in the file moves. Only the part pdf.js appended (from 'from') is touched.
+  function fitPdfFieldText(bytes, from, maxSize) {
+    const out = bytes.slice();
+    let s = ''; for (let i = from; i < out.length; i += 0x8000) s += String.fromCharCode.apply(null, out.subarray(i, Math.min(out.length, i + 0x8000)));
+    // never let one match run from one object (or stream) into the next
+    const re = /\/BBox \[\s*0 0 ([\d.]+) ([\d.]+)\s*\](?:(?!endobj)[^])*?stream\r?\n\/Tx BMC q (?:(?!endstream)[^])*?BT \/\S+ ([\d.]+) Tf (?:(?!endstream)[^])*?\(((?:\\.|[^\\)])*)\) Tj/g;
+    let m, n = 0;
+    while ((m = re.exec(s))) {
+      const width = +m[1], size = +m[3];
+      const text = m[4].replace(/\\([()\\])/g, '$1');
+      const w1 = helvWidth(text);
+      let want = Math.min(size, maxSize || size, w1 ? (width - 4) / w1 : size);
+      want = Math.max(4, Math.floor(want * 100) / 100);
+      if (want >= size) continue;
+      const len = m[3].length;
+      let txt = want.toFixed(2); while (txt.length > len && txt.includes('.')) txt = txt.slice(0, -1).replace(/\.$/, '');
+      if (txt.length > len) continue;
+      txt = txt.padEnd(len, ' ');
+      const at = from + m.index + m[0].lastIndexOf(m[3] + ' Tf');
+      for (let k = 0; k < len; k++) out[at + k] = txt.charCodeAt(k);
+      n++;
+    }
+    return { bytes: out, resized: n };
+  }
+
+  // What this filing needs. state: 'done' | 'partial' (some not on the Portal yet) | 'missing' | 'requested' | 'na'
+  function filingRequirements(c) {
+    const f = c.filing || {}, ev = f.evidence || {}, man = f.req || {};
+    if (!f.type) return [];
+    const disc = list => list.filter(i => i.cls === 'disc');
+    const byItems = (list, emptyWhy) => {
+      const d = disc(list); if (!d.length) return { state: 'missing', items: [], detail: emptyWhy || '' };
+      const out = d.filter(i => i.status !== 'discovered');
+      return { state: out.length ? 'partial' : 'done', items: d, detail: out.length ? `${out.length} of ${d.length} not on the Portal yet` : '' };
+    };
+    const onL = id => c.items.filter(i => i.line === id);
+    const named = re => c.items.filter(i => re.test(String(i.name || '').replace(/_/g, ' ')) || re.test(String((i.meta || {}).portalFile || '').replace(/_/g, ' ')));
+    const custody = () => onL('pros_custody').filter(i => !/summons/i.test(i.name || ''));
+    const R = [];
+    const add = (id, label, where, st, opt) => R.push(Object.assign({ id, label, where, items: [], detail: '' }, st, opt || {}));
+    add('pros_report', 'Prosecution Report (cover sheet, synopsis, witness list, evidence list)', 'RMS case packet', byItems(onL('pros_report'), 'Not on the Portal yet'));
+    // Qtel list: only when there's property
+    const qtelItems = c.items.filter(i => (i.loc || {}).qtel);
+    if (ev.physical === false && !qtelItems.length) add('qtel', 'Qtel evidence list', 'if applicable', { state: 'na', detail: 'Prosecution Report: no custodial items' });
+    else {
+      const lists = onL('pe_list'), items = disc(onL('pe_items'));
+      const unsent = items.filter(i => i.status !== 'discovered');
+      const sent = lists.some(i => i.status === 'discovered');
+      const st = !qtelItems.length ? { state: 'missing', detail: ev.physical ? 'The Prosecution Report lists custodial items. Import the Qtel list.' : 'If property was booked, import the Qtel list.' }
+        : unsent.length ? { state: 'partial', detail: `${unsent.length} item${unsent.length > 1 ? 's' : ''} not on a PE List sent to the Portal` }
+        : sent || !items.length ? { state: sent ? 'done' : 'partial', detail: sent ? '' : 'PE List not on the Portal yet' } : { state: 'done' };
+      add('qtel', 'Qtel evidence list', 'if applicable', Object.assign({ items: lists }, st));
+    }
+    const ecomItems = c.items.filter(i => (i.loc || {}).ecom);
+    if (ev.digital === false && !ecomItems.length) add('ecom', 'Evidence.com case shared with the DA', 'if applicable', { state: 'na', detail: 'Prosecution Report: no digital evidence' });
+    else add('ecom', 'Evidence.com case shared with the DA', 'if applicable', byItems(ecomItems, ev.digital ? 'The Prosecution Report says there is digital evidence. Import the Evidence.com export.' : 'If there is digital evidence, import the Evidence.com export.'));
+    const rc = rmsSuppCheck(c), reps = byItems(onL('reports'));
+    if (rc.open.length) { reps.state = reps.state === 'missing' ? 'missing' : 'partial'; reps.detail = [reps.detail, `RMS ${rc.open.map(m => m.label).join(', ')} not on the Portal`].filter(Boolean).join('; '); }
+    add('reports', 'All incident and supplemental reports', 'RMS', reps);
+    add('ncic', 'Criminal history (NCIC/CCIC)', 'Laserfiche', byItems(lineItems(c, 'ncic')));
+    // 911 / radio / CAD: Dispatch puts them in Evidence.com when asked
+    const disp = byItems(['call911', 'radio', 'cad'].flatMap(id => lineItems(c, id)));
+    const have = ['call911', 'cad', 'radio'].filter(id => disc(lineItems(c, id)).length).map(id => ({ call911: '911', cad: 'CAD', radio: 'radio' })[id]);
+    if (disp.state === 'missing' && f.dispatchReq) Object.assign(disp, { state: 'requested', detail: `Requested from Dispatch ${fmtDate(f.dispatchReq.date)}` });
+    else if (have.length && have.length < 3) disp.detail = [disp.detail, `Have: ${have.join(', ')}`].filter(Boolean).join('; ');
+    if (f.m1) disp.detail = [disp.detail, 'M-1 (mental health hold): Records must redact it before it is shared'].filter(Boolean).join('; ');
+    add('dispatch', '911 call, radio traffic, CAD notes', 'Dispatch → Evidence.com', disp, { dispatch: true });
+    const lf = disc(c.items.filter(i => (i.loc || {}).lf));
+    add('lf', 'Supporting documents in Laserfiche', 'Laserfiche', lf.length ? byItems(lf) : { state: 'missing', detail: 'No Laserfiche export imported yet' });
+    // by filing type
+    if (f.type === 'return') {
+      add('custody', 'Custody', 'Case packet', byItems(custody()));
+      add('affidavit', 'Warrantless arrest affidavit', 'Laserfiche', byItems(onL('affidavit')));
+      add('prints', 'Fingerprints', 'Laserfiche', byItems(onL('pros_prints')));
+      add('jail_log', 'Jail log', 'Laserfiche', byItems(onL('pros_detention')));
+    } else {
+      add('custody', 'Warrant Custody', 'RMS (not the case packet)', byItems(custody()));
+      if (f.type === 'mwarrant' && !f.juvenile) add('summons', 'Summons for warrant purposes', 'RMS', byItems(named(/\bsummons\b/i)));
+      add('affidavit', 'Arrest warrant affidavit', 'Word template', byItems(onL('affidavit')));
+    }
+    if (f.county === 'jeffco') {
+      if (f.type === 'mwarrant') add('misd_intake', 'Jeffco Misdemeanor Intake Form', 'Jeffco', byItems(lineItems(c, 'pros_misd_intake')));
+      else add('dnd', 'Do Not Discover sheet', 'Jeffco', byItems(onL('pros_dnd')));
+    }
+    // a hand-marked requirement wins (things the app can't see)
+    R.forEach(r => { if (man[r.id] === 'done' || man[r.id] === 'na') { r.auto = r.state; r.state = man[r.id]; r.manual = true; } });
+    return R;
+  }
+
   // ---------------------------------------------------------------- roll-up
   // One recording can be both body camera and one or more interviews. 'line' is where it is filed; 'also' lists the other lines it counts on.
   const DUAL_LINES = ['bwc'].concat(INT_LINES);
@@ -868,6 +1171,9 @@
     if (L.type === 'check') auto = disc.length > 0 && out === 0;
     else if (L.type === 'dd') auto = disc.length === 0 ? '' : out === 0 ? 'In File' : 'Requested';
     else auto = null;
+    // The rest of the packet (custody forms, detention log, fingerprints…) counts toward the line, but
+    // it isn't the Prosecution Report: without the report itself the line isn't in.
+    if (lineId === 'pros_report' && !items.some(i => i.cls === 'disc')) auto = false;
     // The witness list is part of the Prosecution Report, so a discovered report (or a hand-checked line) satisfies it.
     let via = null;
     if (lineId === 'witness_list') {
@@ -895,7 +1201,7 @@
     return s;
   }
 
-  // last name + first initial: "Baker, Rob" (Evidence.com) == "Baker, Robert" (RMS); "McDonald, John S." == "McDonald, John"
+  // last name + first initial: "Sampler, Rob" (Evidence.com) == "Sampler, Robert" (RMS); "Mockler, John S." == "Mockler, John"
   function officerKey(o) { return (String(o.last || '').trim() + '|' + String(o.first || '').trim().charAt(0)).toLowerCase(); }
   // Same officer across systems: same last name, and first names that can be the same person.
   // "Rob"/"Robert" (prefix), "Bill"/"William" (nickname), "M. Scott"/"Scott" (middle name used), "Steve M."/"Steve" (initial added).
@@ -1002,7 +1308,7 @@
 
   // ---------------------------------------------------------------- merge / diff
   function findMatch(c, rec, caseNo, used) {
-    if (rec.key) { const k = c.items.find(i => i.key === rec.key); if (k) return k; }
+    if (rec.key) { const k = c.items.find(i => i.key === rec.key) || c.items.find(i => !used.has(i.id) && i.key && normKey(i.key) === normKey(rec.key)); if (k) return k; }
     const nm = normName(rec.matchName || rec.name), lk = looseKey(rec.matchName || rec.name, caseNo);
     // an RMS report can also be in Laserfiche (key lf:…): match it by name and give it the RMS key
     const cand = c.items.filter(i => !used.has(i.id) && (!rec.key || !i.key || rec.source === 'portal' || (rec.source === 'rms' && String(i.key).startsWith('lf:'))));
@@ -1042,9 +1348,9 @@
       && (m.item.history || []).some(h => h.d === m.item.dates.discovered && /Evidence\.com/.test(h.m)));
     const missing = [];
     if ((parsed.type === 'ecom' && !parsed.partial) || parsed.type === 'lf' || parsed.type === 'qtel') {
-      const keys = new Set(parsed.records.map(r => r.key));
+      const keys = new Set(parsed.records.map(r => normKey(r.key)));
       const prefix = { ecom: 'ecom:', lf: 'lf:', qtel: 'qtel:' }[parsed.type];
-      c.items.forEach(i => { if (i.key && i.key.startsWith(prefix) && !keys.has(i.key)) missing.push(i); });
+      c.items.forEach(i => { if (i.key && i.key.startsWith(prefix) && !keys.has(normKey(i.key))) missing.push(i); });
     }
     const newOfficers = [];
     const have = (c.officers || []).slice();
@@ -1261,9 +1567,20 @@
   }
   // Manual checks the app can't do itself. Stale = never done, or done before the newest import.
   const CHECKS = [['qtel', 'Qtel'], ['rms', 'RMS'], ['ecom', 'Evidence.com']];
+  // A check that doesn't apply: marked so by hand, or the Prosecution Report says there's no such evidence
+  // (and none has turned up since). Returns the reason, or ''.
+  function checkNA(c, k) {
+    if (((c.checks || {})[k] || {}).na) return 'Marked not applicable';
+    const ev = (c.filing || {}).evidence || {};
+    if (k === 'qtel' && ev.physical === false && !(c.items || []).some(i => (i.loc || {}).qtel)) return 'Prosecution Report: no custodial items';
+    if (k === 'ecom' && ev.digital === false && !(c.items || []).some(i => (i.loc || {}).ecom)) return 'Prosecution Report: no digital evidence';
+    return '';
+  }
+  // records that aren't imports of case files don't make a check stale
+  const NOT_IMPORTS = ['generate', 'prosreport', 'email'];
   function staleChecks(c) {
-    const lastImp = (c.imports || []).filter(e => e.type !== 'generate').map(e => String(e.date || '').slice(0, 10)).sort().pop() || '';
-    return CHECKS.filter(([k]) => { const d = ((c.checks || {})[k] || {}).date; return !d || (lastImp && d < lastImp); }).map(([k]) => k);
+    const lastImp = (c.imports || []).filter(e => !NOT_IMPORTS.includes(e.type)).map(e => String(e.date || '').slice(0, 10)).sort().pop() || '';
+    return CHECKS.filter(([k]) => { if (checkNA(c, k)) return false; const d = ((c.checks || {})[k] || {}).date; return !d || (lastImp && d < lastImp); }).map(([k]) => k);
   }
 
   // Evidence.com items that reached only a DA office other than this tracker's (e.g. the 1st JD).
@@ -1273,7 +1590,8 @@
   const API = {
     SECTIONS, LINES, DD_VALUES, STATUSES, STATUS_LABEL, STATUS_RANK, CATEGORY_RULES,
     CHILDREN, isFormLine, prettyName, categorize, todayISO, fmtDate, usToISO, ecomDateToISO, digits, normName, looseKey, uid, titleName,
-    parseDelimited, detectText, decodeBytes, parseEcom, parseLF, parsePortalText, parseAttachmentListPages, parseQtelPages, qtelCompare,
+    normKey, parseDelimited, detectText, decodeBytes, parseEcom, parseLF, parsePortalText, parseAttachmentListPages, parseQtelPages, qtelCompare,
+    parseProsReportPages, evidenceFlags, ageOn, COUNTIES, FILING_TYPES, UNITS, DEFAULT_CONTACTS, DEFAULT_TEMPLATES, typeLabel, firstLast, notifyPlan, dispatchEmail, mailtoUrl, filingRequirements, checkNA, NOT_IMPORTS, chargeLine, JEFFCO_FIELDS, helvWidth, fitPdfFieldText,
     shareDate, INT_LINES, interviewLine, personLine, notDiscoverable, lfPortalCheck, nameSimilarity, rmsSuppCheck, staleChecks, CHECKS, otherDAOnly, daOffices, HOME_DA_NAME, UNNAMED_RMS, editDist, suggestLines, checkCategory, itemCheck, compareEcom,
     computeLine, caseStats, outstanding, soloLabel, DUAL_LINES, shortLine, alsoOf, onLine, onBwc, STEPS, officerKey, sameOfficer, officerStatus, diffImport, fillChecklistXml, checklistValues, notesFor, xmlEsc,
   };

@@ -5,7 +5,8 @@
  * displayName, addProof, applyImport, mergeEcomParts, setOverride, moveGroup,
  * markChecked). The rules themselves live in dt-core.js (window.DT) and the
  * VIPER field mapping in dt-viper-adapter.js (window.ViperDT); both are kept
- * byte-identical to the handoff and are not edited here.
+ * identical to the v1.1.0 pack and are not edited here (the one exception: the
+ * names and addresses in DT.DEFAULT_CONTACTS are blank in VIPER's copy).
  *
  * VIPER glue (below the port):
  *   - one tracker case per VIPER case, stored as discoveryTracker_<caseId>;
@@ -37,7 +38,7 @@
   const LINES = D.LINES;
   const today = D.todayISO, fmt = D.fmtDate;
   const SHORT = { todo: 'To Do', awaiting: 'Awaiting', stored: 'Stored', discovered: 'Discovered' };
-  const SCHEMA = 6;
+  const SCHEMA = 8;
   const STORE_PREFIX = 'discoveryTracker_';
   const SOURCE_DIR = 'Discovery Imports';
   // Files in one batch are applied in this order so later files see earlier ones
@@ -149,7 +150,55 @@
       });
       c.schema = 6;
     }
+    // Schema 7, one time only (v1.0.6): Laserfiche keys saved before "SUPP DOCS 12345" was stripped. Records drops
+    // that suffix when it files a document out of "To Be Worked", so the filed copy came in as a second item.
+    // Re-key them, and fold each such duplicate into the older item (it has the history and any manual changes).
+    if (c.schema < 7) {
+      const byKey = new Map(), drop = new Set();
+      c.items.forEach(i => {
+        if (!i.key || !i.key.startsWith('lf:')) return;
+        const k = D.normKey(i.key);
+        const keep = byKey.get(k);
+        if (!keep) { if (k !== i.key) i.key = k; byKey.set(k, i); return; }
+        mergeDup(keep, i); drop.add(i);
+      });
+      if (drop.size) c.items = c.items.filter(i => !drop.has(i));
+      c.schema = 7;
+    }
+    // Schema 8, one time only (v1.1.0): Warrant Custody, jail logs and the Jeffco misdemeanor intake form have their own
+    // places in the packet ("Warrant Custody" used to be sorted as a search warrant).
+    if (c.schema < 8) {
+      c.items.forEach(i => {
+        if (i.locked.line || i.source === 'ecom') return;
+        const src = (i.meta.portalFile || i.name).replace(/\.pdf$/i, '');
+        const g = D.categorize(src.replace(/^\d{6,}[\s_]+/, ''));
+        if (['pros_custody', 'pros_detention', 'pros_misd_intake'].includes(g) && i.line !== g && !/summons|bond/i.test(src)) {
+          hist(i, `Moved: ${LINES[i.line] ? LINES[i.line].label : i.line} → ${LINES[g].label} (filing checklist)`); i.line = g;
+        }
+      });
+      c.schema = 8;
+    }
+    c.filing = Object.assign({ county: '', type: '', juvenile: false, unit: '', felony: null, evidence: { physical: null, digital: null }, people: {}, req: {}, notified: null, dispatchReq: null, m1: false, fromReport: null }, c.filing || {});
+    c.filing.evidence = Object.assign({ physical: null, digital: null }, c.filing.evidence || {});
     return c;
+  }
+  // Fold item b (a later copy of the same document) into item a.
+  function mergeDup(a, b) {
+    const RANK = { todo: 0, awaiting: 1, stored: 2, discovered: 3 };
+    Object.keys(b.loc || {}).forEach(k => { if (b.loc[k]) a.loc[k] = true; });
+    Object.keys(b.dates || {}).forEach(k => { if (b.dates[k] && (!a.dates[k] || b.dates[k] < a.dates[k])) a.dates[k] = b.dates[k]; });
+    if (!a.locked.status && RANK[b.status] > RANK[a.status]) a.status = b.status;
+    if (!a.locked.cls && b.locked.cls) { a.cls = b.cls; a.locked.cls = true; }
+    if (!a.locked.line && b.locked.line) { a.line = b.line; a.locked.line = true; }
+    // b came from the later import, so its Laserfiche/Portal details are the current ones
+    a.meta = Object.assign({}, a.meta, b.meta);
+    if (!a.locked.name && b.locked.name) { a.name = b.name; a.locked.name = true; }
+    else if (!a.locked.name && D.normName(a.name) === D.normName(b.name)) a.name = b.name;
+    if (!a.officer && b.officer) a.officer = b.officer;
+    if (b.notes && b.notes !== a.notes) a.notes = a.notes ? a.notes + '\n' + b.notes : b.notes;
+    a.proof = (a.proof || []).concat((b.proof || []).filter(p => !(a.proof || []).some(x => x.imp === p.imp)));
+    a.history = a.history.concat(b.history || []).sort((x, y) => String(x.d).localeCompare(String(y.d))).slice(-59);
+    hist(a, 'Merged with a duplicate entry (Laserfiche dropped “SUPP DOCS” when Records filed it)');
   }
   function newItem(p) {
     return {
@@ -272,6 +321,19 @@
       m.item.dates.discovered = m.rec.date; nUpd++;
     });
     if (p.type === 'ecom') (d.matched || []).forEach(m => { ['sharedTo', 'sharedOn'].forEach(k => { if (m.rec.meta[k]) m.item.meta[k] = m.rec.meta[k]; }); });
+    // Laserfiche fields can change with nothing else changing (Records flips "Uploaded to DA" No → Yes):
+    // diffImport counts those files as unchanged, so refresh them on every matched file
+    if (p.type === 'lf') (d.matched || []).forEach(m => {
+      if (skipUpd.has(m.rec)) return;
+      const was = String(m.item.meta.lfUploaded || ''), now2 = String(m.rec.meta.lfUploaded || '');
+      if (was !== now2) { hist(m.item, `Laserfiche “Uploaded to DA” ${was || '—'} → ${now2 || '—'}`, now); nUpd++; }
+      // matched an older key that still had the "To Be Worked" SUPP DOCS suffix: take the filed name and key
+      if (m.item.key !== m.rec.key && D.normKey(m.item.key) === m.rec.key) {
+        m.item.key = m.rec.key;
+        if (!m.item.locked.name && m.item.name !== m.rec.name) { hist(m.item, `Renamed in Laserfiche: “${m.item.name}” → “${m.rec.name}”`, now); m.item.name = m.rec.name; }
+      }
+      ['lfUploaded', 'lfPath', 'pages'].forEach(k => { m.item.meta[k] = m.rec.meta[k]; });
+    });
     (d.matched || []).forEach(m => { if (!skipUpd.has(m.rec)) addProof(m.item, entry, m.rec); });
     if (q && p.records.length) {
       const printed = fmt(p.printed || now);
@@ -339,6 +401,168 @@
   function markChecked(c, k, rmsHighest) {
     c.checks[k] = Object.assign({}, c.checks[k], { date: today() });
     if (k === 'rms' && rmsHighest !== undefined && rmsHighest !== null && rmsHighest !== '') c.checks.rms.highest = Math.max(0, Math.min(999, parseInt(rmsHighest, 10) || 0));
+  }
+  // Qtel / Evidence.com "Not applicable" by hand (app.js setCheckNA). RMS can never be N/A (core checkNA).
+  function setCheckNA(c, k, on) {
+    if (k === 'rms') return;
+    c.checks[k] = Object.assign({}, c.checks[k]);
+    if (on) c.checks[k].na = today(); else delete c.checks[k].na;
+  }
+
+  // ------------------------------------------------------------------ filing (v1.1.0: Filing Checklist, who to tell)
+  const filingSet = c => !!(c.filing && c.filing.county && c.filing.type);
+  function filingSummary(c) {
+    const f = c.filing || {};
+    return [(D.COUNTIES.find(x => x[0] === f.county) || [])[1], D.typeLabel(f.type), f.juvenile ? 'Juvenile' : '', f.unit ? (D.UNITS.find(x => x[0] === f.unit) || [])[1] : ''].filter(Boolean).join(' · ');
+  }
+  /** A change from the Filing details form. k = county | type | unit | juvenile | m1 | physical | digital; v = value or checked. */
+  function setFiling(c, k, v) {
+    const f = c.filing;
+    if (k === 'juvenile' || k === 'm1') f[k] = !!v;
+    else if (k === 'physical' || k === 'digital') f.evidence[k] = v === 'yes' || v === true ? true : v === 'no' || v === false ? false : null;
+    else if (k === 'county' || k === 'type' || k === 'unit') f[k] = String(v || '');
+  }
+  function setPerson(c, d, field, v) {
+    if (field !== 'dob' && field !== 'school') return;
+    c.filing.people[d] = Object.assign({}, c.filing.people[d], { [field]: field === 'school' ? String(v || '').trim() : String(v || '') });
+  }
+  /** Mark a requirement Done / N/A by hand ('' = undo). */
+  function setReq(c, id, v) {
+    if (v === 'done' || v === 'na') c.filing.req[id] = v; else delete c.filing.req[id];
+  }
+  // Contacts: the user's saved names/addresses on top of DT.DEFAULT_CONTACTS (blank in VIPER's copy).
+  // saved = { contacts: {key: {name, to}}, templates: {}, me: {} }
+  function mailContacts(saved) {
+    const s = (saved && saved.contacts) || {}, K = {};
+    Object.keys(D.DEFAULT_CONTACTS).forEach(k => { K[k] = Object.assign({}, D.DEFAULT_CONTACTS[k], s[k] || {}); });
+    return K;
+  }
+  const mailTemplates = saved => Object.assign({}, D.DEFAULT_TEMPLATES, (saved && saved.templates) || {});
+  /** One contact field edited (settings editor). Returns the new saved object; a value equal to the default is dropped. */
+  function editContact(saved, key, field, value) {
+    const out = { contacts: Object.assign({}, (saved || {}).contacts), templates: Object.assign({}, (saved || {}).templates), me: Object.assign({}, (saved || {}).me) };
+    const base = D.DEFAULT_CONTACTS[key];
+    if (!base || (field !== 'name' && field !== 'to')) return out;
+    const cur = Object.assign({ name: base.name, to: base.to }, out.contacts[key] || {}, { [field]: String(value || '').trim() });
+    if (cur.name === base.name && cur.to === base.to) delete out.contacts[key]; else out.contacts[key] = { name: cur.name, to: cur.to };
+    return out;
+  }
+  function editTemplate(saved, key, value) {
+    const out = { contacts: Object.assign({}, (saved || {}).contacts), templates: Object.assign({}, (saved || {}).templates), me: Object.assign({}, (saved || {}).me) };
+    if (!(key in D.DEFAULT_TEMPLATES)) return out;
+    if (value === D.DEFAULT_TEMPLATES[key]) delete out.templates[key]; else out.templates[key] = String(value == null ? '' : value);
+    return out;
+  }
+  /** The draft for 'da' (notifyPlan) or 'dispatch' (dispatchEmail, plus the M-1 redaction note). */
+  function mailDraft(c, kind, saved) {
+    const K = mailContacts(saved);
+    if (kind === 'da') {
+      const plan = D.notifyPlan(c, K);
+      if (plan.mode !== 'email') return { plan, m: null };
+      return { plan, m: { to: plan.to || '', subject: plan.subject, body: plan.body } };
+    }
+    const m = D.dispatchEmail(c, K, mailTemplates(saved));
+    if (c.filing && c.filing.m1) m.body = m.body.replace(/\n\nThank you,?\s*$/, '') + '\n\nThis case involves an M-1 (mental health hold), so it needs to go through Records for redaction before it is shared.\n\nThank you,';
+    m.to = m.to || '';
+    return { plan: null, m };
+  }
+  /** The draft was opened in the mail program (nothing is sent by the app). kind 'da' | 'dispatch'. */
+  function recordEmail(c, kind, to) {
+    const rec = { date: today(), to: String(to || '') };
+    if (kind === 'da') c.filing.notified = rec; else c.filing.dispatchReq = rec;
+    const entry = { id: D.uid(), date: new Date().toISOString(), type: 'email', label: kind === 'da' ? 'DA emailed' : 'Dispatch asked for 911 / CAD / radio', file: '', result: `To ${rec.to}` };
+    c.imports.push(entry);
+    return entry;
+  }
+
+  // ------------------------------------------------------------------ Prosecution Report → filing details (app.js prosReportModal)
+  // "Testerman, Jordan" is "Testerman, Jordan Vale" is "Jordan Testerman": same last name, and first names that agree
+  function samePerson(a, b) {
+    const parts = s => { s = String(s || '').trim().toLowerCase(); const m = /^([^,]+),\s*(.*)$/.exec(s); if (m) return [m[1].trim(), m[2].split(/\s+/)[0] || '']; const w = s.split(/\s+/); return [w[w.length - 1] || '', w.length > 1 ? w[0] : '']; };
+    const [la, fa] = parts(a), [lb, fb] = parts(b);
+    return !!la && la === lb && (!fa || !fb || fa === fb || fa.startsWith(fb) || fb.startsWith(fa));
+  }
+  const pname = n => String(n || '').trim();
+  const hasPerson = (list, n) => list.some(x => samePerson(x, n));
+  /** Reports whose case number differs from this case (nothing is filled in unless the user says so). */
+  function prosReportMismatch(c, reports) {
+    return reports.filter(r => r.caseNo && caseDigits(c) && D.digits(r.caseNo) !== caseDigits(c));
+  }
+  /** What the reports would fill in: [[label, from, to]]. The first report decides the filing. */
+  function prosReportChanges(c, reports) {
+    const f = c.filing, p = reports[0];
+    const evTxt = v => (v === true ? 'Yes' : v === false ? 'No' : 'Not stated');
+    const ch = [];
+    const set = (label, from, to) => { if (to !== '' && to != null && String(from) !== String(to)) ch.push([label, from, to]); };
+    set('County', f.county ? (D.COUNTIES.find(x => x[0] === f.county) || [])[1] : '', p.county ? (D.COUNTIES.find(x => x[0] === p.county) || [])[1] : '');
+    set('Filing type', D.typeLabel(f.type), D.typeLabel(p.ftype));
+    set('Juvenile', f.juvenile ? 'Yes' : 'No', p.ageAtOffense == null ? '' : p.juvenile ? 'Yes' : 'No');
+    set('Physical evidence (Qtel)', evTxt(f.evidence.physical), p.evidence.physical == null ? '' : evTxt(p.evidence.physical));
+    set('Digital evidence (Evidence.com)', evTxt(f.evidence.digital), p.evidence.digital == null ? '' : evTxt(p.evidence.digital));
+    reports.forEach(r => {
+      const d = pname(r.defendant.name); if (!d) return;
+      if (!hasPerson(c.defendants, d)) ch.push(['Defendant', '', d]);
+      const key = c.defendants.find(x => samePerson(x, d)) || d;
+      set(`DOB · ${d}`, fmt((f.people[key] || {}).dob || ''), fmt(r.defendant.dob));
+    });
+    const vics = [...new Set(reports.flatMap(r => r.victims.map(v => pname(v.name))))].filter(v => v && !hasPerson(c.victims, v));
+    if (vics.length) ch.push(['Victims', '', vics.join('; ')]);
+    return ch;
+  }
+  /** Fill in c.filing, defendants and victims from the reports. Never creates an item or marks anything Discovered.
+   *  files = kept source records. Returns the history entry (type 'prosreport'). */
+  function applyProsReport(c, reports, files) {
+    const f = c.filing, p = reports[0];
+    const ch = prosReportChanges(c, reports).length;
+    if (p.county) f.county = p.county;
+    if (p.ftype) f.type = p.ftype;
+    if (p.ageAtOffense != null) f.juvenile = p.juvenile;
+    if (p.charges.length) f.felony = p.felony;
+    if (p.evidence.physical != null) f.evidence.physical = p.evidence.physical;
+    if (p.evidence.digital != null) f.evidence.digital = p.evidence.digital;
+    reports.forEach(r => {
+      const d = pname(r.defendant.name); if (!d) return;
+      if (!hasPerson(c.defendants, d)) c.defendants.push(d);
+      const key = c.defendants.find(x => hasPerson([x], d)) || d;
+      f.people[key] = Object.assign({}, f.people[key], r.defendant.dob ? { dob: r.defendant.dob } : {});
+      r.victims.forEach(v => { const n = pname(v.name); if (n && !hasPerson(c.victims, n)) c.victims.push(n); });
+    });
+    f.fromReport = { file: reports.map(r => r.fileName).join(', '), date: today(), filingType: p.filingTypeRaw, officer: p.officer, charges: p.charges, evidenceText: p.evidenceText };
+    const entry = { id: D.uid(), date: new Date().toISOString(), type: 'prosreport', label: 'Prosecution Report read', file: reports.map(r => r.fileName).join(', '), files: files || [], result: ch ? `Filled in ${ch} detail${ch > 1 ? 's' : ''}` : 'Already matched' };
+    c.imports.push(entry);
+    return entry;
+  }
+
+  // ------------------------------------------------------------------ Jeffco Misdemeanor Intake Form (app.js jeffcoFormModal)
+  const JEFFCO_ME = ['officer', 'phone', 'email', 'supName', 'supEmail', 'alt1', 'alt1Email', 'alt2', 'alt2Email'];
+  /** Starting values for the form: the officer's remembered details, the last charges typed, else the report's. */
+  function jeffcoStart(c, savedMe) {
+    const f = c.filing, rep = f.fromReport || {};
+    const me = Object.assign(Object.fromEntries(JEFFCO_ME.map(k => [k, ''])), savedMe || {});
+    if (!me.officer && rep.officer) me.officer = rep.officer;
+    const prev = f.misdForm || {};
+    const charges = prev.charges && prev.charges.some(Boolean) ? prev.charges.slice() : (rep.charges || []).map(D.chargeLine);
+    const extra = charges.slice(8);
+    while (charges.length < 8) charges.push('');
+    return { me, charges: charges.slice(0, 8), extra, contact: Object.assign({ yes: true, phone: false, email: true }, prev.contact || {}), fromReport: !!(rep.charges && rep.charges.length) };
+  }
+  /** PDF field name → text for one defendant. */
+  function jeffcoValues(c, d, me, charges) {
+    const values = {};
+    Object.entries(D.JEFFCO_FIELDS).forEach(([k, field]) => { values[field] = k === 'caseNo' ? c.caseNo : k === 'defendant' ? d : String((me || {})[k] || '').trim(); });
+    (charges || []).slice(0, 8).forEach((v, i) => { values[`Charge ${i + 1}`] = String(v || '').trim(); });
+    return values;
+  }
+  function jeffcoFileName(c, d, several) {
+    const last = several ? ' - ' + (String(d || '').split(/[,\s]+/)[0] || 'defendant') : '';
+    return safeName(`${c.caseNo} DOCS_OTHER Jeffco Misdemeanor Intake Form${last}.pdf`);
+  }
+  /** After the forms were saved: remember the charges/contact choice and log it (type 'generate'). */
+  function recordJeffco(c, st, names) {
+    c.filing.misdForm = { charges: st.charges.slice(), contact: Object.assign({}, st.contact) };
+    const entry = { id: D.uid(), date: new Date().toISOString(), type: 'generate', label: 'Jeffco Misdemeanor Intake Form filled', file: names.join(', '), result: `${st.charges.filter(x => String(x || '').trim()).length} charge(s)` };
+    c.imports.push(entry);
+    return entry;
   }
 
   // ------------------------------------------------------------------ retained source files (proof of discovery)
@@ -484,7 +708,7 @@
   /** Counts for the strip on the Intake card. */
   function summary(c) {
     const s = D.caseStats(c);
-    const imports = (c.imports || []).filter(e => e.type !== 'generate');
+    const imports = (c.imports || []).filter(e => !D.NOT_IMPORTS.includes(e.type));
     const last = imports.map(e => String(e.date || '')).sort().pop() || '';
     return {
       items: s.items, disc: s.disc, discovered: s.discovered, stored: s.stored, awaiting: s.awaiting, todo: s.todo,
@@ -497,7 +721,10 @@
   return Object.freeze({
     SCHEMA, SHORT, IMPORT_ORDER, STORE_PREFIX, SOURCE_DIR,
     migrate, newItem, hist, setStatus, displayName, addProof, mergeEcomParts, byImportOrder, applyImport,
-    setOverride, groupList, moveGroup, markChecked,
+    setOverride, groupList, moveGroup, markChecked, setCheckNA, mergeDup,
+    filingSet, filingSummary, setFiling, setPerson, setReq, mailContacts, mailTemplates, editContact, editTemplate, mailDraft, recordEmail,
+    samePerson, prosReportMismatch, prosReportChanges, applyProsReport,
+    JEFFCO_ME, jeffcoStart, jeffcoValues, jeffcoFileName, recordJeffco,
     safeName, sourceFileName, allSources, findSource, sourceBySha, sourceRecord,
     storeKey, create, refreshFromViper, toIntake, fromIntakeEdit, lineState, autoValue, summary,
   });

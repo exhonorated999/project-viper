@@ -51,9 +51,9 @@ const SUPP_KEY = `rms:${CASE}.004`;
 const supps = c => c.items.filter(i => i.key === SUPP_KEY || i.meta.rmsKey === SUPP_KEY);
 
 // ==================================================================== store / constants
-t('store key is discoveryTracker_<caseId>; schema 6; import order lf < ecom < portal < qtel', () => {
+t('store key is discoveryTracker_<caseId>; schema 8; import order lf < ecom < portal < qtel', () => {
   eq(M.storeKey('c_1'), 'discoveryTracker_c_1');
-  eq(M.SCHEMA, 6); eq(M.SOURCE_DIR, 'Discovery Imports');
+  eq(M.SCHEMA, 8); eq(M.SOURCE_DIR, 'Discovery Imports');
   eq(['qtel', 'portal', 'lf', 'ecom'].map(type => ({ type })).sort(M.byImportOrder).map(x => x.type), ['lf', 'ecom', 'portal', 'qtel']);
   ok(Object.isFrozen(M));
 });
@@ -61,7 +61,8 @@ t('store key is discoveryTracker_<caseId>; schema 6; import order lf < ecom < po
 // ==================================================================== migrate / newItem / hist (app.js port)
 t('migrate fills every default the UI reads', () => {
   const c = M.migrate({ caseNo: CASE, items: [{ name: 'x', line: 'nonsense' }], officers: [{ last: 'Doe' }] });
-  eq([c.schema, c.status, c.daNotes, c.genPrefs], [6, 'open', '', { forms: ['I'], perDef: false, blankNA: true, pending: true }]);
+  eq([c.schema, c.status, c.daNotes, c.genPrefs], [8, 'open', '', { forms: ['I'], perDef: false, blankNA: true, pending: true }]);
+  eq(c.filing, { county: '', type: '', juvenile: false, unit: '', felony: null, evidence: { physical: null, digital: null }, people: {}, req: {}, notified: null, dispatchReq: null, m1: false, fromReport: null });
   const i = c.items[0];
   eq([i.line, i.cls, i.status, i.loc, i.dates, i.locked, i.meta], ['unsorted', 'disc', 'todo', {}, {}, {}, {}]);
   eq([c.officers[0].expected, c.officers[0].doneManual, c.officers[0].sentManual, c.officers[0].employeeId], [true, null, null, '']);
@@ -234,7 +235,7 @@ t('the same bytes imported twice keep one copy (by SHA-256)', () => {
 // ==================================================================== VIPER: create / refresh
 t('create: defendants from the checklist header plus case suspects (no duplicates); victims; supplements VIPER knows', () => {
   const c = fresh({ intake: IC.create({ defendants: 'hale, corey; Ruiz, Tom', agency: 'Typed PD' }) });
-  eq(c.caseNo, CASE); eq(c.schema, 6);
+  eq(c.caseNo, CASE); eq(c.schema, 8);
   eq(c.defendants, ['hale, corey', 'Ruiz, Tom']);
   eq(c.victims, ['Brandt, Oliver']);
   eq(c.agency, 'Typed PD');
@@ -368,6 +369,176 @@ t('summary: counts for the Intake card strip', () => {
   ok(s.lastImport.startsWith(TODAY.slice(0, 4)));
   c.imports.push({ id: 'g', type: 'generate', date: '2099-01-01T00:00:00Z' });
   eq(M.summary(c).imports, 1, 'generating a form is not an import');
+  c.imports.push({ id: 'e', type: 'email', date: '2099-01-01T00:00:00Z' }, { id: 'p', type: 'prosreport', date: '2099-01-01T00:00:00Z' });
+  eq(M.summary(c).imports, 1, 'an email draft or a Prosecution Report read is not an import');
+});
+
+// ==================================================================== v1.1.0 (migrations 7/8, Laserfiche refresh, filing)
+t('migrate schema < 7: a Laserfiche key saved with "SUPP DOCS" is re-keyed and the filed copy folds into it', () => {
+  const oldKey = `lf:${CASE} docs other x supp docs 75211`, newKey = `lf:${CASE} docs other x`;
+  ok(D.normKey(oldKey) === D.normKey(newKey), 'precondition: core treats them as one document');
+  const c = M.migrate({ schema: 6, caseNo: CASE, items: [
+    { name: `${CASE} Docs_Other X SUPP DOCS 75211`, line: 'other_docs', source: 'lf', key: oldKey, status: 'stored', loc: { lf: true }, dates: { stored: '2026-01-02' }, notes: 'mine', history: [{ d: '2026-01-02', m: 'Imported' }] },
+    { name: `${CASE} Docs_Other X`, line: 'other_docs', source: 'lf', key: newKey, status: 'discovered', loc: { lf: true, portal: true }, dates: { discovered: '2026-01-05' }, meta: { lfUploaded: 'Yes' }, history: [{ d: '2026-01-05', m: 'Imported' }] },
+  ] });
+  eq(c.items.length, 1);
+  const i = c.items[0];
+  eq([i.key, i.name, i.status, i.loc, i.dates, i.notes, i.meta.lfUploaded], [D.normKey(oldKey), `${CASE} Docs_Other X`, 'discovered', { lf: true, portal: true }, { stored: '2026-01-02', discovered: '2026-01-05' }, 'mine', 'Yes']);
+  ok(i.history.some(h => /Merged with a duplicate/.test(h.m)));
+  eq(c.schema, 8);
+});
+t('migrate schema < 8: Warrant Custody, jail logs and the misdemeanor intake form move into the packet; by-hand, E.com and summons stay', () => {
+  ['Docs_Other Warrant Custody', 'Docs_Other Jail Log', 'Docs_Other Misdemeanor Intake Form'].forEach((n, k) => ok(D.categorize(n) === ['pros_custody', 'pros_detention', 'pros_misd_intake'][k], 'precondition ' + n));
+  const it = (name, line, extra) => Object.assign({ name: `${CASE} ${name}`, line, source: 'lf' }, extra);
+  const c = M.migrate({ schema: 7, caseNo: CASE, items: [
+    it('Docs_Other Warrant Custody', 'search_warrants'), it('Docs_Other Jail Log', 'other_docs'), it('Docs_Other Misdemeanor Intake Form', 'other_docs'),
+    it('Docs_Other Warrant Custody 2', 'search_warrants', { locked: { line: true } }), it('Docs_Other Warrant Custody 3', 'search_warrants', { source: 'ecom' }),
+    it('Docs_Other Summons warrant custody', 'other_docs'),
+  ] });
+  eq(c.items.map(i => i.line), ['pros_custody', 'pros_detention', 'pros_misd_intake', 'search_warrants', 'search_warrants', 'other_docs']);
+  ok(/\(filing checklist\)/.test(c.items[0].history[0].m));
+  // a case already at schema 8 is not re-sorted
+  const d = M.migrate({ schema: 8, caseNo: CASE, items: [it('Docs_Other Warrant Custody', 'search_warrants')] });
+  eq(d.items[0].line, 'search_warrants');
+});
+t('migrate keeps filing details already saved and fills the evidence defaults', () => {
+  const c = M.migrate({ schema: 8, caseNo: CASE, filing: { county: 'jeffco', evidence: { digital: true }, req: { prints: 'na' } } });
+  eq([c.filing.county, c.filing.type, c.filing.evidence, c.filing.req], ['jeffco', '', { physical: null, digital: true }, { prints: 'na' }]);
+});
+t('Laserfiche re-import: "Uploaded to DA", path and pages refresh even when nothing else changed', () => {
+  const c = fresh();
+  imp(c, lf([lfRow(`${CASE} Docs_Other Witness map`, 'No')]));
+  const i = item(c, /Witness map/);
+  eq(i.meta.lfUploaded, 'No');
+  const r = imp(c, lf([lfRow(`${CASE} Docs_Other Witness map`, 'Yes', '\\Police Reports\\2026')]));
+  eq([i.meta.lfUploaded, i.meta.lfPath], ['Yes', '\\Police Reports\\2026']);
+  ok(i.history.some(h => h.m === 'Laserfiche “Uploaded to DA” No → Yes'));
+  ok(r.nUpd >= 1);
+  eq(i.status, 'stored', 'Laserfiche alone never marks Discovered');
+});
+t('Laserfiche re-import: an item still keyed with "SUPP DOCS" takes the filed key and name; a name set by hand stays', () => {
+  const c = fresh();
+  const mk = (n, locked) => { const x = M.newItem({ name: `${CASE} Docs_Other ${n} SUPP DOCS 75211`, line: 'other_docs', source: 'lf', key: `lf:${CASE} docs other ${n.toLowerCase()} supp docs 75211`, status: 'stored', loc: { lf: true } }); if (locked) { x.locked.name = true; x.name = 'Typed'; } c.items.push(x); return x; };
+  const a = mk('Map'), b = mk('Plan', true);
+  const p = lf([lfRow(`${CASE} Docs_Other Map`, 'No'), lfRow(`${CASE} Docs_Other Plan`, 'No')]);
+  const keys = p.records.map(r => r.key);
+  ok(keys[0] !== a.key && D.normKey(a.key) === keys[0], 'precondition: the old key differs only by the suffix');
+  imp(c, p);
+  eq(c.items.length, 2, 'no second copy');
+  eq([a.key, a.name, b.key, b.name], [keys[0], `${CASE} Docs_Other Map`, keys[1], 'Typed']);
+  ok(a.history.some(h => /^Renamed in Laserfiche/.test(h.m)));
+});
+t('setCheckNA: Qtel / Evidence.com Not applicable by hand, undo; RMS never', () => {
+  const c = fresh();
+  M.setCheckNA(c, 'qtel', true); eq(c.checks.qtel.na, TODAY);
+  ok(!D.staleChecks(c).includes('qtel'));
+  M.setCheckNA(c, 'qtel', false); ok(!('na' in c.checks.qtel));
+  M.setCheckNA(c, 'rms', true); ok(!(c.checks.rms || {}).na);
+});
+t('filing details: setFiling / setPerson / setReq, and the one-line summary', () => {
+  const c = fresh();
+  ok(!M.filingSet(c));
+  M.setFiling(c, 'county', 'adams'); M.setFiling(c, 'type', 'return'); M.setFiling(c, 'juvenile', true); M.setFiling(c, 'unit', 'cvu');
+  M.setFiling(c, 'physical', 'no'); M.setFiling(c, 'digital', 'yes'); M.setFiling(c, 'm1', 1); M.setFiling(c, 'bogus', 'x');
+  ok(M.filingSet(c));
+  eq([c.filing.juvenile, c.filing.evidence, c.filing.m1, 'bogus' in c.filing], [true, { physical: false, digital: true }, true, false]);
+  eq(M.filingSummary(c), 'Adams (17th JD) · Return (in custody) · Juvenile · CVU');
+  M.setFiling(c, 'digital', ''); eq(c.filing.evidence.digital, null);
+  M.setPerson(c, 'Hale, Corey', 'dob', '2009-02-03'); M.setPerson(c, 'Hale, Corey', 'school', '  North HS '); M.setPerson(c, 'Hale, Corey', 'ssn', '1');
+  eq(c.filing.people, { 'Hale, Corey': { dob: '2009-02-03', school: 'North HS' } });
+  M.setReq(c, 'prints', 'na'); M.setReq(c, 'custody', 'done'); M.setReq(c, 'x', 'bogus');
+  eq(c.filing.req, { prints: 'na', custody: 'done' });
+  eq(D.filingRequirements(c).find(r => r.id === 'prints').state, 'na');
+  M.setReq(c, 'prints', ''); eq(c.filing.req, { custody: 'done' });
+});
+t('contacts: VIPER ships every contact blank (labels only); saved names/addresses win; a value equal to the default is dropped', () => {
+  const keys = Object.keys(D.DEFAULT_CONTACTS);
+  eq(keys.length, 10);
+  ok(keys.every(k => D.DEFAULT_CONTACTS[k].label && D.DEFAULT_CONTACTS[k].name === '' && D.DEFAULT_CONTACTS[k].to === ''), 'no real names or addresses in the repo');
+  let s = M.editContact(null, 'adams_felony', 'to', ' intake@example.gov ');
+  s = M.editContact(s, 'adams_felony', 'name', 'A. Person');
+  eq(s.contacts, { adams_felony: { name: 'A. Person', to: 'intake@example.gov' } });
+  eq([M.mailContacts(s).adams_felony.to, M.mailContacts(s).adams_felony.label, M.mailContacts(s).dispatch.to], ['intake@example.gov', D.DEFAULT_CONTACTS.adams_felony.label, '']);
+  s = M.editContact(s, 'adams_felony', 'to', ''); s = M.editContact(s, 'adams_felony', 'name', '');
+  eq(s.contacts, {}, 'back to the default = nothing saved');
+  eq(M.editContact(s, 'nobody', 'to', 'x@example.gov').contacts, {});
+  s = M.editTemplate(s, 'dispatchSubject', 'CAD {case}'); eq(M.mailTemplates(s).dispatchSubject, 'CAD {case}');
+  s = M.editTemplate(s, 'dispatchSubject', D.DEFAULT_TEMPLATES.dispatchSubject); eq(s.templates, {});
+});
+t('mail drafts: the DA plan uses saved addresses and says what is missing; Dispatch adds the M-1 note; recordEmail logs a non-import', () => {
+  const c = fresh();
+  eq(M.mailDraft(c, 'da', null).plan.mode, 'unknown');
+  M.setFiling(c, 'county', 'adams'); M.setFiling(c, 'type', 'return');
+  let r = M.mailDraft(c, 'da', null);
+  eq([r.plan.key, r.plan.purpose, r.m.to], ['adams_felony', 'appointment', '']);
+  ok(r.plan.need.includes('DOB'));
+  r = M.mailDraft(c, 'da', M.editContact(null, 'adams_felony', 'to', 'intake@example.gov'));
+  eq(r.m.to, 'intake@example.gov'); ok(r.m.subject.includes(CASE) && r.m.body.includes('Corey Hale'));
+  M.setFiling(c, 'county', 'jeffco'); M.setFiling(c, 'type', 'fwarrant');
+  r = M.mailDraft(c, 'da', null); eq([r.plan.mode, r.m], ['none', null]);
+  let d = M.mailDraft(c, 'dispatch', M.editContact(null, 'dispatch', 'to', 'cad@example.gov')).m;
+  eq([d.to, d.subject], ['cad@example.gov', CASE]); ok(!/M-1/.test(d.body));
+  M.setFiling(c, 'm1', true);
+  d = M.mailDraft(c, 'dispatch', null).m; ok(/M-1 \(mental health hold\)/.test(d.body) && /Thank you,$/.test(d.body) && d.body.split('Thank you').length === 2);
+  const e = M.recordEmail(c, 'dispatch', 'cad@example.gov');
+  eq([c.filing.dispatchReq, e.type, e.result, c.filing.notified], [{ date: TODAY, to: 'cad@example.gov' }, 'email', 'To cad@example.gov', null]);
+  M.recordEmail(c, 'da', 'x@example.gov'); eq(c.filing.notified.to, 'x@example.gov');
+  eq(M.summary(c).imports, 0);
+});
+// A parsed Prosecution Report (synthetic; shape of D.parseProsReportPages)
+const rep = o => Object.assign({ type: 'prosreport', label: 'Prosecution Report', records: [], fileName: 'pr.pdf', caseNo: CASE, filingTypeRaw: 'Return', filingDate: '2026-03-02', officer: 'Doe, Jane',
+  county: 'adams', countyName: 'Adams', ftype: 'return', felony: true, misdemeanor: false, occurred: '2026-03-01', defendant: { name: 'Hale, Corey James', dob: '1990-04-05', age: 35 },
+  juvenile: false, ageAtOffense: 35, charges: [{ statute: '18-3-203', desc: 'Assault 2', cls: 'Felony/F4', dv: true }], victims: [{ name: 'Brandt, Oliver', dob: '' }, { name: 'Stone, Ada', dob: '' }],
+  witnesses: [], evidenceText: 'No custodial items.', evidence: { physical: false, digital: null }, suggestUnit: '' }, o);
+t('samePerson: last name plus agreeing first names, either name order', () => {
+  ok(M.samePerson('Hale, Corey', 'Hale, Corey James')); ok(M.samePerson('Hale, Corey', 'Corey Hale')); ok(M.samePerson('Hale, C', 'hale, corey'));
+  ok(!M.samePerson('Hale, Corey', 'Hale, Dana')); ok(!M.samePerson('Hale, Corey', 'Hall, Corey')); ok(!M.samePerson('', ''));
+});
+t('Prosecution Report: shows what changes, then fills the filing, DOB and victims; never adds an item or marks anything Discovered', () => {
+  const c = fresh();
+  imp(c, portal([`${CASE} Docs_Other Witness map.pdf 12/22/2025`]));
+  const before = JSON.stringify(c.items);
+  eq(M.prosReportMismatch(c, [rep()]), []);
+  eq(M.prosReportChanges(c, [rep()]), [['County', '', 'Adams (17th JD)'], ['Filing type', '', 'Return (in custody)'], ['Physical evidence (Qtel)', 'Not stated', 'No'], ['DOB · Hale, Corey James', '', D.fmtDate('1990-04-05')], ['Victims', '', 'Stone, Ada']]);
+  const e = M.applyProsReport(c, [rep()], [{ id: 'f1', name: 'pr.pdf', sha: 'abc' }]);
+  eq([c.filing.county, c.filing.type, c.filing.juvenile, c.filing.felony, c.filing.evidence], ['adams', 'return', false, true, { physical: false, digital: null }]);
+  eq(c.defendants, ['Hale, Corey'], 'the same person is not added twice');
+  eq(c.filing.people, { 'Hale, Corey': { dob: '1990-04-05' } });
+  eq(c.victims, ['Brandt, Oliver', 'Stone, Ada']);
+  eq([c.filing.fromReport.officer, c.filing.fromReport.charges.length, c.filing.fromReport.date], ['Doe, Jane', 1, TODAY]);
+  eq([e.type, e.label, e.result, e.files.length], ['prosreport', 'Prosecution Report read', 'Filled in 5 details', 1]);
+  eq(JSON.stringify(c.items), before, 'items untouched');
+  eq(M.prosReportChanges(c, [rep()]), [], 'already matches');
+  eq(M.applyProsReport(c, [rep()], []).result, 'Already matched');
+  eq(M.findSource(c, 'f1').sha, 'abc', 'the report file is kept as a source');
+});
+t('Prosecution Report: one per defendant; a new defendant is added; another case number is flagged; "not stated" never clears', () => {
+  const c = fresh();
+  M.setFiling(c, 'digital', 'yes');
+  M.applyProsReport(c, [rep(), rep({ defendant: { name: 'Ruiz, Tom', dob: '' }, victims: [] })], []);
+  eq(c.defendants, ['Hale, Corey', 'Ruiz, Tom']);
+  eq(c.filing.evidence.digital, true, 'the report not stating it leaves it alone');
+  eq(M.prosReportMismatch(c, [rep({ caseNo: '202500999' }), rep()]).length, 1);
+  const j = fresh(); M.applyProsReport(j, [rep({ ageAtOffense: 16, juvenile: true, ftype: '', county: '' })], []);
+  eq([j.filing.juvenile, j.filing.county, j.filing.type], [true, '', '']);
+});
+t('Jeffco form: starts from remembered details and the report\'s charges (8 lines; extras listed); values per defendant; file name', () => {
+  const c = fresh();
+  const ch = n => Array.from({ length: n }, (_, k) => ({ statute: `18-3-20${k}`, desc: `Charge ${k}`, cls: 'Misdemeanor/M1', dv: k === 0 }));
+  M.applyProsReport(c, [rep({ charges: ch(10) })], []);
+  let s = M.jeffcoStart(c, null);
+  eq([s.me.officer, s.charges.length, s.charges[0], s.extra.length, s.fromReport, s.contact], ['Doe, Jane', 8, '18-3-200 Charge 0 (M1, DV)', 2, true, { yes: true, phone: false, email: true }]);
+  s = M.jeffcoStart(c, { officer: 'Me 99', phone: '555-0100' });
+  eq([s.me.officer, s.me.phone, s.me.alt2Email], ['Me 99', '555-0100', '']);
+  const v = M.jeffcoValues(c, 'Hale, Corey', s.me, s.charges);
+  eq([v['Agency Case Number'], v['Defendant Name'], v['Detective'], v['Phone Number'], v['Charge 8'], v['Charge 9']], [CASE, 'Hale, Corey', 'Me 99', '555-0100', '18-3-207 Charge 7 (M1)', undefined]);
+  eq(Object.keys(v).length, Object.keys(D.JEFFCO_FIELDS).length + 8);
+  eq([M.jeffcoFileName(c, 'Hale, Corey', false), M.jeffcoFileName(c, 'Hale, Corey', true)], [`${CASE} DOCS_OTHER Jeffco Misdemeanor Intake Form.pdf`, `${CASE} DOCS_OTHER Jeffco Misdemeanor Intake Form - Hale.pdf`]);
+  s.charges = ['A', '', 'B', '', '', '', '', '']; s.contact = { yes: false, phone: false, email: false };
+  const e = M.recordJeffco(c, s, ['a.pdf']);
+  eq([e.type, e.result, c.filing.misdForm.contact.yes], ['generate', '2 charge(s)', false]);
+  eq(M.jeffcoStart(c, null).charges.slice(0, 3), ['A', '', 'B'], 'the last charges typed win over the report');
+  eq(M.summary(c).imports, 0);
 });
 
 // ==================================================================== ground rules

@@ -128,7 +128,7 @@
                     </span>
                 </div>
                 <div data-dt-drop class="dt-drop mt-2 rounded-lg border border-dashed border-gray-600 px-3 py-3 text-xs text-gray-400 flex flex-wrap items-center gap-2">
-                    <span class="flex-1">Drop an Evidence.com or Laserfiche CSV, a DA Portal email or attachment-list PDF, or a Qtel PE List PDF here. You review every change before it is applied; the file is kept in the case folder.</span>
+                    <span class="flex-1">Drop the Prosecution Report PDF, an Evidence.com or Laserfiche CSV, a DA Portal email or attachment-list PDF, or a Qtel PE List PDF here. You review every change before it is applied; the file is kept in the case folder.</span>
                     <button type="button" data-dt-act="choose" class="${BTN} bg-gray-700/40 text-gray-200 border-gray-600 hover:bg-gray-700/70">Choose files…</button>
                     <input type="file" data-dt-file multiple accept="${DT_ACCEPT}" class="hidden">
                 </div>

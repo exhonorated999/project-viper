@@ -50,7 +50,7 @@ function readCaseFile(cn, sub, name) {
   if (isEnc(raw)) { if (!SEC.unlocked) throw new Error('File is encrypted; unlock Field Security to view.'); return dec(raw); }
   return raw;
 }
-const audits = [], opened = [], shown = [];
+const audits = [], opened = [], shown = [], mailed = [];
 let dialogAnswer = null;
 const handlers = {};
 const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
@@ -58,7 +58,7 @@ const api = X.registerDiscoveryTrackerIpc(ipcMain, {
   safeCaseNumber: s => (typeof s === 'string' && s.trim() && !/[\\/]|\.\./.test(s) ? s.trim() : null),
   casesDir: () => CASES, writeCaseFile, readCaseFile,
   locked: () => SEC.enabled && !SEC.unlocked,
-  shell: { openPath: async p => { opened.push(p); return ''; }, showItemInFolder: p => shown.push(p) },
+  shell: { openPath: async p => { opened.push(p); return ''; }, showItemInFolder: p => shown.push(p), openExternal: async u => { mailed.push(u); } },
   dialog: {
     showSaveDialog: async () => dialogAnswer || { canceled: true },
     showOpenDialog: async () => dialogAnswer || { canceled: true },
@@ -245,11 +245,88 @@ const rec = (o) => Object.assign({ id: 'abcd1234', name: 'Evidence export.csv', 
     eq((await call({ op: 'generate', caseNumber: '', mode: 'case', docs: [{ form: 'I' }] })).error, 'Open a case first');
   });
 
-  await t('openForm opens a generated .docx from Forms as a temp copy; only .docx names', async () => {
+  await t('openForm opens a generated .docx or .pdf from Forms as a temp copy; other names refused', async () => {
     const r = await call({ op: 'openForm', caseNumber: CASE, fileName: `${CASE} DOCS_OTHER Discovery Checklist Intake.docx` });
     ok(r.success, r.error); ok(opened[opened.length - 1].startsWith(TEMP));
-    ok(/Unknown checklist file/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'x.pdf' })).error));
+    ok(/Unknown checklist file/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'x.txt' })).error));
+    ok(/Unknown checklist file/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: '../x.pdf' })).error));
     ok(/no longer/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'gone.docx' })).error));
+    ok(/no longer/.test((await call({ op: 'openForm', caseNumber: CASE, fileName: 'gone.pdf' })).error));
+  });
+
+  // ---- the Jeffco Misdemeanor Intake Form (fillable PDF, v1.1.0)
+  const { PDFDocument } = require('pdf-lib');
+  const tplJ = fs.readFileSync(path.join(__dirname, '..', 'assets', 'forms', X.TEMPLATES.J));
+  const jc = { caseNo: CASE };
+  const jme = { officer: 'Officer Test #123', phone: '555-0100', email: 'officer@example.gov', supName: 'Sgt. Sample', supEmail: 'sgt@example.gov' };
+  const longCharge = '18-3-203(1)(b) Assault in the Second Degree - Intent to Cause Bodily Injury With a Deadly Weapon, Victim Over 70 (F4, DV, crime of violence, at-risk adult sentence enhancer)';
+  const jcharges = ['18-3-208 Reckless Endangerment (M2, DV)', longCharge, 'Smart “quotes” and – dash ’ Ω', '', '', '', '', ''];
+  const daSize = f => { const m = /([\d.]+)\s+Tf/.exec(f.acroField.getDefaultAppearance() || ''); return m ? +m[1] : NaN; };
+
+  await t('Jeffco template: every field the core names exists (text, radio Group1 YES/NO, two checkboxes)', async () => {
+    const form = (await PDFDocument.load(tplJ)).getForm();
+    Object.values(D.JEFFCO_FIELDS).concat([1, 2, 3, 4, 5, 6, 7, 8].map(i => `Charge ${i}`)).forEach(n => ok(form.getTextField(n), n));
+    eq(form.getRadioGroup('Group1').getOptions(), ['YES', 'NO']);
+    ok(form.getCheckBox('phone above 1') && form.getCheckBox('email above 1'));
+  });
+
+  await t('fillJeffcoPdf: values written, sized to fit (4–12 pt), WinAnsi-safe, contact boxes, still fillable', async () => {
+    const values = M.jeffcoValues(jc, 'ROE, RICHARD', jme, jcharges);
+    const r = await X.fillJeffcoPdf(tplJ, values, { yes: true, phone: false, email: true });
+    eq(r.unmapped, []);
+    const doc = await PDFDocument.load(r.bytes), form = doc.getForm();
+    eq(form.getFields().length, (await PDFDocument.load(tplJ)).getForm().getFields().length, 'not flattened');
+    eq(form.getTextField('Agency Case Number').getText(), CASE);
+    eq(form.getTextField('Defendant Name').getText(), 'ROE, RICHARD');
+    eq(form.getTextField('Detective').getText(), 'Officer Test #123');
+    eq(form.getTextField('Charge 1').getText(), '18-3-208 Reckless Endangerment (M2, DV)');
+    eq(form.getTextField('Charge 3').getText(), 'Smart "quotes" and - dash \' ?');
+    eq(form.getTextField('Charge 4').getText() || '', '');
+    const s1 = daSize(form.getTextField('Charge 1')), s2 = daSize(form.getTextField('Charge 2'));
+    ok(s1 === 12, 'short charge at 12 pt: ' + s1); ok(s2 < 12 && s2 >= 4, 'long charge shrunk: ' + s2);
+    ok(daSize(form.getTextField('Supervisor Email')) <= 12);
+    eq(form.getRadioGroup('Group1').getSelected(), 'YES');
+    eq(form.getCheckBox('phone above 1').isChecked(), false); eq(form.getCheckBox('email above 1').isChecked(), true);
+    const no = await PDFDocument.load((await X.fillJeffcoPdf(tplJ, values, { yes: false, phone: true, email: true })).bytes);
+    eq(no.getForm().getRadioGroup('Group1').getSelected(), 'NO');
+    eq(no.getForm().getCheckBox('phone above 1').isChecked(), false, 'No → neither box'); eq(no.getForm().getCheckBox('email above 1').isChecked(), false);
+    const bad = await X.fillJeffcoPdf(tplJ, { 'Not A Field': 'x', 'Detective': 'y' }, {});
+    eq(bad.unmapped, ['Not A Field']);
+  });
+
+  await t('generate J → Forms .pdf (one per defendant), SHA of the bytes written, audited; open is a temp copy', async () => {
+    const docs = ['ROE, RICHARD', 'DOE, JANE'].map(d => ({ form: 'J', fileName: M.jeffcoFileName(jc, d, true), pdf: { values: M.jeffcoValues(jc, d, jme, jcharges), contact: { yes: true, email: true } } }));
+    const r = await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs });
+    ok(r.success, r.error); eq(r.files.length, 2);
+    eq(r.files.map(f => f.fileName), [`${CASE} DOCS_OTHER Jeffco Misdemeanor Intake Form - ROE.pdf`, `${CASE} DOCS_OTHER Jeffco Misdemeanor Intake Form - DOE.pdf`]);
+    for (const f of r.files) {
+      const b = fs.readFileSync(path.join(CASES, CASE, 'Forms', f.fileName));
+      eq(sha(b), f.sha); eq(b.subarray(0, 5).toString(), '%PDF-');
+    }
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_GENERATED'); eq(a.data.files.length, 2);
+    const o = await call({ op: 'openForm', caseNumber: CASE, fileName: r.files[0].fileName });
+    ok(o.success, o.error); ok(opened[opened.length - 1].startsWith(TEMP));
+    const n = audits.length;
+    const t2 = await call({ op: 'generate', caseNumber: CASE, mode: 'open', docs: [{ form: 'J', fileName: 'Look', pdf: {} }] });
+    ok(t2.success, t2.error); eq(t2.files[0].fileName, 'Look.pdf'); eq(audits.length, n, 'a look is not an export');
+  });
+
+  await t('openMail: only mailto: drafts reach the mail program; nothing else opens', async () => {
+    const url = D.mailtoUrl({ to: 'a@example.gov; b@example.gov', subject: CASE, body: 'Line 1\nLine 2' });
+    const r = await call({ op: 'openMail', caseNumber: CASE, kind: 'dispatch', url });
+    ok(r.success && r.opened, r.error); eq(mailed[mailed.length - 1], url);
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_EMAIL_OPENED'); eq(a.data.case_number, CASE); eq(a.data.kind, 'dispatch'); eq(a.data.to, 'a@example.gov;b@example.gov');
+    ok(!JSON.stringify(a.data).includes('Line 1'), 'the draft text is not logged');
+    const n = mailed.length, na = audits.length;
+    for (const bad of ['https://example.gov', 'file:///C:/x', 'javascript:alert(1)', 'mailto:a@example.gov\nx', 42, null, 'mailto:' + 'x'.repeat(40000)]) {
+      ok(/not an email draft/.test((await call({ op: 'openMail', url: bad })).error), String(bad).slice(0, 30));
+    }
+    eq(mailed.length, n, 'nothing else opened'); eq(audits.length, na, 'refused drafts are not logged');
+  });
+
+  await t('winAnsiText / formName', async () => {
+    eq(X.winAnsiText('a\u2019b\u201Cc\u201D\u2014d\u2026\u00A0é\u03A9', new Set([...'abcd\'"-. é'].map(c => c.codePointAt(0)))), 'a\'b"c"-d... é?');
+    eq(X.formName('a:b', '.pdf', 'F'), 'a_b.pdf'); eq(X.formName('', '.pdf', 'F'), 'F.pdf'); eq(X.formName('x.PDF', '.pdf', 'F'), 'x.pdf');
   });
 
   await t('docxName / cleanFileName', async () => {

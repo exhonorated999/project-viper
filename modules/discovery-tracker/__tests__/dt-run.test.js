@@ -1,8 +1,10 @@
 /* Discovery Tracker behaviour tests. Run:  node modules/discovery-tracker/__tests__/dt-run.test.js   (Node 16+, no packages)
  *
  * Every test is a rule the detective decided, with the reason. All names and numbers are made up.
- * Vendored from the Discovery Tracker handoff (tests/run.js). Only the two require paths below
- * changed, to point at VIPER's unchanged copies (dt-core.js = src/core.js, dt-viper-adapter.js = viper/viper-adapter.js).
+ * Vendored from the Discovery Tracker v1.1.0 pack (tests/run.js). Only the two require paths below
+ * changed, to point at VIPER's copies (dt-core.js = src/core.js, dt-viper-adapter.js = viper/viper-adapter.js).
+ * dt-core.js differs from src/core.js only in DEFAULT_CONTACTS: names and addresses are blank (real staff
+ * contacts stay out of the repo; users enter them in the Contacts window).
  */
 'use strict';
 const path = require('path');
@@ -272,6 +274,61 @@ t('VIPER: a hand-filled intakeChecklist round-trips through Discovery Tracker un
   const c = blankCase({ lineOverrides: V.overridesFromViperIntake(ic) });
   const out = V.toViperIntake(D, c, ic);
   eq([out.checks.caseSummary, out.statuses.forensicInterview, out.statuses.photos.status], [true, { status: 'requested', detail: 'CAC 1/5' }, 'in_file']);
+});
+
+// ==================================================================== added since the first handoff (v1.0.6 to v1.1.0)
+const mk = (line, status, extra) => Object.assign({ id: 'n' + (++idn), name: line, line, cls: 'disc', status: status || 'discovered', loc: { portal: true }, meta: {}, dates: {}, locked: {}, history: [] }, extra);
+const filed = (filing, extra) => blankCase(Object.assign({ defendants: ['Testerman, Jordan'], filing: Object.assign({ evidence: {}, people: {}, req: {} }, filing) }, extra));
+const reqIds = c => D.filingRequirements(c).map(r => r.id);
+
+t('v1.0.6: a Laserfiche key saved with "SUPP DOCS" still matches after Records files the document without it', () => {
+  const c = blankCase({ items: [mk('other_docs', 'stored', { name: `${CASE} Docs_Other X SUPP DOCS 75211`, key: `lf:${CASE} docs other x supp docs 75211`, source: 'lf', loc: { lf: true } })] });
+  const d = D.diffImport(c, D.parseLF(`Name\tTemplate Name\tUploaded to DA\tPath\n${CASE} Docs_Other X\tPD Case Reports\tYes\t\\Police Reports\\2025\n`));
+  eq([d.changes.filter(x => x.kind === 'new').length, d.missing.length, d.matched.length], [0, 0, 1]);
+});
+t('v1.0.7: the packet alone does not check the Prosecution Report line; the report itself does; a hand override wins', () => {
+  const c = blankCase({ items: [mk('pros_custody'), mk('pros_prints')] });
+  eq(D.computeLine(c, 'pros_report').value, false);
+  c.items.push(mk('pros_report')); eq(D.computeLine(c, 'pros_report').value, true);
+  c.lineOverrides.pros_report = { value: false }; eq(D.computeLine(c, 'pros_report').value, false);
+});
+t('v1.1.0: the Prosecution Report\'s Evidence statement is read as yes / no / not stated', () => {
+  eq(D.evidenceFlags('See attached evidence list of custodial items (there is digital evidence in evidence.com also)'), { physical: true, digital: true });
+  eq(D.evidenceFlags('No custodial items. No digital evidence.'), { physical: false, digital: false });
+  eq(D.evidenceFlags('None'), { physical: false, digital: false });
+  eq(D.evidenceFlags(''), { physical: null, digital: null });
+});
+t('v1.1.0: age is taken on the day of the offense', () => {
+  eq([D.ageOn('2008-06-15', '2026-06-14'), D.ageOn('2008-06-15', '2026-06-15')], [17, 18]);
+});
+t('v1.1.0: "Not applicable" checks: by hand, or because the report says there is none, until such evidence turns up. RMS always applies', () => {
+  const c = filed({ evidence: { physical: false, digital: null } });
+  eq(D.staleChecks(c), ['rms', 'ecom']);
+  c.checks.ecom = { na: '2026-01-01' }; eq(D.staleChecks(c), ['rms']);
+  c.items.push(mk('pe_items', 'stored', { loc: { qtel: true } })); eq(D.staleChecks(c), ['qtel', 'rms']);
+});
+t('v1.1.0: requirements follow the filing type and county', () => {
+  const ret = reqIds(filed({ county: 'adams', type: 'return' })), mw = reqIds(filed({ county: 'jeffco', type: 'mwarrant' })), jf = reqIds(filed({ county: 'jeffco', type: 'fwarrant' }));
+  ok(['custody', 'affidavit', 'prints', 'jail_log'].every(x => ret.includes(x)) && !ret.includes('summons') && !ret.includes('dnd'));
+  ok(mw.includes('summons') && mw.includes('misd_intake') && !mw.includes('prints') && !mw.includes('dnd'));
+  ok(jf.includes('dnd') && !jf.includes('misd_intake') && !jf.includes('summons'));
+  ok(!reqIds(filed({ county: 'adams', type: 'mwarrant', juvenile: true })).includes('summons'), 'no summons for juveniles');
+});
+t('v1.1.0: a requirement marked by hand wins', () => {
+  const r = D.filingRequirements(filed({ county: 'adams', type: 'return', req: { prints: 'na' } })).find(x => x.id === 'prints');
+  eq([r.state, r.auto, r.manual], ['na', 'missing', true]);
+});
+t('v1.1.0: who to notify, by county, type, unit and juvenile', () => {
+  const k = f => { const p = D.notifyPlan(filed(f)); return p.mode === 'email' ? p.key + ':' + p.purpose : p.mode; };
+  eq([k({ county: 'adams', type: 'return' }), k({ county: 'adams', type: 'mwarrant' }), k({ county: 'adams', type: 'fwarrant', unit: 'svu' }), k({ county: 'jeffco', type: 'return' }), k({ county: 'jeffco', type: 'fwarrant' }), k({ county: 'jeffco', type: 'fwarrant', unit: 'cvu' }), k({ county: 'adams', type: 'return', juvenile: true, unit: 'cvu' }), k({})],
+    ['adams_felony:appointment', 'adams_misdwarrant:notify', 'adams_svu:appointment', 'jeffco_intake:appointment', 'none', 'jeffco_cvu:notify', 'adams_juvenile:notify', 'unknown']);
+});
+t('v1.1.0: an edited contact is used instead of the built-in one', () => {
+  eq(D.notifyPlan(filed({ county: 'adams', type: 'return' }), { adams_felony: { to: 'new@example.gov' } }).to, 'new@example.gov');
+  eq(D.dispatchEmail({ caseNo: CASE }, { dispatch: { to: 'd@example.gov' } }).to, 'd@example.gov');
+});
+t('v1.1.0: charge lines for the Jeffco form give statute, description, class and DV', () => {
+  eq(D.chargeLine({ statute: '18-9-111', desc: 'Harassment', cls: 'Misdemeanor/M1', dv: true }), '18-9-111 Harassment (M1, DV)');
 });
 
 // ====================================================================

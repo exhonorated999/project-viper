@@ -13,9 +13,11 @@
  *   op 'readSource'  { caseNumber, fileName, sha } → { dataBase64, size }
  *   op 'openSource'  { caseNumber, fileName, sha, name, action: 'open'|'show'|'saveAs' }
  *   op 'generate'    { caseNumber, mode: 'case'|'folder'|'open',
- *                      docs: [{ form: 'I'|'F', fileName, fill: {values, notes, header} }] }
+ *                      docs: [{ form: 'I'|'F', fileName, fill: {values, notes, header} }
+ *                           | { form: 'J', fileName, pdf: {values: {field: text}, contact: {yes, phone, email}} }] }
  *                    → { files: [{ fileName, sha, size, mapped, unmapped }] }
- *   op 'openForm'    { caseNumber, fileName, action: 'open'|'show' }  (a generated .docx in Forms)
+ *   op 'openForm'    { caseNumber, fileName, action: 'open'|'show' }  (a generated .docx / .pdf in Forms)
+ *   op 'openMail'    { url: 'mailto:…' }  hands a draft to the default mail program. Nothing is sent.
  *
  * The SHA-256 is always of the plaintext. A saved copy whose bytes no longer
  * match the SHA-256 recorded at import is never handed back as if it were the
@@ -29,9 +31,11 @@ const FORMS_DIR = 'Forms';
 const TEMPLATES = Object.freeze({
     I: 'Intake Discovery Checklist- FINAL_.docx',
     F: 'FCU Intake Discovery Checklist.docx',
+    J: 'Jeffco Misdemeanor Intake Form.pdf',
 });
 const MAX_SOURCE_BYTES = 200 * 1024 * 1024;
 const MAX_DOCS = 40;
+const MAX_MAILTO = 32000;
 
 const sha256 = (buf) => nodeCrypto.createHash('sha256').update(buf).digest('hex');
 
@@ -45,10 +49,65 @@ function cleanFileName(s, ext) {
 
 // "<case#> DOCS_OTHER Discovery Checklist Intake.docx" — what generateDocs names it, made filesystem-safe.
 function docxName(s) {
+    return formName(s, '.docx', 'Discovery Checklist');
+}
+function formName(s, ext, fallback) {
     const v = String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').replace(/[. ]+$/, '');
-    if (!v) return 'Discovery Checklist.docx';
-    const stem = v.replace(/\.docx$/i, '').slice(0, 180);
-    return stem + '.docx';
+    if (!v) return fallback + ext;
+    const stem = (v.toLowerCase().endsWith(ext) ? v.slice(0, -ext.length) : v).slice(0, 180);
+    return stem + ext;
+}
+
+// Text the form's Helvetica (WinAnsi) can draw: typographic quotes/dashes become plain ones, anything else '?'.
+function winAnsiText(s, charSet) {
+    const t = String(s == null ? '' : s).replace(/[\r\n\t]+/g, ' ')
+        .replace(/[\u2018\u2019\u201B\u2032]/g, "'").replace(/[\u201C\u201D\u201F\u2033]/g, '"')
+        .replace(/[\u2010-\u2015\u2212]/g, '-').replace(/\u2026/g, '...').replace(/[\u00A0\u2000-\u200B\u202F]/g, ' ');
+    return [...t].map(ch => (charSet.has(ch.codePointAt(0)) ? ch : '?')).join('');
+}
+
+/**
+ * Fill the fillable Jeffco Misdemeanor Intake Form. Stays fillable (not flattened) so the
+ * officer can still correct it. Each text is sized to fit its box (12 pt at most, 4 pt at least),
+ * as the handoff's fitPdfFieldText does. contact: {yes, phone, email} → radio "Group1" YES/NO and
+ * the "phone above 1" / "email above 1" boxes.
+ */
+async function fillJeffcoPdf(templateBytes, values, contact, deps) {
+    const PDFLib = (deps && deps.PDFLib) || require('pdf-lib');
+    const { PDFDocument, StandardFonts, PDFTextField, PDFRadioGroup, PDFCheckBox } = PDFLib;
+    const doc = await PDFDocument.load(templateBytes);
+    const form = doc.getForm();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const charSet = new Set(font.getCharacterSet());
+    const byName = new Map(form.getFields().map(f => [f.getName(), f]));
+    const mapped = [], unmapped = [];
+    const v = values && typeof values === 'object' ? values : {};
+    for (const name of Object.keys(v)) {
+        const text = winAnsiText(v[name], charSet).trim().slice(0, 500);
+        const field = byName.get(name);
+        if (!(field instanceof PDFTextField)) { if (text) unmapped.push(name); continue; }
+        // Some of the form's boxes carry no default appearance; give them the same one the
+        // Charge boxes use so a size can be set (and viewers can redraw them).
+        if (!field.acroField.getDefaultAppearance()) field.acroField.setDefaultAppearance('/Helv 0 Tf 0 g');
+        if (!text) { field.setText(''); continue; }
+        const w = field.acroField.getWidgets()[0];
+        const width = w ? w.getRectangle().width : 144;
+        const w1 = font.widthOfTextAtSize(text, 1);
+        const size = Math.max(4, Math.floor(Math.min(12, w1 ? (width - 4) / w1 : 12) * 100) / 100);
+        field.setFontSize(size);
+        field.setText(text);
+        mapped.push(name);
+    }
+    const ct = contact && typeof contact === 'object' ? contact : {};
+    const g = byName.get('Group1');
+    if (g instanceof PDFRadioGroup) { g.select(ct.yes ? 'YES' : 'NO'); mapped.push('Group1'); } else unmapped.push('Group1');
+    for (const [name, on] of [['phone above 1', !!(ct.yes && ct.phone)], ['email above 1', !!(ct.yes && ct.email)]]) {
+        const b = byName.get(name);
+        if (b instanceof PDFCheckBox) { if (on) b.check(); else b.uncheck(); mapped.push(name); } else unmapped.push(name);
+    }
+    form.updateFieldAppearances(font);
+    const bytes = Buffer.from(await doc.save({ updateFieldAppearances: false }));
+    return { bytes, mapped: mapped.length, unmapped };
 }
 
 /**
@@ -205,18 +264,26 @@ function createDiscoveryTrackerApi(deps) {
         const cn = mode === 'case' ? needCase(r.caseNumber) : (deps.safeCaseNumber && deps.safeCaseNumber(r.caseNumber)) || null;
         if (mode !== 'folder') needUnlocked('the checklist is saved encrypted with the case');
         const tpl = {};
-        const built = docs.map((d) => {
-            const form = d && d.form === 'F' ? 'F' : (d && d.form === 'I' ? 'I' : null);
+        const built = [];
+        for (const d of docs) {
+            const form = d && ['I', 'F', 'J'].includes(d.form) ? d.form : null;
             if (!form) fail('Unknown checklist form');
             if (!tpl[form]) {
                 try { tpl[form] = fs.readFileSync(nodePath.join(templateDir, TEMPLATES[form])); }
-                catch (_) { fail('The checklist template is missing from this install'); }
+                catch (_) { fail(form === 'J' ? 'The Jeffco form is missing from this install' : 'The checklist template is missing from this install'); }
             }
             let out;
+            if (form === 'J') {
+                const pdf = d.pdf && typeof d.pdf === 'object' ? d.pdf : {};
+                try { out = await fillJeffcoPdf(tpl[form], pdf.values, pdf.contact, deps); }
+                catch (e) { fail('Could not fill the form: ' + ((e && e.message) || e)); }
+                built.push({ form, name: formName(d.fileName, '.pdf', 'Jeffco Misdemeanor Intake Form'), bytes: out.bytes, mapped: out.mapped, unmapped: out.unmapped });
+                continue;
+            }
             try { out = fillDocx(tpl[form], d.fill, deps); }
             catch (e) { fail('Could not fill the checklist: ' + ((e && e.message) || e)); }
-            return { form, name: docxName(d.fileName), bytes: out.bytes, mapped: out.mapped, unmapped: out.unmapped };
-        });
+            built.push({ form, name: docxName(d.fileName), bytes: out.bytes, mapped: out.mapped, unmapped: out.unmapped });
+        }
         let dir = null;
         if (mode === 'folder') {
             const res = await folderDialog({ title: 'Choose a folder for the checklist', defaultPath: defaultPath(''), properties: ['openDirectory', 'createDirectory'] });
@@ -247,7 +314,7 @@ function createDiscoveryTrackerApi(deps) {
 
     async function openForm(r) {
         const cn = needCase(r.caseNumber);
-        const fileName = cleanFileName(r.fileName, '.docx') || fail('Unknown checklist file');
+        const fileName = (cleanFileName(r.fileName, '.docx') || cleanFileName(r.fileName, '.pdf')) || fail('Unknown checklist file');
         const action = r.action === 'show' ? 'show' : 'open';
         const p = absPath(cn, FORMS_DIR, fileName);
         if (!fs.existsSync(p)) fail('That checklist is no longer in the case folder (Forms)');
@@ -261,7 +328,22 @@ function createDiscoveryTrackerApi(deps) {
         return { opened: true };
     }
 
-    const OPS = { saveSource, readSource, openSource, generate, openForm };
+    // A draft for the officer's mail program. Only mailto: links; VIPER never sends anything.
+    async function openMail(r) {
+        const url = typeof r.url === 'string' ? r.url : '';
+        if (!/^mailto:/i.test(url) || url.length > MAX_MAILTO || /[\x00-\x1f]/.test(url)) fail('That is not an email draft');
+        if (!deps.shell || typeof deps.shell.openExternal !== 'function') fail('Opening the mail program is not available');
+        try { await deps.shell.openExternal(url); }
+        catch (e) { fail('Could not open the mail program: ' + ((e && e.message) || e)); }
+        // Logged like an export: case details left VIPER for the mail program (the draft text is not logged).
+        const cn = (deps.safeCaseNumber && deps.safeCaseNumber(r.caseNumber)) || null;
+        const to = (/^mailto:([^?]*)/i.exec(url) || [])[1] || '';
+        let toText = to; try { toText = decodeURIComponent(to); } catch (_) { /* keep raw */ }
+        audit('DISCOVERY_TRACKER_EMAIL_OPENED', { case_number: cn, kind: r.kind === 'dispatch' ? 'dispatch' : 'da', to: toText.slice(0, 500) });
+        return { opened: true };
+    }
+
+    const OPS = { saveSource, readSource, openSource, generate, openForm, openMail };
 
     async function handle(r) {
         try {
@@ -277,7 +359,7 @@ function createDiscoveryTrackerApi(deps) {
         }
     }
 
-    return { handle, saveSource, readSource, openSource, generate, openForm };
+    return { handle, saveSource, readSource, openSource, generate, openForm, openMail };
 }
 
 // Never overwrite an officer's file in a folder they picked: "name (1).docx", …
@@ -296,6 +378,6 @@ function writeNoClobber(fs, dir, name, bytes) {
 }
 
 module.exports = {
-    registerDiscoveryTrackerIpc, createDiscoveryTrackerApi, fillDocx, docxName, cleanFileName, sha256,
+    registerDiscoveryTrackerIpc, createDiscoveryTrackerApi, fillDocx, fillJeffcoPdf, winAnsiText, docxName, formName, cleanFileName, sha256,
     SOURCE_DIR, FORMS_DIR, TEMPLATES,
 };

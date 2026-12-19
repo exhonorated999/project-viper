@@ -293,6 +293,20 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .imp-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .warnbox { padding: 9px 12px; border-radius: 6px; background: var(--warn-weak); color: var(--warn); font-size: 12.5px; font-weight: 500; }
 .okbox { padding: 9px 12px; border-radius: 6px; background: var(--ok-weak); color: var(--ok); font-size: 12.5px; font-weight: 500; }
+/* filing (v1.1.0) */
+.fil-edit > summary { cursor: pointer; font-size: 12.5px; color: var(--accent-text); }
+.fil-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 8px; }
+.fil-grid .f { font-size: 12px; }
+.fil-grid select, .fil-grid input[type=date], .fil-grid input[type=text] { width: 100%; min-width: 0; }
+.reqs { display: flex; flex-direction: column; }
+.req { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-bottom: 1px dashed var(--border); font-size: 12.5px; }
+.req:last-child { border-bottom: 0; }
+.req .grow { flex: 1; min-width: 0; }
+.req .st { width: 14px; text-align: center; flex: none; }
+.req-b { display: flex; gap: 2px; flex: none; }
+.contacts td { padding: 3px 6px; font-size: 12.5px; vertical-align: middle; }
+.contacts input { width: 100%; min-width: 0; }
+.chkline.na .grow { font-style: normal; }
 .qlist { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; max-height: 180px; overflow: auto; }
 .qlist li { margin: 1px 0; }
 .prev { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; font-size: 12.5px; }

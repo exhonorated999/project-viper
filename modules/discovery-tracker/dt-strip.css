@@ -18,3 +18,27 @@ body.light-mode .dt-drop-head.dt-drop-on { outline-color: rgba(8, 145, 178, .8);
 /* Overlay host (a shadow root). The page behind it doesn't scroll while it is open. */
 .dt-host { position: fixed; inset: 0; z-index: 9500; }
 html.dt-open, html.dt-open body { overflow: hidden; }
+
+/* Discovery status on warrant cards, evidence rows, device exams and Mobile Parser extractions.
+   The software only reports where an item is; the tracker is where it is changed. */
+.dt-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; max-width: 100%; }
+.dt-chips-h { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #9ca3af; margin-right: 2px; }
+.dt-chip {
+    font-size: 11px; line-height: 1.3; padding: 1px 7px; border-radius: 999px; border: 1px solid;
+    cursor: pointer; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; background: transparent;
+}
+.dt-chip:hover { filter: brightness(1.2); }
+.dt-chip:focus-visible { outline: 2px solid rgba(34, 211, 238, .8); outline-offset: 1px; }
+.dt-chip-ok { color: #4ade80; border-color: rgba(74, 222, 128, .45); background: rgba(74, 222, 128, .1); }
+.dt-chip-warn { color: #fbbf24; border-color: rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .1); }
+.dt-chip-wait { color: #60a5fa; border-color: rgba(96, 165, 250, .45); background: rgba(96, 165, 250, .1); }
+.dt-chip-todo { color: #f87171; border-color: rgba(248, 113, 113, .45); background: rgba(248, 113, 113, .1); }
+.dt-chip-na { color: #9ca3af; border-color: rgba(156, 163, 175, .4); background: rgba(156, 163, 175, .08); }
+body.light-mode .dt-chip-ok { color: #15803d; }
+body.light-mode .dt-chip-warn { color: #a16207; }
+body.light-mode .dt-chip-wait { color: #1d4ed8; }
+body.light-mode .dt-chip-todo { color: #b91c1c; }
+body.light-mode .dt-chip-na, body.light-mode .dt-chips-h { color: #4b5563; }
+/* "Show in VIPER" from the tracker points at the record for a moment. */
+.dt-flash { animation: dt-flash 2.2s ease-out; }
+@keyframes dt-flash { 0%, 40% { box-shadow: 0 0 0 3px rgba(34, 211, 238, .85); } 100% { box-shadow: 0 0 0 3px rgba(34, 211, 238, 0); } }

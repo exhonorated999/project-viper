@@ -10,9 +10,10 @@
  *            toast(msg, kind), confirm(msg, opts) → Promise<boolean>,
  *            api            → window.electronAPI (prosecutionIntakePdf),
  *            tracker        → optional Discovery Tracker hooks:
- *              view()            → { summary (DTModel.summary) | null, notes (tracker DA notes) | undefined }
+ *              view()            → { summary (DTModel.summary) | null, notes (tracker DA notes) | undefined,
+ *                                    viperPending (changes from the case's other tabs waiting for review) }
  *              edited(edit)      → a hand edit on this card ({ kind, id, value }); the host re-syncs the checklist
- *              open(view)        → opens the tracker ('case' | 'out')
+ *              open(view)        → opens the tracker ('case' | 'out' | 'review')
  *              drop(files)       → files dropped / chosen on the card's drop zone }
  *
  * renderCard(checklist, state) is pure (HTML string) so it loads under node for tests.
@@ -133,6 +134,7 @@
                     <input type="file" data-dt-file multiple accept="${DT_ACCEPT}" class="hidden">
                 </div>
                 ${meta ? `<p data-dt="meta" class="mt-1 text-xs text-gray-500">${esc(meta)}</p>` : ''}
+                ${t && t.viperPending > 0 ? `<p data-dt="viper" class="mt-1 text-xs text-gray-300 flex flex-wrap items-center gap-2"><span>VIPER case data: ${esc(plural(t.viperPending, 'change'))} to review (other tabs of this case that the DA should get).</span><button type="button" data-dt-act="review" class="${BTN} bg-viper-cyan/20 text-viper-cyan border-viper-cyan/40 hover:bg-viper-cyan/30">Review</button></p>` : ''}
             </div>`;
     }
 
@@ -261,7 +263,7 @@
             if (d && el.contains(d) && tracker) {
                 const a = d.getAttribute('data-dt-act');
                 if (a === 'choose') { const inp = el.querySelector('[data-dt-file]'); if (inp) inp.click(); }
-                else if (typeof tracker.open === 'function') tracker.open(a === 'out' ? 'out' : 'case');
+                else if (typeof tracker.open === 'function') tracker.open(a === 'out' ? 'out' : a === 'review' ? 'review' : 'case');
                 return;
             }
             const b = ev.target.closest && ev.target.closest('[data-ic-act]');

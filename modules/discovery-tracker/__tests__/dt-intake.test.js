@@ -12,8 +12,10 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const D = require(path.join(__dirname, '..', 'dt-core.js'));
 const V = require(path.join(__dirname, '..', 'dt-viper-adapter.js'));
 const M = require(path.join(__dirname, '..', 'dt-model.js'));
+const L = require(path.join(__dirname, '..', 'dt-links.js'));
 const IC = require(path.join(ROOT, 'modules', 'prosecution', 'intake-checklist.js'));
 const UI = require(path.join(ROOT, 'modules', 'prosecution', 'intake-checklist-ui.js'));
+const CS = require(path.join(ROOT, 'modules', '_shared', 'case-stores.js'));
 
 let pass = 0, fail = 0; const fails = [];
 function t(name, fn) { try { fn(); pass++; } catch (e) { fail++; fails.push(`✗ ${name}\n    ${e.stack.split('\n').slice(0, 3).join('\n    ')}`); } }
@@ -122,11 +124,12 @@ function page(opts) {
     localStorage: ls,
     currentCase: { id: 101, caseNumber: CASE, modules: ['prosecution'] },
     prosecutionData: o.prosecutionData || {},
-    audits: [], toasts: [], mounted: [], opened: [],
+    audits: [], toasts: [], mounted: [], opened: [], rendered: [],
+    mem: o.mem || {},
     location: { href: '' },
   };
   const window = {
-    DT: D, ViperDT: V, DTModel: M, ViperIntakeChecklist: IC,
+    DT: D, ViperDT: V, DTModel: M, ViperIntakeChecklist: IC, DTLinks: o.noLinks ? undefined : L, CaseStores: CS,
     ViperIntakeChecklistUI: { mount: (el, ctx) => { env.mounted.push(ctx); } },
     DTApp: o.noApp ? undefined : {
       open: (ctx, op) => { env.opened.push({ how: 'open', ctx, op }); },
@@ -144,9 +147,16 @@ function page(opts) {
   const viperConfirm = async () => true;
   const fn = new Function('window', 'document', 'localStorage', 'env', '_lsParse', '_lsSetSafe', 'saveProsecutionData', 'audit', 'showToast', 'viperConfirm',
     `let currentCase = env.currentCase; let prosecutionData = env.prosecutionData;
+     const mem = env.mem; let caseWarrants = mem.warrants, caseEvidence = mem.evidence, caseForensicDevices = mem.forensics, caseFirearms = mem.firearms,
+       caseSuspects = mem.suspects, caseVictims = mem.victims, caseWitnesses = mem.witnesses;
+     let currentTab = 'overview';
+     const renderTabContent = id => { env.rendered.push(id); currentTab = id; };
+     const _esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+     const CSS = { escape: s => s };
      ${GLUE}
      return { _dtLoad, _dtSave, _dtSyncIntake, _dtListCases, _dtAppCtx, _dtIntakeHooks, _dtRefreshOnMount, _intakeChecklistCtx, _mountIntakeChecklist,
-              setProsecution: v => { prosecutionData = v; }, getProsecution: () => prosecutionData };`);
+              _dtViperData, _dtViperPending, _dtChips, _dtShowOrigin, _dtAfterClose,
+              setProsecution: v => { prosecutionData = v; }, getProsecution: () => prosecutionData, setTab: v => { currentTab = v; } };`);
   const api = fn(window, document, ls, env, _lsParse, _lsSetSafe, saveProsecutionData, audit, showToast, viperConfirm);
   return Object.assign(env, { api, window, ls, key: M.storeKey(101) });
 }
@@ -314,11 +324,103 @@ t('api() without the desktop bridge resolves to a plain failure', () => {
   asyncChecks.push(p.api._dtAppCtx(101).api({ op: 'readSource' }).then(x => { if (!(x && x.success === false && /desktop app/.test(x.error))) throw new Error('expected failure'); }));
 });
 
+// ==================================================================== 2b. VIPER case data (SPEC §11)
+const W1 = { id: 7, type: 'search', issuedTo: 'Example Mobile LLC', referenceNumber: 'SW-1', dateSigned: '2026-11-01', hasWarrantFile: true, createdAt: '2026-11-01T10:00:00Z' };
+t('viperData: Pattern-2 stores first, in-memory warrants / evidence / exams, imports unwrapped', () => {
+  const p = page({
+    prosecutionData: Object.assign(withChecklist(), { courtCaseNumber: '26CR0001' }),
+    mem: { warrants: [W1], evidence: [{ id: 'e1', type: 'photo', description: 'Scene photos' }], forensics: [], suspects: [{ name: 'Old, Entry' }] },
+    storage: {
+      suspects_101: JSON.stringify([{ name: 'Hale, Corey' }]),
+      googleWarrant_101: JSON.stringify({ imports: [{ id: 'g1' }] }),
+      cellebriteImport_101: JSON.stringify({ imports: [{ id: 'c1', deviceLabel: 'Phone A' }] }),
+      warrantAuthor_101: JSON.stringify({ drafts: [{ id: 'd1', status: 'draft' }] }),
+      fieldwork_101: JSON.stringify([{ id: 'f1', preset: 'interview' }]),
+      casePcNarrative_101: JSON.stringify({ body: 'PC text', updatedAt: '2026-11-02' }),
+      viperCaseReports: JSON.stringify({ [CASE]: { content: '<p>x</p>', lastSaved: '2026-11-03' } }),
+      viperCaseWarrants: JSON.stringify({ [CASE]: [{ id: 99 }] }),
+    },
+  });
+  const s = p.api._dtViperData(101);
+  eq(s.caseNo, CASE); ok(/^\d{4}-\d{2}-\d{2}$/.test(s.today));
+  eq(s.warrants.map(w => w.id), [7], 'the in-memory list is what the page shows');
+  eq(s.suspects.map(x => x.name), ['Hale, Corey'], 'Pattern-2 suspects first');
+  eq(s.victims, []);
+  eq(s.returns.googleWarrant.map(x => x.id), ['g1']); eq(s.returns.metaWarrant, []);
+  eq(Object.keys(s.returns).sort(), ['discordWarrant', 'googleWarrant', 'kikWarrant', 'metaWarrant', 'snapchatWarrant', 'xWarrant'],
+    'provider-return stores come from the CaseStores registry');
+  eq(s.cellebrite.map(x => x.id), ['c1']); eq(s.datapilot, []);
+  eq(s.waDrafts.length, 1); eq(s.fieldwork.length, 1);
+  eq(s.pcNarrative.body, 'PC text'); eq(s.report.lastSaved, '2026-11-03');
+  eq(s.prosecution.courtCaseNumber, '26CR0001');
+  eq(s.evidence.map(e => e.id), ['e1']); eq(s.forensics, []);
+});
+t('view() counts VIPER changes waiting for review; looking applies nothing', () => {
+  const p = page({ prosecutionData: withChecklist(), mem: { warrants: [W1] } });
+  p.api._dtAppCtx(101).ensure();
+  const before = p.ls.getItem(p.key);
+  const v = p.api._dtIntakeHooks(101).view();
+  ok(v.viperPending >= 1, String(v.viperPending));
+  eq(p.ls.getItem(p.key), before);
+  const q = page({ prosecutionData: withChecklist(), mem: { warrants: [W1] }, noLinks: true });
+  q.api._dtAppCtx(101).ensure();
+  eq(q.api._dtIntakeHooks(101).view().viperPending, 0);
+});
+t('chips: an applied VIPER item shows its discovery status on the record it came from (escaped)', () => {
+  const p = page({ prosecutionData: withChecklist(), mem: { warrants: [Object.assign({}, W1, { issuedTo: 'A <b>"Co"</b>' })] } });
+  const ctx = p.api._dtAppCtx(101);
+  const c = ctx.ensure();
+  eq(p.api._dtChips('warrants', 7), '', 'nothing until the officer has reviewed it');
+  M.applyViper(c, M.viperDiff(c, L.derive(ctx.viperData())), {});
+  ctx.save(c);
+  const h = p.api._dtChips('warrants', 7);
+  ok(h.includes('data-dt-org="warrants:7"'), h);
+  ok(/class="dt-chip dt-chip-warn"/.test(h), 'a signed warrant on file is Stored, not sent');
+  ok(h.includes('Warrant: Not sent to DA yet'), h);
+  ok(!h.includes('<b>'), 'names are escaped');
+  ok(/data-dt-item="[a-z0-9]+"/.test(h) && h.includes('_dtOpenItem(this.dataset.dtItem)'));
+  ok(!/Discovered|dt-chip-ok/.test(h), 'a module never says Discovered');
+  eq(p.api._dtChips('warrants', 8), '');
+  eq(p.api._dtChips('evidence', 7), '');
+});
+t('the strip Review button opens the tracker straight into the VIPER review', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.api._dtIntakeHooks(101).open('review');
+  eq(p.opened[0].op, { view: 'case', review: true });
+});
+t('Show in VIPER opens the record\'s tab; closing the tracker repaints tabs that carry chips', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const ctx = p.api._dtAppCtx(101);
+  ok(typeof ctx.viperData === 'function' && typeof ctx.showOrigin === 'function');
+  ctx.showOrigin({ module: 'warrants', id: '7', part: 'doc', tab: 'warrants' });
+  eq(p.rendered, ['warrants']);
+  ctx.showOrigin(null); eq(p.rendered.length, 1);
+  p.api.setTab('evidence'); ctx.onClose(); eq(p.rendered.slice(-1), ['evidence']);
+  p.api.setTab('notes'); ctx.onClose(); eq(p.rendered.length, 2);
+});
+t('strip: a Review line only when VIPER has changes waiting', () => {
+  const cl = IC.create({ agency: 'Test PD' });
+  const on = UI.renderCard(cl, { open: true, tracker: { summary: SUM, viperPending: 3 } });
+  ok(on.includes('data-dt-act="review"') && on.includes('3 changes to review'), 'review line');
+  const off = UI.renderCard(cl, { open: true, tracker: { summary: SUM, viperPending: 0 } });
+  ok(!off.includes('data-dt-act="review"'));
+});
+t('chips are on warrant cards, evidence rows, device exams and Mobile Parser extractions', () => {
+  ok(CD.includes("${_dtChips('warrants', warrant.id)}"));
+  ok(CD.includes("${_dtChips(item.type === 'sak' ? 'sak' : 'evidence', item.id)}"));
+  ok(CD.includes("_dtChips('forensics', d.id)"));
+  ok(CD.includes('discoveryChips: (engine, id) => _dtChips(engine, id)'));
+  const MPUI = fs.readFileSync(path.join(ROOT, 'modules', 'mobile-parser', 'mp-ui.js'), 'utf8');
+  ok(MPUI.includes('${this._discoveryChips(ext)}'));
+  ['.dt-chips', '.dt-chips-h', '.dt-chip', '.dt-chip-ok', '.dt-chip-warn', '.dt-chip-wait', '.dt-chip-todo', '.dt-chip-na', '.dt-flash'].forEach(s => ok(STRIP_CSS.includes(s + ' '), 'no rule for ' + s));
+  ok(/\.mp-disc \{/.test(fs.readFileSync(path.join(ROOT, 'modules', 'mobile-parser', 'mobile-parser.css'), 'utf8')));
+});
+
 // ==================================================================== 3. wiring
-t('scripts: intake UI, then dt-core < dt-viper-adapter < dt-model < dt-app; CSS linked', () => {
+t('scripts: intake UI, then dt-core < dt-viper-adapter < dt-links < dt-model < dt-app; CSS linked', () => {
   const at = s => CD.indexOf(`<script src="${s}"></script>`);
   const order = ['modules/prosecution/intake-checklist-ui.js', 'modules/discovery-tracker/dt-core.js', 'modules/discovery-tracker/dt-viper-adapter.js',
-    'modules/discovery-tracker/dt-model.js', 'modules/discovery-tracker/dt-app.js'].map(at);
+    'modules/discovery-tracker/dt-links.js', 'modules/discovery-tracker/dt-model.js', 'modules/discovery-tracker/dt-app.js'].map(at);
   order.forEach((i, k) => ok(i > 0, 'missing script ' + k));
   for (let k = 1; k < order.length; k++) ok(order[k] > order[k - 1], 'order ' + k);
   ok(CD.includes('<link rel="stylesheet" href="modules/discovery-tracker/dt-strip.css">'));

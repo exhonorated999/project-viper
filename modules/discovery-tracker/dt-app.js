@@ -60,6 +60,8 @@
   const setStatus = (c, it, st, date, why) => DM.setStatus(c, it, st, date, why, toast);
   const displayName = (c, it) => DM.displayName(c, it);
   const caseDigits = c => D.digits(c.caseNo);
+  // A file names another case unless its number is this case's agency # or its court case # (from the Prosecution tab).
+  const otherCaseNo = (c, no) => { const d = D.digits(no || ''); return !!d && !!caseDigits(c) && d !== caseDigits(c) && d !== D.digits((c.viper && c.viper.courtCaseNo) || ''); };
   const findItem = id => S.cur && S.cur.items.find(i => i.id === id);
   const officerName = o => o ? `${o.last}${o.first ? ', ' + o.first : ''}` : '';
 
@@ -67,7 +69,7 @@
   const S = {
     ready: false, cases: [], cur: null, view: 'case', tab: 'checklist', sel: null, filter: 'all', q: '',
     outQ: '', outTile: 'all', outScope: 'open', outGroup: LS.get('outGroup', 'case'), outMore: {}, open: {}, openG: {}, openB: {}, hideEmpty: LS.get('hideEmpty', false), groupBy: LS.get('groupBy', 'checklist'),
-    dirty: false, saving: false, saveErr: '', lastSaved: null, savedWhere: '',
+    dirty: false, saving: false, saveErr: '', lastSaved: null, savedWhere: '', vdiff: null,
     // DA / Dispatch contacts, email wording and the officer's form details, saved on this computer: { contacts: {key: {name, to}}, templates: {}, me: {} }
     mail: (m => ({ contacts: (m && m.contacts) || {}, templates: (m && m.templates) || {}, me: (m && m.me) || {} }))(LS.get('mail', null)), filOpen: null,
   };
@@ -241,6 +243,7 @@
           <input type="text" id="f-vic-new" placeholder="${c.victims.length ? 'Add another…' : 'Type a name, press Enter'}"></div></label>
         <label class="f">Agency<input type="text" id="f-agency" data-cf="agency" value="${esc(c.agency)}"></label>
         <label class="f" title="The V.I.P.E.R. case number. Change it on the case itself.">Agency case #<input type="text" id="f-caseNo" value="${esc(c.caseNo)}" readonly></label>
+        ${courtFields(c)}
         <label class="f">Assisting agency<input type="text" id="f-assist" data-cf="assistAgency" value="${esc(c.assistAgency)}"></label>
         <label class="f">Assisting case #(s)<input type="text" id="f-assistNos" data-cf="assistCaseNos" value="${esc(c.assistCaseNos)}"></label>
         <details class="notes" ${c.daNotes ? 'open' : ''}><summary>Discovery notes for DA (printed on the checklist)</summary>
@@ -277,7 +280,23 @@
     if (S.tab === 'officers') body = officersView(c);
     else if (S.tab === 'history') body = historyView(c);
     else body = `<div class="split"><div class="sections">${S.groupBy === 'location' ? locationView(c) : sectionsView(c)}</div>${detailView(c)}</div>`;
-    return `<div class="wrap">${head}${tb}${body}</div>`;
+    return `<div class="wrap">${head}${viperBar()}${tb}${body}</div>`;
+  }
+  // Court facts from the Prosecution tab (read-only here).
+  function courtFields(c) {
+    const v = c.viper || {}, n = v.next;
+    const ro = (id, l, val) => `<label class="f vro" title="From the case's Prosecution tab. Change it there.">${l}<input type="text" id="${id}" value="${esc(val)}" readonly></label>`;
+    return (v.courtCaseNo ? ro('f-court', 'Court case #', v.courtCaseNo) : '') + (v.daName ? ro('f-da', 'Assigned DA', v.daName) : '')
+      + (n && n.date ? ro('f-next', 'Next court date', [fmt(n.date), n.time, n.type, n.courtroom ? 'Courtroom ' + n.courtroom : ''].filter(Boolean).join(' · ')) : '');
+  }
+  // "VIPER case data: 3 new expected items · Review" whenever the case's modules have something the tracker hasn't seen.
+  function viperBar() {
+    const d = S.vdiff; if (!d || !d.pending) return '';
+    const ups = d.updates.filter(u => u.status || u.cls || u.name).length;
+    const parts = [d.news.length && `${d.news.length} new expected item${d.news.length > 1 ? 's' : ''}`, ups && `${ups} update${ups > 1 ? 's' : ''}`,
+      d.links.length && `${d.links.length} match${d.links.length > 1 ? 'es' : ''} with imported items`, d.officers.length && `${d.officers.length} officer${d.officers.length > 1 ? 's' : ''}`].filter(Boolean);
+    return `<div class="card vbar"><span class="vbar-i">V</span><span class="grow"><b>VIPER case data:</b> ${esc(parts.join(' · '))}<div class="faint">From this case's other VIPER tabs. Nothing is added until you review it.</div></span>
+      <button class="btn primary" data-act="viperReview">Review</button></div>`;
   }
 
   function formTag(forms) {
@@ -461,7 +480,20 @@
   }
   const META_LABELS = { barcode: 'Barcode', qtelCat: 'Qtel category', money: 'Money total', unit: 'Unit', otherCase: 'Names case #', make: 'Make', model: 'Model', serial: 'Serial #', qty: 'Qty', fileType: 'File type', recorded: 'Recorded', duration: 'Duration',
     sharedTo: 'Shared to', sharedOn: 'Shared on', ecomStatus: 'E.com status', ecomCategory: 'E.com category', pages: 'Pages', lfPath: 'Laserfiche path', lfUploaded: 'LF "Uploaded to DA"', portalFile: 'Portal file', duplicates: 'Copies in Laserfiche' };
-  const SRC = { manual: 'Manual', ecom: 'Evidence.com', lf: 'Laserfiche', portal: 'DA Portal', rms: 'RMS report', qtel: 'Qtel' };
+  const SRC = { manual: 'Manual', ecom: 'Evidence.com', lf: 'Laserfiche', portal: 'DA Portal', rms: 'RMS report', qtel: 'Qtel', viper: 'VIPER case data' };
+  const PART = { doc: 'warrant', return: 'return', production: 'records', extraction: 'extraction', kit: 'kit', sane: 'SANE report', lab: 'lab report', item: 'item', dfe: 'exam report', tests: 'tests', ccic: 'CCIC',
+    form: 'consent form', interview: 'interview', statement: 'statement', witness_list: 'witness list', ncic: 'criminal history', priors: 'priors', pros_report: 'report', affidavit: 'PC affidavit', report: 'report', files: 'reported files', isp: 'ISP records' };
+  // Where the item came from in VIPER (the modules that expect it), with a way back.
+  function originsView(it) {
+    const os = Array.isArray(it.origins) ? it.origins : [], L = window.DTLinks;
+    if (!os.length) return '';
+    const can = !!(CTX && typeof CTX.showOrigin === 'function');
+    return `<div class="d-sec"><h3>From VIPER</h3>
+      ${it.meta.viperWhy ? `<div class="faint vwhy">${esc(it.meta.viperWhy)}</div>` : ''}
+      ${it.meta.viperOverdue && it.status !== 'discovered' ? `<div class="warnbox">The return was due ${esc(fmt(it.meta.viperOverdue))} and VIPER shows nothing received.</div>` : ''}
+      ${os.map((o, k) => `<div class="vorg"><span class="grow">${esc(L ? L.moduleLabel(o.module) : o.module)}${PART[o.part] ? ` <span class="faint">· ${esc(PART[o.part])}</span>` : ''}</span>${can ? `<button class="btn sm" data-act="showOrigin" data-id="${it.id}" data-i="${k}" title="Open it on the case page (closes the tracker)">Show in VIPER</button>` : ''}</div>`).join('')}
+      ${os.some(o => o.part === 'witness_list') && CTX && typeof CTX.viperData === 'function' ? `<div class="vorg"><span class="grow faint">Victims, witnesses and involved persons from the case, plus the Officers tab. Juveniles show a parent / guardian.</span><button class="btn sm" data-act="witnessList" data-id="${it.id}" data-mode="open" title="Open a copy to read; nothing is saved">Preview</button><button class="btn sm primary" data-act="witnessList" data-id="${it.id}" data-mode="case" title="Save the PDF to the case (Forms) and mark this item Stored">Make witness list</button></div>` : ''}</div>`;
+  }
 
   function itemPanel(c, it) {
     const meta = Object.entries(it.meta).filter(([k, v]) => META_LABELS[k] && v !== '' && v != null).map(([k, v]) => `<dt>${META_LABELS[k]}</dt><dd>${esc(v)}</dd>`).join('')
@@ -484,6 +516,7 @@
         <label class="f">${SHORT[it.status]} date<input type="date" id="d-date" data-if="date" value="${esc(it.dates[it.status] || '')}"></label></div>
       <div class="d-sec"><h3>Where it lives</h3><div class="locgrid">${LOCS.map(([k, , l]) => `<label class="chk"><input type="checkbox" id="d-loc-${k}" data-if="loc:${k}" ${it.loc[k] ? 'checked' : ''}> ${l}</label>`).join('')}</div></div>
       ${proofView(c, it)}
+      ${originsView(it)}
       <label class="f">Officer / owner<select id="d-off" data-if="officer">${officerOptions(c, it.officer)}</select></label>
       <label class="f">Notes<textarea id="d-notes" data-if="notes" rows="3" placeholder="Anything worth remembering about this item">${esc(it.notes)}</textarea></label>
       ${meta ? `<div class="d-sec"><h3>Details</h3><dl class="kv">${meta}</dl></div>` : ''}
@@ -861,7 +894,12 @@
 
   function historyView(c) {
     const ev = c.imports.slice().reverse();
-    return `<div class="card tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>What</th><th>File</th><th>Result</th></tr></thead><tbody>
+    const vl = (c.viperLog || []).slice().reverse(), nDecl = Object.keys(c.viperDeclined || {}).length;
+    const vcard = vl.length || nDecl || (S.vdiff && S.vdiff.pending) ? `<div class="card vhist"><div class="row"><b class="grow">VIPER case data</b>
+        ${nDecl ? `<span class="faint">${nDecl} declined</span><button class="btn sm ghost" data-act="viperUndecline" title="Offer the declined records again in the next review">Offer declined again</button>` : ''}
+        <button class="btn sm" data-act="viperReview">Review now</button></div>
+        ${vl.length ? `<table class="tbl"><tbody>${vl.slice(0, 10).map(x => `<tr><td>${new Date(x.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td><td>${x.added || 0} added · ${(x.updated || 0) + (x.linked || 0)} updated${x.officers ? ` · ${x.officers} officer${x.officers > 1 ? 's' : ''}` : ''}${x.declined ? ` · ${x.declined} declined` : ''}</td></tr>`).join('')}</tbody></table>` : ''}</div>` : '';
+    return `${vcard}<div class="card tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>What</th><th>File</th><th>Result</th></tr></thead><tbody>
       ${ev.length ? ev.map(e => `<tr><td>${new Date(e.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(e.label)}</td><td class="faint">${srcLinks(e) || esc(e.file || '')}${!D.NOT_IMPORTS.includes(e.type) && !(e.files || []).length ? ` <button class="btn ghost sm" data-act="attach" data-id="${e.id}" title="Keep a copy of the original file as proof">Attach file…</button>` : ''}</td>
         <td>${D.NOT_IMPORTS.includes(e.type) ? esc(e.result || '') : `${e.added || 0} added · ${e.updated || 0} updated <span class="faint">(${e.records || 0} rows)</span>`}</td></tr>`).join('')
         : '<tr><td colspan="4" class="faint" style="padding:16px">No imports or generated checklists yet.</td></tr>'}
@@ -922,7 +960,7 @@
       try {
         const p = await parseFile(f);
         if (p.type !== entry.type) throw new Error(`that is not a ${entry.label} file`);
-        if (p.caseNo && D.digits(p.caseNo) !== caseDigits(c)) throw new Error(`that file is for case ${p.caseNo}`);
+        if (otherCaseNo(c, p.caseNo)) throw new Error(`that file is for case ${p.caseNo}`);
         if ((f.name !== entry.file || p.records.length !== entry.records) && !(await ask(`The original import was “${esc(entry.file)}” (${entry.records} rows). This is “${esc(f.name)}” (${p.records.length} rows). Attach it anyway?`, { okText: 'Attach' }))) return;
         const rec = await Sources.keep(c, f); rec.attached = today();
         entry.files = (entry.files || []).concat(rec);
@@ -1283,8 +1321,8 @@
     const c = S.cur; let busy = false, check = null;
     const R = results.slice().sort((a, b) => (a.error ? 9 : IMPORT_ORDER[a.type]) - (b.error ? 9 : IMPORT_ORDER[b.type])).map(p => {
       if (p.error) return { p };
-      const mism = p.caseNo && caseDigits(c) && D.digits(p.caseNo) !== caseDigits(c);
-      return { p, diff: null, include: !mism, mism, skipLines: {}, skipUpd: new Set(), peUploaded: false };
+      const mism = otherCaseNo(c, p.caseNo);
+      return { p, diff: null, include: !mism, mism, skipLines: {}, skipUpd: new Set(), noLink: new Set(), peUploaded: false };
     });
     // Preview each file's diff against a scratch copy that already has the earlier (included) files applied.
     function recompute() {
@@ -1293,7 +1331,7 @@
       try {
         R.forEach(r => {
           if (r.p.error) return;
-          r.diff = D.diffImport(sim, r.p);
+          r.diff = DM.diffImport(sim, r.p, { noLink: r.noLink });
           if (r.p.type === 'qtel') {
             r.cmp = D.qtelCompare(sim, r.p);
             if (r.peTrack === undefined) r.peTrack = r.cmp.verdict === 'first' || r.cmp.verdict === 'upload';
@@ -1312,11 +1350,12 @@
       const news = diff.changes.filter(x => x.kind === 'new'); const ups = diff.changes.filter(x => x.kind === 'update' && (x.status || x.loc.length || x.attachKey));
       const regress = diff.changes.filter(x => x.regress);
       const byLine = {}; news.forEach(x => { (byLine[x.rec.line] = byLine[x.rec.line] || []).push(x.rec); });
-      const statusUps = ups.filter(x => x.status);
+      const statusUps = ups.filter(x => x.status && !x.linked);
+      const linked = diff.changes.filter(x => x.linked), unlinked = p.records.filter(x => r.noLink.has(x));
       return `<div class="imp"><div class="imp-h">
           <label class="chk"><input type="checkbox" data-ri="${i}" data-rk="include" ${r.include ? 'checked' : ''}> <b>${esc(p.label)}</b></label>
           <span class="faint">${esc(p.fileName)}${p.caseNo ? ` · case ${esc(p.caseNo)}` : ''}</span><span class="grow"></span>
-          <span class="chip accent">${news.length} new</span><span class="chip ${statusUps.length ? 'ok' : ''}">${statusUps.length} status update${statusUps.length === 1 ? '' : 's'}</span><span class="chip">${diff.unchanged + (ups.length - statusUps.length)} already up to date</span></div>
+          <span class="chip accent">${news.length} new</span><span class="chip ${statusUps.length ? 'ok' : ''}">${statusUps.length} status update${statusUps.length === 1 ? '' : 's'}</span><span class="chip">${diff.unchanged + ups.filter(x => !x.linked && !x.status).length} already up to date</span>${linked.length ? `<span class="chip ok">${linked.length} fill${linked.length === 1 ? 's' : ''} expected</span>` : ''}</div>
         <div class="imp-b">
           ${r.mism ? `<div class="warnbox">This file is for case <b>${esc(p.caseNo)}</b>, but this case is <b>${esc(c.caseNo)}</b>. It's unchecked so it won't be imported by mistake.</div>` : ''}
           ${p.type === 'qtel' ? qtelBox(r, i) : ''}
@@ -1325,6 +1364,14 @@
               <input type="checkbox" data-ri="${i}" data-rk="line" data-l="${ln}" ${r.skipLines[ln] ? '' : 'checked'}>
               <span class="nm"><b>${esc(LBL(ln))}</b> — ${recs.length} item${recs.length > 1 ? 's' : ''}: <span class="faint">${esc(recs.slice(0, 4).map(x => x.groupLabel && recs.length > 4 ? x.groupLabel : displayName(c, x)).filter((v, k, a) => a.indexOf(v) === k).join(' · '))}${recs.length > 4 ? ' …' : ''}</span></span>
               <span class="faint">${D.STATUS_LABEL[recs[0].status]}</span></div>`).join('')}</div>` : ''}
+          ${linked.length || unlinked.length ? `<div><b>Fills items VIPER expected</b> <span class="faint">— uncheck any that are not the same thing (it comes in as a new item instead)</span></div>
+            <div class="imp-list">${linked.map(x => `<div class="imp-row">
+              <input type="checkbox" data-ri="${i}" data-rk="link" data-rec="${p.records.indexOf(x.rec)}" checked>
+              <span class="nm">${esc(displayName(c, x.rec))} <span class="faint">→ ${esc(displayName(c, x.item))}</span></span>
+              <span>${x.status ? `<span class="st st-${x.status.from}">${ICON[x.status.from]}</span> ${SHORT[x.status.from]} → <span class="st st-${x.status.to}">${ICON[x.status.to]}</span> ${SHORT[x.status.to]}` : '<span class="faint">status unchanged</span>'}</span></div>`).join('')}
+              ${unlinked.map(x => `<div class="imp-row">
+              <input type="checkbox" data-ri="${i}" data-rk="link" data-rec="${p.records.indexOf(x)}">
+              <span class="nm faint">${esc(displayName(c, x))} <span>(new item; check to match it with what VIPER expected)</span></span><span></span></div>`).join('')}</div>` : ''}
           ${statusUps.length ? `<div><b>Status updates</b></div><div class="imp-list">${statusUps.map(x => `<div class="imp-row">
               <input type="checkbox" data-ri="${i}" data-rk="upd" data-rec="${p.records.indexOf(x.rec)}" ${r.skipUpd.has(x.rec) ? '' : 'checked'}>
               <span class="nm">${esc(displayName(c, x.item))}</span><span><span class="st st-${x.status.from}">${ICON[x.status.from]}</span> ${SHORT[x.status.from]} → <span class="st st-${x.status.to}">${ICON[x.status.to]}</span> ${SHORT[x.status.to]}</span></div>`).join('')}</div>` : ''}
@@ -1342,7 +1389,7 @@
           ${p.expected != null && p.rowsRead < p.expected ? `<div class="warnbox"><b>The email lists ${p.expected} attachments, but only ${p.rowsRead} could be read.</b> Some file names weren't recognized. Compare the email with the items below, or import the Portal's Case Attachment List instead.</div>` : ''}
           ${(() => { const g = p.records.filter(r => r.gone); return g.length ? `<div class="warnbox"><b>${g.length} item${g.length > 1 ? 's are' : ' is'} deleted or queued for deletion in Evidence.com.</b> ${g.length > 1 ? 'They' : 'It'} can't be discovered and won't count; check this is intended.<div class="faint" style="font-size:12px">${esc(g.slice(0, 8).map(r => `${r.name} (${r.meta.ecomStatus})`).join(' · '))}${g.length > 8 ? ' …' : ''}</div></div>` : ''; })()}
           ${p.type === 'ecom' ? otherDABox(p) : ''}
-          ${!news.length && !ups.length && !diff.missing.length && !diff.dates.length ? '<div class="okbox">Everything in this file is already up to date.</div>' : ''}
+          ${!news.length && !ups.length && !linked.length && !diff.missing.length && !diff.dates.length ? '<div class="okbox">Everything in this file is already up to date.</div>' : ''}
         </div></div>`;
     }
     openModal({
@@ -1354,6 +1401,7 @@
         if (t.dataset.rk === 'include') r.include = t.checked;
         if (t.dataset.rk === 'line') r.skipLines[t.dataset.l] = !t.checked;
         if (t.dataset.rk === 'upd') { const rec = r.p.records[+t.dataset.rec]; if (t.checked) r.skipUpd.delete(rec); else r.skipUpd.add(rec); }
+        if (t.dataset.rk === 'link') { const rec = r.p.records[+t.dataset.rec]; if (t.checked) r.noLink.delete(rec); else r.noLink.add(rec); }
         if (t.dataset.rk === 'cat' && t.value) { const rec = r.p.records[+t.dataset.rec]; if (rec.line !== t.value) rec.group = null; rec.line = t.value; rec.catOk = true; }
         if (t.dataset.rk === 'pe') r.peUploaded = t.checked;
         if (t.dataset.rk === 'petrack') r.peTrack = t.checked;
@@ -1371,13 +1419,97 @@
           }
           let n = 0, u = 0;
           // re-diff against the live case in order, so each file sees the ones applied before it
-          R.forEach(r => { if (r.include && !r.p.error) { r.diff = D.diffImport(c, r.p); r.notify = toast; const x = applyImport(c, r); r.notify = null; n += x.nNew; u += x.nUpd; } });
+          R.forEach(r => { if (r.include && !r.p.error) { r.diff = DM.diffImport(c, r.p, { noLink: r.noLink }); r.notify = toast; const x = applyImport(c, r); r.notify = null; n += x.nNew; u += x.nUpd; } });
+          viperRefresh();
           closeModal(); saveCase(c); flush(); toast(`Import applied — ${n} new, ${u} updated`);
           if (CTX && CTX.audit) R.forEach(r => {
             if (!r.include || r.p.error) return;
             CTX.audit('discovery_tracker_imported', { case_number: CTX.caseNumber, type: r.p.type, records: r.p.records.length, files: (r.files || []).map(x => ({ file: x.path ? x.path[1] : x.name, sha256: x.sha || '' })) });
           });
           if (lost.length) toast(`Imported, but no copy could be kept of: ${lost.join(', ')}. Use Attach file on the History tab.`, true);
+        },
+      },
+    });
+  }
+
+  // ------------------------------------------------------------------ VIPER case data (other tabs of this case → expected items)
+  // dt-links.js reads the case's modules (ctx.viperData()); DTModel compares them with the tracker. Nothing is added without a review,
+  // nothing is ever marked Discovered, and anything the officer unchecks is declined for good (History tab can offer it again).
+  function viperDerive() {
+    if (!S.cur || !CTX || typeof CTX.viperData !== 'function' || !window.DTLinks) return null;
+    try { return window.DTLinks.derive(CTX.viperData() || {}); } catch (e) { console.error('[DT] VIPER case data', e); return null; }
+  }
+  function viperRefresh() {
+    S.vdiff = null;
+    const c = S.cur, dv = viperDerive(); if (!c || !dv) return null;
+    let d = DM.viperDiff(c, dv);
+    if (DM.viperTouch(c, d)) { d = DM.viperDiff(c, dv); S.dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(flush, 450); }
+    S.vdiff = d;
+    return d;
+  }
+  function viperReview() {
+    const c = S.cur; if (!c) return;
+    let d = viperRefresh();
+    if (!d) { toast('VIPER case data is not available here', true); return; }
+    const st = { skip: new Set(), skipUpd: new Set(), skipLinks: new Set(), skipOff: new Set(), busy: false };
+    const RANK = s => D.STATUS_RANK[s] || 0;
+    const LBL = id => LINES[id] ? LINES[id].label.replace(/\s*\(.*$/, '') : id;
+    const stTxt = s => `<span class="st st-${s}">${ICON[s]}</span> ${SHORT[s]}`;
+    const box = (kind, key, on) => `<input type="checkbox" data-vk="${kind}" data-k="${esc(key)}" ${on ? 'checked' : ''}>`;
+    function body() {
+      const reviewUps = d.updates.filter(u => u.status || u.cls || u.name);
+      const bySrc = new Map(); d.news.forEach(r => { const k = r.src || r.module; if (!bySrc.has(k)) bySrc.set(k, []); bySrc.get(k).push(r); });
+      const groups = [...bySrc.entries()].map(([src, recs]) => {
+        const on = recs.filter(r => !st.skip.has(r.key)).length;
+        return `<div class="imp"><div class="imp-h"><label class="chk"><input type="checkbox" data-vk="grp" data-k="${esc(src)}" ${on === recs.length ? 'checked' : ''}> <b>${esc(src)}</b></label><span class="grow"></span><span class="chip accent">${on} of ${recs.length}</span></div>
+          <div class="imp-b"><div class="imp-list">${recs.map(r => `<div class="imp-row vrow">${box('new', r.key, !st.skip.has(r.key))}
+            <span class="nm"><b>${esc(r.name)}</b> <span class="faint">${esc(LBL(r.line))}${r.cls === 'na' ? ' · N/A' : ''}</span>${r.why ? `<div class="faint vwhy">${esc(r.why)}</div>` : ''}</span>
+            <span>${stTxt(r.status)}</span></div>`).join('')}</div></div></div>`;
+      }).join('');
+      const ups = reviewUps.length ? `<div class="imp"><div class="imp-h"><b>Changes to items VIPER expected earlier</b><span class="grow"></span><span class="chip ok">${reviewUps.length}</span></div><div class="imp-b"><div class="imp-list">${reviewUps.map(u => `<div class="imp-row vrow">${box('upd', u.rec.key, !st.skipUpd.has(u.rec.key))}
+          <span class="nm"><b>${esc(displayName(c, u.item))}</b> <span class="faint">${esc(u.rec.src || '')}</span>${u.name ? `<div class="faint">Renamed in VIPER → “${esc(u.name.to)}”</div>` : ''}${u.cls ? `<div class="faint">${u.cls.to === 'na' ? `Not for discovery (N/A)${u.rec.why ? ': ' + esc(u.rec.why) : ''}` : 'Discoverable again'}</div>` : ''}</span>
+          <span>${u.status ? `${stTxt(u.status.from)} → ${stTxt(u.status.to)}` : ''}</span></div>`).join('')}</div></div></div>` : '';
+      const links = d.links.length ? `<div class="imp"><div class="imp-h"><b>Already imported</b> <span class="faint">— VIPER's record looks like an item the tracker already has. Uncheck if they're not the same thing.</span></div><div class="imp-b"><div class="imp-list">${d.links.map(l => `<div class="imp-row vrow">${box('link', l.rec.key, !st.skipLinks.has(l.rec.key))}
+          <span class="nm"><b>${esc(l.rec.name)}</b> <span class="faint">${esc(l.rec.src || '')}</span><div class="faint">→ ${esc(displayName(c, l.item))} (same ${esc(l.why)})</div></span>
+          <span>${RANK(l.rec.status) > RANK(l.item.status) && !(l.item.locked || {}).status ? `${stTxt(l.item.status)} → ${stTxt(l.rec.status)}` : '<span class="faint">linked only</span>'}</span></div>`).join('')}</div></div></div>` : '';
+      const offs = d.officers.length ? `<div class="imp"><div class="imp-h"><b>Officers from the RMS import</b> <span class="faint">— added to the Officers tab as owing a report</span></div><div class="imp-b"><div class="imp-list">${d.officers.map(o => `<div class="imp-row vrow">${box('off', DM.offKey(o), !st.skipOff.has(DM.offKey(o)))}
+          <span class="nm"><b>${esc(officerName(o))}</b>${o.rmsNo ? ` <span class="faint">#${esc(o.rmsNo)}</span>` : ''}</span><span></span></div>`).join('')}</div></div></div>` : '';
+      const info = d.info.length ? `<div class="explain"><b>${d.info.length} propert${d.info.length > 1 ? 'ies' : 'y'} in the RMS report ${d.info.length > 1 ? 'are' : 'is'} not on the last Qtel list.</b> Check Qtel before the next PE List goes to the DA.
+          <div class="faint" style="font-size:12px">${esc(d.info.slice(0, 8).map(p => [p.desc, p.serial && 'serial ' + p.serial].filter(Boolean).join(', ')).join(' · '))}${d.info.length > 8 ? ' …' : ''}</div></div>` : '';
+      const nDecl = Object.keys(c.viperDeclined).length;
+      const decl = nDecl ? `<div class="faint vdecl">${nDecl} record${nDecl > 1 ? 's were' : ' was'} declined earlier and ${nDecl > 1 ? 'are' : 'is'} not offered. <a href="#" data-mact="undecline">Offer ${nDecl > 1 ? 'them' : 'it'} again</a></div>` : '';
+      const none = !d.pending ? '<div class="okbox">Nothing new from this case\'s VIPER tabs. Everything VIPER knows about is already on the tracker.</div>' : '';
+      return `${none}<div class="explain">Expected items come in as <b>To Do</b>, <b>Awaiting</b> or <b>Stored</b>, never Discovered: the imports from Evidence.com, Laserfiche, the DA Portal and Qtel show what reached the DA. <b>Unchecked items are declined and not offered again.</b></div>
+        ${groups}${ups}${links}${offs}${info}${decl}`;
+    }
+    const counts = () => {
+      const n = d.news.filter(r => !st.skip.has(r.key)).length, x = d.news.length - n + d.officers.filter(o => st.skipOff.has(DM.offKey(o))).length;
+      return { n, x };
+    };
+    openModal({
+      title: 'Review VIPER case data', wide: true,
+      body,
+      foot: () => { const k = counts(); return `<span class="grow faint">${d.pending ? `Adds ${k.n} item${k.n === 1 ? '' : 's'}${k.x ? ` · declines ${k.x}` : ''}` : ''}</span><button class="btn" data-mact="close">${d.pending ? 'Later' : 'Close'}</button>${d.pending ? '<button class="btn primary" data-mact="apply">Apply</button>' : ''}`; },
+      onChange: e => {
+        const t = e.target, k = t.dataset.k, kind = t.dataset.vk; if (!kind) return;
+        const set = { new: st.skip, upd: st.skipUpd, link: st.skipLinks, off: st.skipOff }[kind];
+        if (set) { if (t.checked) set.delete(k); else set.add(k); }
+        if (kind === 'grp') d.news.filter(r => (r.src || r.module) === k).forEach(r => { if (t.checked) st.skip.delete(r.key); else st.skip.add(r.key); });
+        drawModal();
+      },
+      act: {
+        undecline: (el, e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          DM.undecline(c); d = viperRefresh() || d; touch(); drawModal();
+        },
+        apply: () => {
+          if (st.busy) return; st.busy = true;
+          toastMuted = true;
+          let n;
+          try { n = DM.applyViper(c, d, { skip: st.skip, skipUpd: st.skipUpd, skipLinks: st.skipLinks, skipOfficers: st.skipOff }); } finally { toastMuted = false; }
+          closeModal(); viperRefresh(); saveCase(c); flush();
+          toast(`VIPER case data: ${n.added} added · ${n.updated + n.linked} updated${n.officers ? ` · ${n.officers} officer${n.officers > 1 ? 's' : ''}` : ''}${n.declined ? ` · ${n.declined} declined` : ''}`);
+          if (CTX && CTX.audit) CTX.audit('discovery_tracker_imported', { case_number: CTX.caseNumber, type: 'viper', records: d.news.length + d.updates.length + d.links.length + d.officers.length, added: n.added, updated: n.updated, linked: n.linked, declined: n.declined, officers: n.officers });
         },
       },
     });
@@ -1573,6 +1705,31 @@
     return r;
   }
 
+  // Witness list (§11): victims, witnesses and involved persons from the case's tabs + the Officers tab, as a PDF.
+  // Saving it to the case (Forms) moves the witness list item to Stored; it never says Discovered.
+  let wlBusy = false;
+  async function makeWitnessList(it, mode) {
+    const c = S.cur;
+    if (!c || wlBusy) return;
+    if (!CTX || typeof CTX.viperData !== 'function' || !window.DTLinks) { toast('VIPER case data is not available here', true); return; }
+    const rows = window.DTLinks.witnessList(CTX.viperData() || {}, c.officers);
+    if (!rows.length) { toast('There is nobody for the witness list yet', true); return; }
+    const list = { caseNo: c.caseNo, courtCaseNo: (c.viper && c.viper.courtCaseNo) || '', defendants: c.defendants.join('; '), prepared: fmt(today()), rows };
+    const fileName = `${c.caseNo} Witness List.pdf`.replace(/[\\/:*?"<>|]+/g, '_');
+    wlBusy = true;
+    try {
+      const r = await callApi({ op: 'generate', caseNumber: CTX.caseNumber, mode, docs: [{ form: 'W', fileName, list }] });
+      if (!r || r.canceled || mode === 'open') return;
+      const saved = (r.files || []).map(f => f.fileName).join(', ');
+      c.imports.push({ id: D.uid(), date: new Date().toISOString(), type: 'generate', label: 'Witness list made', file: saved, result: `${rows.length} ${rows.length === 1 ? 'person' : 'people'}; ${mode === 'case' ? 'saved to the case (Forms)' : 'saved to a folder'}` });
+      if (it && c.items.includes(it) && (D.STATUS_RANK[it.status] || 0) < (D.STATUS_RANK.stored || 0)) setStatus(c, it, 'stored', today(), 'Witness list made in VIPER');
+      touch();
+      toast(`Witness list saved: ${saved}`);
+    } catch (e) {
+      toast('Witness list: ' + ((e && e.message) || e), true);
+    } finally { wlBusy = false; }
+  }
+
   // ------------------------------------------------------------------ actions
   // Another case's tracker opens on that case's page.
   function openCase(id) {
@@ -1635,7 +1792,16 @@
     goItem: el => { const it = findItem(el.dataset.id); if (!it) return; S.view = 'case'; S.tab = 'checklist'; S.filter = 'all'; S.q = ''; S.open[it.line] = true; if (it.group) S.openG[it.group] = true; S.sel = { t: 'item', id: it.id }; render(); const r = ROOT.querySelector(`.it[data-id="${it.id}"]`); if (r) r.scrollIntoView({ block: 'center' }); },
     setCls: el => { const it = findItem(S.sel.id); if (!it) return; it.cls = el.dataset.v; it.locked.cls = true; hist(it, `Marked ${CLS.find(x => x[0] === it.cls)[1]}`); touch(); },
     setStatus: el => { const it = findItem(S.sel.id); if (!it) return; if (setStatus(S.cur, it, el.dataset.v, today(), 'manual')) { it.locked.status = true; touch(); } },
-    delItem: async el => { const it = findItem(el.dataset.id); if (!it || !(await ask(`Delete “${esc(displayName(S.cur, it))}”?`, { danger: true, okText: 'Delete' }))) return; S.cur.items = S.cur.items.filter(i => i !== it); S.sel = null; touch(); },
+    delItem: async el => { const it = findItem(el.dataset.id); if (!it || !(await ask(`Delete “${esc(displayName(S.cur, it))}”?${Array.isArray(it.origins) && it.origins.length ? ' VIPER will not offer it again (History tab can undo that).' : ''}`, { danger: true, okText: 'Delete' }))) return; DM.forgetItem(S.cur, it); S.cur.items = S.cur.items.filter(i => i !== it); S.sel = null; viperRefresh(); touch(); },
+    viperReview: (el, e) => { if (e && e.preventDefault) e.preventDefault(); viperReview(); },
+    viperUndecline: async () => { if (!(await ask('Offer every declined VIPER record again in the next review?', { okText: 'Offer again' }))) return; DM.undecline(S.cur); viperRefresh(); touch(); },
+    witnessList: el => makeWitnessList(findItem(el.dataset.id), el.dataset.mode === 'open' ? 'open' : 'case'),
+    showOrigin: el => {
+      const it = findItem(el.dataset.id), o = it && (it.origins || [])[+el.dataset.i];
+      if (!o || !CTX || typeof CTX.showOrigin !== 'function') return;
+      flush(); close();
+      try { CTX.showOrigin(Object.assign({}, o)); } catch (x) { console.error(x); }
+    },
     setOv: el => {
       setOverride(S.cur, S.sel.id, el.dataset.v);
       touch();
@@ -1847,7 +2013,8 @@
     outCache = new WeakMap();
   }
   // ctx: { caseId, caseNumber, ensure() → case (creates it), save(c), listCases(), gotoCase(caseNumber),
-  //        audit(ev, data), confirm(html, opts), api(req), onClose() }
+  //        audit(ev, data), confirm(html, opts), api(req), onClose(),
+  //        viperData() → dt-links snapshot of the case's other tabs (optional), showOrigin(origin) (optional) }
   function open(ctx, opts) {
     if (!D || !DM) throw new Error('Discovery Tracker failed to load');
     if (!HOST) build();
@@ -1861,6 +2028,10 @@
     }
     S.view = opts && opts.view === 'out' ? 'out' : 'case';
     refreshCases();
+    viperRefresh();
+    // opened from a VIPER page's discovery chip: show that item
+    const want = opts && opts.item ? findItem(opts.item) : null;
+    if (want) { S.view = 'case'; S.tab = 'checklist'; S.filter = 'all'; S.q = ''; S.open[want.line] = true; if (want.group) S.openG[want.group] = true; S.sel = { t: 'item', id: want.id }; }
     S.ready = true;
     syncTheme();
     HOST.style.display = 'block';
@@ -1868,6 +2039,8 @@
     document.documentElement.classList.add('dt-open');
     render();
     const r = ROOT.querySelector('.dt-root'); if (r) r.focus({ preventScroll: true });
+    if (want) { const row = ROOT.querySelector(`.it[data-id="${want.id}"]`); if (row) row.scrollIntoView({ block: 'center' }); }
+    if (opts && opts.review && S.vdiff && S.vdiff.pending) viperReview();
     return true;
   }
   function close() {
@@ -1886,5 +2059,5 @@
     open(ctx);
     if (list.length) startImport(list);
   }
-  window.DTApp = { open, close, isOpen, importFiles, _test: { S, Sources, render, importReview, startImport, compareModal, applyImport, parseFile, generateDocs, migrate, prosReportModal, mailModal, contactsModal, jeffcoFormModal, filingBox, getModal: () => M } };
+  window.DTApp = { open, close, isOpen, importFiles, _test: { S, Sources, render, importReview, startImport, compareModal, applyImport, parseFile, generateDocs, migrate, prosReportModal, mailModal, contactsModal, jeffcoFormModal, filingBox, viperReview, viperRefresh, makeWitnessList, getModal: () => M } };
 })();

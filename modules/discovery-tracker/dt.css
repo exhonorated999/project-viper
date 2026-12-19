@@ -299,6 +299,18 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .imp-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .warnbox { padding: 9px 12px; border-radius: 6px; background: var(--warn-weak); color: var(--warn); font-size: 12.5px; font-weight: 500; }
 .okbox { padding: 9px 12px; border-radius: 6px; background: var(--ok-weak); color: var(--ok); font-size: 12.5px; font-weight: 500; }
+/* VIPER case data (expected items from the case's other tabs) */
+.vbar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; margin-bottom: 12px; border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-weak); font-size: 13px; }
+.vbar .faint { font-size: 12px; }
+.vbar-i { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 800; font-size: 13px; flex: none; }
+.imp-row.vrow { align-items: start; }
+.imp-row.vrow .nm { white-space: normal; }
+.vwhy { font-size: 12px; margin-top: 1px; }
+.vorg { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 3px 0; }
+.vro input { background: var(--surface-2); }
+.vdecl { font-size: 12.5px; padding: 4px 2px; }
+.vhist { padding: 12px 14px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.vhist .tbl td { font-size: 12.5px; }
 /* filing (v1.1.0) */
 .fil-edit > summary { cursor: pointer; font-size: 12.5px; color: var(--accent-text); }
 .fil-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 8px; }

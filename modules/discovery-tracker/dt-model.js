@@ -180,6 +180,14 @@
     }
     c.filing = Object.assign({ county: '', type: '', juvenile: false, unit: '', felony: null, evidence: { physical: null, digital: null }, people: {}, req: {}, notified: null, dispatchReq: null, m1: false, fromReport: null }, c.filing || {});
     c.filing.evidence = Object.assign({ physical: null, digital: null }, c.filing.evidence || {});
+    // Expected discovery from VIPER modules (SPEC §11): what was declined, links the officer said were wrong, the refresh log,
+    // and the court facts from the Prosecution tab.
+    const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    c.viperDeclined = plain(c.viperDeclined) ? c.viperDeclined : {};
+    c.viperNoLink = plain(c.viperNoLink) ? c.viperNoLink : {};
+    c.viperLog = Array.isArray(c.viperLog) ? c.viperLog : [];
+    c.viper = Object.assign({ courtCaseNo: '', daName: '', next: null }, plain(c.viper) ? c.viper : {});
+    c.items.forEach(i => { if (i.origins !== undefined && !Array.isArray(i.origins)) delete i.origins; });
     return c;
   }
   // Fold item b (a later copy of the same document) into item a.
@@ -305,6 +313,12 @@
       } else {
         const it = ch.item;
         if (skipUpd.has(r)) continue;
+        // an item VIPER expected, now found in this file: the file owns it from here on (the VIPER link stays)
+        if (ch.linked) {
+          hist(it, `Found in ${p.label}: ${r.name}`, now);
+          it.source = r.source || p.type;
+          if (!it.group && r.group) { it.group = r.group; it.groupLabel = r.groupLabel || ''; }
+        }
         if (ch.status) setStatus(c, it, ch.status.to, r.date || now, p.label, R.notify);
         ch.loc.forEach(k => { it.loc[k] = true; });
         if (ch.attachKey) it.key = r.key;
@@ -718,6 +732,245 @@
     };
   }
 
+  // ------------------------------------------------------------------ expected discovery from VIPER modules (SPEC §11)
+  // dt-links.js derives records from the case's modules; these functions compare them with the tracker case.
+  // A module never marks anything Discovered, never touches a locked field, and a declined record is never offered again.
+  const RANK = D.STATUS_RANK;
+  const VIPER_LOG_MAX = 30;
+  const originKey = o => `viper:${o.module}:${o.id}:${o.part}`;
+  const originsOf = it => (Array.isArray(it.origins) ? it.origins : []);
+  const recOrigins = r => [r.origin].concat(r.extra || []);
+  const nrm = v => String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const offKey = o => `officer:${String(o.last || '').trim().toLowerCase()}|${String(o.first || '').trim().toLowerCase()}`;
+  const updKey = u => `upd:${u.rec.key}:${u.status ? u.status.to : ''}:${u.cls ? u.cls.to : ''}:${u.name ? nrm(u.name.to).slice(0, 40) : ''}`;
+  // same checklist line, or the same family (a sub line and its parent, or two sub lines of one parent)
+  function sameFamily(a, b) {
+    if (a === b) return true;
+    const A = LINES[a], B = LINES[b]; if (!A || !B) return false;
+    return A.into === b || B.into === a || (!!A.into && A.into === B.into);
+  }
+  function originMap(c) {
+    const m = new Map();
+    c.items.forEach(it => originsOf(it).forEach(o => { if (!m.has(originKey(o))) m.set(originKey(o), it); }));
+    return m;
+  }
+  const itemText = i => nrm([i.name, (i.meta || {}).portalFile, (i.meta || {}).desc, (i.meta || {}).serial, (i.meta || {}).title, i.key].filter(Boolean).join(' '));
+  // Does the item carry one of the record's identifiers? barcode / serial anywhere; a reference number only within the line family.
+  function hintHit(hints, line, it) {
+    const H = hints || {}, text = itemText(it), bc = nrm((it.meta || {}).barcode), qk = String(it.key || '').startsWith('qtel:') ? nrm(it.key.slice(5)) : '';
+    for (const b of H.barcodes || []) if (b === bc || b === qk || (b.length >= 6 && text.includes(b))) return 'barcode ' + b;
+    for (const s of H.serials || []) if (s.length >= 5 && text.includes(s)) return 'serial ' + s;
+    for (const r of H.refs || []) if (r.length >= 5 && sameFamily(it.line, line) && text.includes(r)) return 'number ' + r;
+    return null;
+  }
+  // Fields VIPER refreshes without asking (they explain the item; nothing the officer set).
+  function quietMeta(it, r) {
+    const was = JSON.stringify([it.meta.viperWhy, it.meta.viperHints, it.meta.viperOverdue]);
+    it.meta.viperWhy = r.why; it.meta.viperHints = r.hints;
+    if (r.meta && r.meta.overdue) it.meta.viperOverdue = r.meta.overdue; else delete it.meta.viperOverdue;
+    return JSON.stringify([it.meta.viperWhy, it.meta.viperHints, it.meta.viperOverdue]) !== was;
+  }
+  function viperUpdate(c, it, r) {
+    const lk = it.locked || {}, own = it.source === 'viper';
+    const u = { rec: r, item: it, status: null, cls: null, name: null, origins: [] };
+    if (RANK[r.status] > RANK[it.status] && !lk.status) u.status = { from: it.status, to: r.status };
+    if (own && !lk.cls) {
+      if (r.cls === 'na' && it.cls === 'disc') u.cls = { from: 'disc', to: 'na' };
+      else if (r.cls === 'disc' && it.cls === 'na' && it.meta.viperNa) u.cls = { from: 'na', to: 'disc' };
+    }
+    if (own && !lk.name && r.name && r.name !== it.name) u.name = { from: it.name, to: r.name };
+    const have = new Set(originsOf(it).map(originKey));
+    recOrigins(r).forEach(o => { if (!have.has(originKey(o))) u.origins.push(o); });
+    if (!u.status && !u.cls && !u.name && !u.origins.length) return null;
+    if (!u.status && !u.cls && !u.name) return u;   // only a new link (e.g. a parsed return): nothing to decline
+    return c.viperDeclined[updKey(u)] ? (u.origins.length ? Object.assign(u, { status: null, cls: null, name: null }) : null) : u;
+  }
+
+  /** Compare dt-links derive() output with the tracker case.
+   *  → { news[rec], updates[{rec,item,status,cls,name,origins}], links[{rec,item,why}], declined[rec], quiet[{rec,item}],
+   *      officers[{last,first,rmsNo}], info[{report,desc,serial}], court: {courtCaseNo,daName,next}|null (when it changed), pending } */
+  function viperDiff(c, derived) {
+    const dv = derived || {}, recs = Array.isArray(dv.recs) ? dv.recs : [];
+    const byOrigin = originMap(c), used = new Set();
+    const news = [], updates = [], links = [], declined = [], quiet = [];
+    for (const r of recs) {
+      let it = null;
+      for (const o of recOrigins(r)) { it = byOrigin.get(originKey(o)); if (it) break; }
+      if (it) {
+        used.add(it.id); quiet.push({ rec: r, item: it });
+        const u = viperUpdate(c, it, r); if (u) updates.push(u);
+        continue;
+      }
+      if (c.viperDeclined[r.key]) { declined.push(r); continue; }
+      // something an import already brought in (an Evidence.com file with the phone's barcode, a Qtel item, a Laserfiche warrant)
+      const no = new Set(c.viperNoLink[r.key] || []);
+      let why = null;
+      const hit = c.items.find(i => !used.has(i.id) && !originsOf(i).length && i.source !== 'viper' && !no.has(i.id) && (why = hintHit(r.hints, r.line, i)));
+      if (hit) { used.add(hit.id); links.push({ rec: r, item: hit, why }); continue; }
+      news.push(r);
+    }
+    const officers = [];
+    (Array.isArray(dv.officers) ? dv.officers : []).forEach(o => {
+      if (!o || !o.last || c.viperDeclined[offKey(o)]) return;
+      if (c.officers.some(x => D.sameOfficer(x, o)) || officers.some(x => D.sameOfficer(x, o))) return;
+      officers.push(o);
+    });
+    // property in the RMS report that the last Qtel list doesn't show (information only)
+    const info = [];
+    if (c.checks.qtel) {
+      const pe = c.items.filter(i => i.line === 'pe_items').map(itemText);
+      (Array.isArray(dv.rmsProperty) ? dv.rmsProperty : []).forEach(p => { const sn = nrm(p.serial); if (sn.length >= 5 && !pe.some(t => t.includes(sn))) info.push(p); });
+    }
+    const ct = dv.court && typeof dv.court === 'object' ? dv.court : null;
+    const court = ct && JSON.stringify([ct.courtCaseNo || '', ct.daName || '', ct.next || null]) !== JSON.stringify([c.viper.courtCaseNo, c.viper.daName, c.viper.next]) ? ct : null;
+    const pending = news.length + updates.filter(u => u.status || u.cls || u.name).length + links.length + officers.length;
+    return { news, updates, links, declined, quiet, officers, info, court, pending };
+  }
+
+  /** Court facts from the Prosecution tab (header only; not reviewed). Returns true when something changed. */
+  function setCourt(c, court) {
+    const ct = court || {};
+    const next = ct.next && ct.next.date ? { date: String(ct.next.date), time: String(ct.next.time || ''), type: String(ct.next.type || ''), courtroom: String(ct.next.courtroom || '') } : null;
+    const was = JSON.stringify(c.viper);
+    c.viper = { courtCaseNo: String(ct.courtCaseNo || ''), daName: String(ct.daName || ''), next };
+    return JSON.stringify(c.viper) !== was;
+  }
+
+  /** Without review: link records to items that already carry them (e.g. a second parsed return) and refresh the
+   *  "why" text. Returns true when the case changed. */
+  function viperTouch(c, diff) {
+    let ch = false;
+    (diff.quiet || []).forEach(q => { if (quietMeta(q.item, q.rec)) ch = true; });
+    (diff.updates || []).forEach(u => {
+      if (u.status || u.cls || u.name || !u.origins.length) return;
+      u.item.origins = originsOf(u.item).concat(u.origins); ch = true;
+    });
+    if (diff.court) ch = setCourt(c, diff.court) || ch;
+    return ch;
+  }
+
+  /** Apply the officer's review. Everything is keyed by record key (rec.key); officers by offKey.
+   *  opts = { skip: Set (new records not wanted → declined), skipUpd: Set, skipLinks: Set, skipOfficers: Set, notify } */
+  function applyViper(c, diff, opts) {
+    const o = opts || {}, now = today();
+    const skip = o.skip || new Set(), skipUpd = o.skipUpd || new Set(), skipLinks = o.skipLinks || new Set(), skipOff = o.skipOfficers || new Set();
+    const n = { added: 0, updated: 0, linked: 0, declined: 0, officers: 0 };
+    viperTouch(c, diff);
+    diff.news.forEach(r => {
+      if (skip.has(r.key)) { c.viperDeclined[r.key] = { d: now, name: r.name, src: r.src || '' }; n.declined++; return; }
+      const it = newItem({ name: r.name, line: r.line, cls: r.cls, status: r.status, source: 'viper', notes: r.notes, meta: Object.assign({}, r.meta) });
+      delete it.meta.overdue;
+      quietMeta(it, r);
+      it.origins = recOrigins(r).map(x => Object.assign({}, x));
+      it.catOk = true;   // the line comes from what VIPER knows the record is
+      it.dates[r.status] = r.date || now;
+      hist(it, `Expected from VIPER · ${r.src || r.module} (${SHORT[r.status]})${r.why ? ' · ' + r.why : ''}`, now);
+      c.items.push(it); n.added++;
+    });
+    diff.updates.forEach(u => {
+      if (!u.status && !u.cls && !u.name) return;   // link-only: done by viperTouch
+      if (skipUpd.has(u.rec.key)) { c.viperDeclined[updKey(u)] = { d: now, name: u.rec.name, src: u.rec.src || '' }; return; }
+      const it = u.item, src = 'VIPER · ' + (u.rec.src || u.rec.module);
+      if (u.status) setStatus(c, it, u.status.to, u.rec.date || now, src, o.notify);
+      if (u.cls) {
+        it.cls = u.cls.to;
+        if (u.cls.to === 'na') it.meta.viperNa = true; else delete it.meta.viperNa;
+        hist(it, u.cls.to === 'na' ? `${u.rec.why || 'Not discoverable in VIPER'} → N/A` : 'Discoverable again in VIPER → Discoverable', now);
+      }
+      if (u.name) { hist(it, `Renamed in VIPER: “${it.name}” → “${u.name.to}”`, now); it.name = u.name.to; }
+      if (u.origins.length) it.origins = originsOf(it).concat(u.origins);
+      n.updated++;
+    });
+    diff.links.forEach(l => {
+      const it = l.item, r = l.rec;
+      if (skipLinks.has(r.key)) { const a = c.viperNoLink[r.key] = c.viperNoLink[r.key] || []; if (!a.includes(it.id)) a.push(it.id); return; }
+      it.origins = originsOf(it).concat(recOrigins(r).map(x => Object.assign({}, x)));
+      quietMeta(it, r);
+      hist(it, `Linked to VIPER · ${r.src || r.module}: ${r.name} (same ${l.why})`, now);
+      if (RANK[r.status] > RANK[it.status] && !(it.locked || {}).status) setStatus(c, it, r.status, r.date || now, 'VIPER · ' + (r.src || r.module), o.notify);
+      n.linked++;
+    });
+    diff.officers.forEach(x => {
+      if (skipOff.has(offKey(x))) { c.viperDeclined[offKey(x)] = { d: now, name: `${x.last}, ${x.first}`.replace(/, $/, ''), src: 'RMS Import' }; n.declined++; return; }
+      if (c.officers.some(y => D.sameOfficer(y, x))) return;
+      c.officers.push({ id: D.uid(), last: x.last, first: x.first || '', badge: x.rmsNo || '', employeeId: x.employeeId || '', rmsNo: x.rmsNo || '', assignment: '', expected: true, inWitness: false, doneManual: null, sentManual: null });
+      n.officers++;
+    });
+    if (n.added || n.updated || n.linked || n.declined || n.officers) {
+      c.viperLog.push(Object.assign({ date: new Date().toISOString() }, n));
+      if (c.viperLog.length > VIPER_LOG_MAX) c.viperLog.splice(0, c.viperLog.length - VIPER_LOG_MAX);
+    }
+    return n;
+  }
+
+  /** Offer declined records again (all, or the given keys). Also forgets "not the same thing" link answers. */
+  function undecline(c, keys) {
+    const ks = keys ? [].concat(keys) : Object.keys(c.viperDeclined);
+    ks.forEach(k => { delete c.viperDeclined[k]; delete c.viperNoLink[k]; });
+    if (!keys) c.viperNoLink = {};
+    return ks.length;
+  }
+  /** Deleting an item VIPER expected: its records count as declined, so the next refresh doesn't bring it back. */
+  function forgetItem(c, it) {
+    const now = today();
+    originsOf(it).forEach(o => { c.viperDeclined[originKey(o)] = { d: now, name: it.name, src: o.module }; });
+  }
+
+  // An import record that is the thing VIPER expected (same barcode / serial / number, or the only expected item on a
+  // one-of-a-kind line). Discovered and N/A items are never filled.
+  const SINGLE_LINES = ['pros_report', 'witness_list'];
+  function expectedFor(c, rec, used) {
+    const cands = c.items.filter(i => i.source === 'viper' && originsOf(i).length && !used.has(i.id) && i.status !== 'discovered' && i.cls === 'disc');
+    if (!cands.length) return null;
+    const probe = { name: rec.matchName || rec.name, key: rec.key, line: rec.line, meta: rec.meta || {} };
+    const hit = cands.find(i => hintHit(i.meta.viperHints, i.line, probe));
+    if (hit) return hit;
+    if (SINGLE_LINES.includes(rec.line)) { const on = cands.filter(i => i.line === rec.line); if (on.length === 1) return on[0]; }
+    return null;
+  }
+  /** D.diffImport, plus: a 'new' record that fills an item VIPER expected becomes an update of that item (kind 'update',
+   *  linked: true). opts.noLink = Set of records the officer said are not the expected item. d.linked lists them. */
+  function diffImport(c, p, opts) {
+    const d = D.diffImport(c, p);
+    const noLink = (opts && opts.noLink) || new Set();
+    const used = new Set(d.matched.map(m => m.item.id));
+    d.linked = [];
+    d.changes = d.changes.map(ch => {
+      if (ch.kind !== 'new' || noLink.has(ch.rec)) return ch;
+      const it = expectedFor(c, ch.rec, used);
+      if (!it) return ch;
+      used.add(it.id);
+      const r = ch.rec, lk = it.locked || {};
+      const up = { kind: 'update', rec: r, item: it, status: null, loc: [], attachKey: !!r.key, regress: false, gone: false, linked: true };
+      if (RANK[r.status] > RANK[it.status] && !lk.status) up.status = { from: it.status, to: r.status };
+      Object.keys(r.loc || {}).forEach(k => { if (r.loc[k] && !(it.loc || {})[k]) up.loc.push(k); });
+      d.matched.push({ item: it, rec: r });
+      d.linked.push({ item: it, rec: r });
+      return up;
+    });
+    return d;
+  }
+
+  /** For the VIPER pages: 'module:id' → [{ item, part }] (one entry per item part that links back). */
+  function originIndex(c) {
+    const m = new Map();
+    c.items.forEach(it => originsOf(it).forEach(o => {
+      const k = `${o.module}:${o.id}`;
+      if (!m.has(k)) m.set(k, []);
+      if (!m.get(k).some(x => x.item === it)) m.get(k).push({ item: it, part: o.part });
+    }));
+    return m;
+  }
+  /** Discovery status of one item, as the VIPER pages show it. tone = ok | warn | wait | todo | na */
+  function chip(it) {
+    const loc = it.loc || {}, d = it.dates || {};
+    if (it.cls !== 'disc') return { tone: 'na', text: 'Not for discovery (N/A)' };
+    if (it.status === 'discovered') return { tone: 'ok', text: `${loc.portal ? 'On DA Portal' : loc.ecom ? 'Shared to DA in Evidence.com' : 'Sent to DA'}${d.discovered ? ' ' + fmt(d.discovered) : ''}` };
+    if (it.status === 'stored') return { tone: 'warn', text: loc.ecom ? 'In Evidence.com, not shared to DA' : loc.lf ? 'In Laserfiche, not on DA Portal' : loc.qtel ? 'In Qtel, not on a PE List sent to DA' : 'Not sent to DA yet' };
+    if (it.status === 'awaiting') return { tone: 'wait', text: 'Awaiting (requested)' };
+    return { tone: 'todo', text: 'To Do for discovery' };
+  }
+
   return Object.freeze({
     SCHEMA, SHORT, IMPORT_ORDER, STORE_PREFIX, SOURCE_DIR,
     migrate, newItem, hist, setStatus, displayName, addProof, mergeEcomParts, byImportOrder, applyImport,
@@ -727,5 +980,6 @@
     JEFFCO_ME, jeffcoStart, jeffcoValues, jeffcoFileName, recordJeffco,
     safeName, sourceFileName, allSources, findSource, sourceBySha, sourceRecord,
     storeKey, create, refreshFromViper, toIntake, fromIntakeEdit, lineState, autoValue, summary,
+    originKey, offKey, sameFamily, viperDiff, viperTouch, applyViper, setCourt, undecline, forgetItem, diffImport, originIndex, chip,
   });
 }));

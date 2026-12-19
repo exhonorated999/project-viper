@@ -311,6 +311,32 @@ const rec = (o) => Object.assign({ id: 'abcd1234', name: 'Evidence export.csv', 
     ok(t2.success, t2.error); eq(t2.files[0].fileName, 'Look.pdf'); eq(audits.length, n, 'a look is not an export');
   });
 
+  // ---- the witness list (SPEC §11; made from scratch, no template)
+  const WROWS = [
+    { role: 'Victim', name: 'Brandt, Oliver', dob: '2012-03-04', age: 14, juvenile: true, address: '1 Example Way, Testville', phone: '555-0101', guardian: 'Brandt, Pat' },
+    { role: 'Witness', name: 'Smart “quote” Ω Person', dob: '', age: null, juvenile: false, address: 'A very long address line that will need wrapping across more than one line in its column 12345', phone: '', guardian: '' },
+    { role: 'Officer', name: 'Ann Sample', dob: '', age: null, juvenile: false, address: '', phone: '', guardian: '', badge: '123' },
+  ];
+  await t('buildWitnessPdf: a PDF with every row, WinAnsi-safe, pages numbered; nobody → refused', async () => {
+    const r = await X.buildWitnessPdf({ caseNo: CASE, courtCaseNo: '26CR0001', defendants: 'ROE, RICHARD', prepared: 'Dec 19, 2026', rows: WROWS });
+    eq(r.mapped, 3); eq(r.bytes.subarray(0, 5).toString(), '%PDF-');
+    const doc = await PDFDocument.load(r.bytes);
+    eq(doc.getPageCount(), 1); ok(/Witness list/.test(doc.getTitle()));
+    const many = await X.buildWitnessPdf({ caseNo: CASE, rows: Array.from({ length: 120 }, (_, i) => ({ role: 'Witness', name: 'Person ' + i })) });
+    ok((await PDFDocument.load(many.bytes)).getPageCount() > 1, 'long lists run onto more pages');
+    let threw = false; try { await X.buildWitnessPdf({ caseNo: CASE, rows: [] }); } catch (e) { threw = /nobody/.test(e.message); }
+    ok(threw);
+  });
+  await t('generate W → Forms .pdf, SHA of the bytes written, audited; an empty list is an error', async () => {
+    const r = await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [{ form: 'W', fileName: `${CASE} Witness List.pdf`, list: { caseNo: CASE, rows: WROWS } }] });
+    ok(r.success, r.error); eq(r.files.map(f => f.fileName), [`${CASE} Witness List.pdf`]);
+    const b = fs.readFileSync(path.join(CASES, CASE, 'Forms', r.files[0].fileName));
+    eq(sha(b), r.files[0].sha);
+    const a = audits.pop(); eq(a.ev, 'DISCOVERY_TRACKER_GENERATED'); eq(a.data.files[0].file, `${CASE} Witness List.pdf`);
+    const e = await call({ op: 'generate', caseNumber: CASE, mode: 'case', docs: [{ form: 'W', fileName: 'x', list: { rows: [] } }] });
+    ok(!e.success && /witness list/.test(e.error), e.error);
+  });
+
   await t('openMail: only mailto: drafts reach the mail program; nothing else opens', async () => {
     const url = D.mailtoUrl({ to: 'a@example.gov; b@example.gov', subject: CASE, body: 'Line 1\nLine 2' });
     const r = await call({ op: 'openMail', caseNumber: CASE, kind: 'dispatch', url });

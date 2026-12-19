@@ -14,7 +14,8 @@
  *   op 'openSource'  { caseNumber, fileName, sha, name, action: 'open'|'show'|'saveAs' }
  *   op 'generate'    { caseNumber, mode: 'case'|'folder'|'open',
  *                      docs: [{ form: 'I'|'F', fileName, fill: {values, notes, header} }
- *                           | { form: 'J', fileName, pdf: {values: {field: text}, contact: {yes, phone, email}} }] }
+ *                           | { form: 'J', fileName, pdf: {values: {field: text}, contact: {yes, phone, email}} }
+ *                           | { form: 'W', fileName, list: {caseNo, courtCaseNo, defendants, prepared, rows[]} }] }  (witness list PDF)
  *                    → { files: [{ fileName, sha, size, mapped, unmapped }] }
  *   op 'openForm'    { caseNumber, fileName, action: 'open'|'show' }  (a generated .docx / .pdf in Forms)
  *   op 'openMail'    { url: 'mailto:…' }  hands a draft to the default mail program. Nothing is sent.
@@ -129,6 +130,80 @@ function fillDocx(templateBytes, fill, deps) {
     });
     zip.updateFile('word/document.xml', Buffer.from(r.xml, 'utf8'));
     return { bytes: zip.toBuffer(), mapped: r.mapped.length, unmapped: r.unmapped.slice() };
+}
+
+/**
+ * The witness list (SPEC §11: victims, witnesses, involved persons and officers from the case).
+ * Made from scratch with pdf-lib (no template). list: { caseNo, courtCaseNo, defendants, prepared,
+ * rows: [{ role, name, dob, age, juvenile, address, phone, guardian, badge }] }.
+ */
+const W_COLS = Object.freeze([
+    ['Role', 78], ['Name', 132], ['DOB (age)', 70], ['Address', 186], ['Phone', 84], ['Parent / guardian', 112], ['Badge', 50],
+]);
+const MAX_W_ROWS = 500;
+async function buildWitnessPdf(list, deps) {
+    const PDFLib = (deps && deps.PDFLib) || require('pdf-lib');
+    const { PDFDocument, StandardFonts, rgb } = PDFLib;
+    const L = list && typeof list === 'object' ? list : {};
+    const rows = (Array.isArray(L.rows) ? L.rows : []).filter(r => r && typeof r === 'object').slice(0, MAX_W_ROWS);
+    if (!rows.length) throw new Error('there is nobody on the witness list');
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+    const cs = new Set(font.getCharacterSet());
+    const T = v => winAnsiText(v, cs).trim().slice(0, 400);
+    doc.setTitle('Witness list' + (T(L.caseNo) ? ' - ' + T(L.caseNo) : ''));
+    doc.setProducer('V.I.P.E.R.'); doc.setCreator('V.I.P.E.R. Discovery Tracker');
+    const PW = 792, PH = 612, M = 40, FS = 9, LH = 11.5;
+    const wrap = (text, width, f) => {
+        const out = []; let cur = '';
+        for (const word of String(text).split(/\s+/).filter(Boolean)) {
+            const tryS = cur ? cur + ' ' + word : word;
+            if (f.widthOfTextAtSize(tryS, FS) <= width) { cur = tryS; continue; }
+            if (cur) out.push(cur);
+            let w = word;
+            while (f.widthOfTextAtSize(w, FS) > width && w.length > 1) {   // a word wider than the column
+                let k = w.length - 1; while (k > 1 && f.widthOfTextAtSize(w.slice(0, k), FS) > width) k--;
+                out.push(w.slice(0, k)); w = w.slice(k);
+            }
+            cur = w;
+        }
+        if (cur) out.push(cur);
+        return out.length ? out : [''];
+    };
+    const pages = [];
+    let page = null, y = 0;
+    const header = () => {
+        page = doc.addPage([PW, PH]); pages.push(page); y = PH - M;
+        page.drawText('Witness list', { x: M, y: y - 14, size: 15, font: bold }); y -= 22;
+        const facts = [T(L.caseNo) && 'Agency case # ' + T(L.caseNo), T(L.courtCaseNo) && 'Court case # ' + T(L.courtCaseNo), T(L.defendants) && 'Defendant: ' + T(L.defendants), T(L.prepared) && 'Prepared ' + T(L.prepared)].filter(Boolean).join('   ');
+        if (facts) { wrap(facts, PW - 2 * M, font).forEach(l => { page.drawText(l, { x: M, y: y - FS, size: FS, font }); y -= LH; }); }
+        y -= 6;
+        let x = M;
+        page.drawRectangle({ x: M, y: y - LH - 3, width: PW - 2 * M, height: LH + 5, color: rgb(0.9, 0.9, 0.9) });
+        W_COLS.forEach(([h, w]) => { page.drawText(h, { x: x + 3, y: y - LH + 1, size: FS, font: bold }); x += w; });
+        y -= LH + 6;
+    };
+    header();
+    for (const r of rows) {
+        const age = Number.isFinite(+r.age) && r.age !== null && r.age !== '' ? ` (${+r.age})` : '';
+        const cells = [
+            T(r.role) + (r.juvenile ? ' (juvenile)' : ''), T(r.name), (T(r.dob) || '') + (T(r.dob) ? age : ''),
+            T(r.address), T(r.phone), r.juvenile ? (T(r.guardian) || 'not recorded') : T(r.guardian), T(r.badge),
+        ];
+        const lines = cells.map((c, i) => wrap(c, W_COLS[i][1] - 6, i === 1 ? bold : font));
+        const h = Math.max(...lines.map(l => l.length)) * LH + 4;
+        if (y - h < M + 14) header();
+        let x = M;
+        lines.forEach((ls, i) => {
+            ls.forEach((l, k) => page.drawText(l, { x: x + 3, y: y - FS - k * LH, size: FS, font: i === 1 ? bold : font }));
+            x += W_COLS[i][1];
+        });
+        y -= h;
+        page.drawLine({ start: { x: M, y: y + 1 }, end: { x: PW - M, y: y + 1 }, thickness: 0.4, color: rgb(0.75, 0.75, 0.75) });
+    }
+    pages.forEach((p, i) => p.drawText(`Page ${i + 1} of ${pages.length}`, { x: PW - M - 60, y: M - 18, size: 8, font }));
+    return { bytes: Buffer.from(await doc.save()), mapped: rows.length, unmapped: [] };
 }
 
 /**
@@ -266,13 +341,19 @@ function createDiscoveryTrackerApi(deps) {
         const tpl = {};
         const built = [];
         for (const d of docs) {
-            const form = d && ['I', 'F', 'J'].includes(d.form) ? d.form : null;
+            const form = d && ['I', 'F', 'J', 'W'].includes(d.form) ? d.form : null;
             if (!form) fail('Unknown checklist form');
+            let out;
+            if (form === 'W') {
+                try { out = await buildWitnessPdf(d.list, deps); }
+                catch (e) { fail('Could not make the witness list: ' + ((e && e.message) || e)); }
+                built.push({ form, name: formName(d.fileName, '.pdf', 'Witness List'), bytes: out.bytes, mapped: out.mapped, unmapped: out.unmapped });
+                continue;
+            }
             if (!tpl[form]) {
                 try { tpl[form] = fs.readFileSync(nodePath.join(templateDir, TEMPLATES[form])); }
                 catch (_) { fail(form === 'J' ? 'The Jeffco form is missing from this install' : 'The checklist template is missing from this install'); }
             }
-            let out;
             if (form === 'J') {
                 const pdf = d.pdf && typeof d.pdf === 'object' ? d.pdf : {};
                 try { out = await fillJeffcoPdf(tpl[form], pdf.values, pdf.contact, deps); }
@@ -378,6 +459,6 @@ function writeNoClobber(fs, dir, name, bytes) {
 }
 
 module.exports = {
-    registerDiscoveryTrackerIpc, createDiscoveryTrackerApi, fillDocx, fillJeffcoPdf, winAnsiText, docxName, formName, cleanFileName, sha256,
+    registerDiscoveryTrackerIpc, createDiscoveryTrackerApi, fillDocx, fillJeffcoPdf, buildWitnessPdf, winAnsiText, docxName, formName, cleanFileName, sha256,
     SOURCE_DIR, FORMS_DIR, TEMPLATES,
 };

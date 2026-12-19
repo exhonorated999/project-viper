@@ -10,6 +10,10 @@
     background-color: rgba(34, 211, 238, .08);
 }
 body.light-mode .dt-drop.dt-drop-on { background-color: rgba(8, 145, 178, .08); border-color: rgba(8, 145, 178, .8); }
+/* The collapsed checklist's header also takes dropped reports. */
+.dt-drop-head { outline: 2px dashed transparent; outline-offset: 6px; transition: outline-color .15s, background-color .15s; }
+.dt-drop-head.dt-drop-on { outline-color: rgba(34, 211, 238, .8); background-color: rgba(34, 211, 238, .08); }
+body.light-mode .dt-drop-head.dt-drop-on { outline-color: rgba(8, 145, 178, .8); background-color: rgba(8, 145, 178, .08); }
 
 /* Overlay host (a shadow root). The page behind it doesn't scroll while it is open. */
 .dt-host { position: fixed; inset: 0; z-index: 9500; }

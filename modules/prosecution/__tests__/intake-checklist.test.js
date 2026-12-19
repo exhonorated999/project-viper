@@ -109,6 +109,8 @@ const NOW = new Date('2026-03-04T10:00:00Z');
   const tag = (id) => (html.match(new RegExp('<input type="text" data-ic-detail="' + id + '"[^>]*>')) || [''])[0];
   ok(tag('cadReport').includes('class="hidden ') && tag('photos') && !tag('photos').includes('hidden'), 'render: detail box only when needed');
   ok(/data-ic="body" class="hidden/.test(UI.renderCard(x, { open: false })), 'render: collapsed');
+  ok(/data-ic="body" class="hidden/.test(UI.renderCard(x)), 'render: collapsed by default');
+  ok(/data-ic="body" class=" mt-4/.test(UI.renderCard(x, { open: true })), 'render: expanded');
   eq(UI.lastExportText({ lastExport: null }), 'Not exported yet', 'lastExportText none');
 
   // ---- pdfText / wrap ----------------------------------------------------------------------

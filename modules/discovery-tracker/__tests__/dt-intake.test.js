@@ -66,9 +66,25 @@ t('strip escapes what it prints', () => {
   const h = UI.renderCard(IC.create({}), { open: true, tracker: { summary: SUM, notes: '<b>x</b>' } });
   ok(!h.includes('<b>x</b>')); ok(h.includes('&lt;b&gt;x&lt;/b&gt;'));
 });
-t('collapsed card still shows the strip (drop zone reachable)', () => {
+t('collapsed card (the default) hides the strip but its header still takes dropped reports', () => {
   const h = UI.renderCard(IC.create({}), { open: false, tracker: { summary: SUM } });
-  ok(h.includes('data-dt-drop'));
+  ok(!h.includes('class="dt-strip')); ok(!h.includes('data-dt-act="choose"'));
+  ok(/class="dt-drop-head rounded-lg" data-dt-drop /.test(h), 'header is the drop zone');
+  ok(h.includes('<span data-dt="summary">4 of 7 discoverable items discovered'), 'tracker counts in the header');
+  ok(h.includes('aria-expanded="false"')); ok(/data-ic="body" class="hidden/.test(h));
+  eq(UI.renderCard(IC.create({}), { tracker: { summary: SUM } }), h, 'no state → collapsed');
+  ok(/\.dt-drop-head\.dt-drop-on/.test(STRIP_CSS));
+});
+t('expanded card shows the strip and no header drop zone', () => {
+  const h = UI.renderCard(IC.create({}), { open: true, tracker: { summary: SUM } });
+  ok(h.includes('class="dt-strip')); ok(!h.includes('dt-drop-head')); ok(h.includes('aria-expanded="true"'));
+  ok((h.match(/data-dt="summary"/g) || []).length === 1, 'one summary element (refreshStrip updates it)');
+});
+t('mount: collapsed by default, header toggles, Add opens it', () => {
+  ok(UI_SRC.includes('{ open: openState[key] === true, tracker: trackerView() }'));
+  ok(UI_SRC.includes('openState[key] = openState[key] !== true;'));
+  const addAt = UI_SRC.indexOf("if (act === 'add') {");
+  ok(addAt > 0 && UI_SRC.slice(addAt, addAt + 250).includes('openState[key] = true;'), 'a new checklist opens expanded');
 });
 t('every dt-* class in the strip markup has a rule in dt-strip.css', () => {
   const classes = new Set();

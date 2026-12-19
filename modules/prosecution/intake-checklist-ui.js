@@ -16,7 +16,7 @@
  *              drop(files)       → files dropped / chosen on the card's drop zone }
  *
  * renderCard(checklist, state) is pure (HTML string) so it loads under node for tests.
- * state = { open, tracker: view() result }.
+ * state = { open (default false: collapsed), tracker: view() result }.
  */
 (function (root, factory) {
     const api = factory(root);
@@ -30,7 +30,7 @@
     const INPUT = 'w-full px-2 py-1.5 bg-viper-dark border border-gray-600 rounded text-sm text-white focus:border-viper-cyan outline-none';
     const BTN = 'px-3 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-50';
 
-    // Open/closed survives re-renders of the tab for the rest of the session.
+    // Collapsed by default. Open/closed survives re-renders of the tab for the rest of the session.
     const openState = {};
 
     function progressText(cl) {
@@ -139,25 +139,34 @@
     function renderCard(cl, state) {
         if (!cl) return renderEmpty();
         const L = IC();
-        const open = !state || state.open !== false;
+        const open = !!(state && state.open);
         const tr = state && state.tracker ? state.tracker : null;
         const trackerNotes = tr && typeof tr.notes === 'string';
+        // Collapsed: just the header (title, tracker counts, progress). Reports can still be dropped on it.
+        const dropHead = !open && !!tr;
         const header = L.HEADER_FIELDS.map(f => `
             <label class="block ${f.id === 'defendants' ? 'md:col-span-2' : ''}">
                 <span class="text-xs text-gray-400">${esc(f.label)}</span>
                 <input type="text" data-ic-h="${esc(f.id)}" maxlength="${f.max}" value="${esc(cl.header[f.id])}" placeholder="${esc(f.hint)}" class="${INPUT} mt-1">
             </label>`).join('');
         const p = L.progress(cl);
+        const headDrop = dropHead ? ' data-dt-drop title="Drop reports here to import them into the Discovery Tracker"' : '';
+        const headCls = dropHead ? 'dt-drop-head ' : '';
         return `
             <div class="glass-card rounded-xl p-6" data-ic="card">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <button type="button" data-ic-act="toggle" class="flex items-center gap-2 text-left" aria-expanded="${open}">
-                        <span class="text-gray-400 text-sm w-4">${open ? '▾' : '▸'}</span>
-                        <h3 class="text-xl font-bold text-viper-cyan">Intake / Discovery Checklist</h3>
+                <div class="${headCls}rounded-lg"${headDrop}>
+                    <button type="button" data-ic-act="toggle" class="w-full flex flex-wrap items-center justify-between gap-3 text-left" aria-expanded="${open}" title="${open ? 'Collapse' : 'Expand'} the checklist">
+                        <span class="flex items-center gap-2 min-w-0">
+                            <span class="text-gray-400 text-base w-4 shrink-0">${open ? '▾' : '▸'}</span>
+                            <span class="min-w-0">
+                                <span class="block text-xl font-bold text-viper-cyan">Intake / Discovery Checklist</span>
+                                ${dropHead ? `<span class="block text-xs text-gray-400 mt-0.5"><span class="text-viper-cyan">Discovery Tracker:</span> <span data-dt="summary">${esc(trackerSummaryText(tr.summary))}</span></span>` : ''}
+                            </span>
+                        </span>
+                        <span data-ic="progress" class="text-xs px-2 py-1 rounded border ${p.requested ? 'border-amber-500/50 text-amber-200 bg-amber-500/10' : 'border-gray-600 text-gray-300'}">${esc(progressText(cl))}</span>
                     </button>
-                    <span data-ic="progress" class="text-xs px-2 py-1 rounded border ${p.requested ? 'border-amber-500/50 text-amber-200 bg-amber-500/10' : 'border-gray-600 text-gray-300'}">${esc(progressText(cl))}</span>
                 </div>
-                ${tr ? renderTrackerStrip(tr) : ''}
+                ${tr && open ? renderTrackerStrip(tr) : ''}
                 <div data-ic="body" class="${open ? '' : 'hidden'} mt-4 space-y-4">
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${header}</div>
                     <p class="text-xs text-gray-500">Tick what has been provided. For the rest choose N/A, In File, Requested or Other.${tr ? ' The Discovery Tracker fills these in from imported reports. Your own changes are kept; choose — to hand a line back to the tracker.' : ''}</p>
@@ -187,7 +196,7 @@
 
         const tracker = ctx.tracker && typeof ctx.tracker.view === 'function' ? ctx.tracker : null;
         const trackerView = () => { if (!tracker) return null; try { return tracker.view() || null; } catch (_) { return null; } };
-        const paint = () => { el.innerHTML = renderCard(ctx.get(), { open: openState[key] !== false, tracker: trackerView() }); };
+        const paint = () => { el.innerHTML = renderCard(ctx.get(), { open: openState[key] === true, tracker: trackerView() }); };
         // After an edit the tracker may change the summary; the fields keep what the user typed.
         const refreshStrip = () => {
             const t = trackerView();
@@ -263,7 +272,7 @@
                 openState[key] = true;
                 if (ctx.commit(cl)) paint();
             } else if (act === 'toggle') {
-                openState[key] = openState[key] === false;
+                openState[key] = openState[key] !== true;
                 paint();
             } else if (act === 'remove') {
                 const ok = ctx.confirm

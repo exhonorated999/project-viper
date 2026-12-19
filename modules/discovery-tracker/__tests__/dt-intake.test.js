@@ -1,0 +1,341 @@
+/* Discovery Tracker on the Intake / Discovery checklist. Run:  node modules/discovery-tracker/__tests__/dt-intake.test.js
+ *
+ * 1. The strip on the checklist card (intake-checklist-ui.js renderCard / trackerSummaryText).
+ * 2. The case page glue (case-detail: _dtLoad … _mountIntakeChecklist), run against a fake localStorage.
+ * 3. Wiring: script order, CSS rules for every dt-* class, audit event names, pdf.js loaded on demand.
+ * All names and numbers are made up.
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..', '..', '..');
+const D = require(path.join(__dirname, '..', 'dt-core.js'));
+const V = require(path.join(__dirname, '..', 'dt-viper-adapter.js'));
+const M = require(path.join(__dirname, '..', 'dt-model.js'));
+const IC = require(path.join(ROOT, 'modules', 'prosecution', 'intake-checklist.js'));
+const UI = require(path.join(ROOT, 'modules', 'prosecution', 'intake-checklist-ui.js'));
+
+let pass = 0, fail = 0; const fails = [];
+function t(name, fn) { try { fn(); pass++; } catch (e) { fail++; fails.push(`✗ ${name}\n    ${e.stack.split('\n').slice(0, 3).join('\n    ')}`); } }
+const eq = (a, b, m) => { const A = JSON.stringify(a), B = JSON.stringify(b); if (A !== B) throw new Error(`${m || ''} expected ${B}, got ${A}`); };
+const ok = (v, m) => { if (!v) throw new Error(m || 'expected true'); };
+
+const CD = fs.readFileSync(path.join(ROOT, 'case-detail-with-analytics.html'), 'utf8');
+const UI_SRC = fs.readFileSync(path.join(ROOT, 'modules', 'prosecution', 'intake-checklist-ui.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, '..', 'dt-app.js'), 'utf8');
+const STRIP_CSS = fs.readFileSync(path.join(__dirname, '..', 'dt-strip.css'), 'utf8');
+const AUDIT_SRC = fs.readFileSync(path.join(ROOT, 'modules', 'audit-log.js'), 'utf8');
+
+const CASE = '202500777';
+
+// ==================================================================== 1. the strip
+const SUM = { items: 9, disc: 7, discovered: 4, stored: 2, awaiting: 1, todo: 0, outstanding: 3, officersMissing: 1, rmsMissing: 2, needCat: 1, imports: 2, sources: 2, lastImport: '2026-12-01', manualLines: 0 };
+
+t('summary text: nothing imported yet', () => {
+  eq(UI.trackerSummaryText(null), 'No reports imported yet.');
+  eq(UI.trackerSummaryText(Object.assign({}, SUM, { items: 0, imports: 0 })), 'No reports imported yet.');
+});
+t('summary text: counts, plural words, no verdicts', () => {
+  const s = UI.trackerSummaryText(SUM);
+  eq(s, '4 of 7 discoverable items discovered · 3 outstanding · 1 officer report owed · 2 RMS supplements not on the DA Portal · 1 to categorize');
+  eq(UI.trackerSummaryText(Object.assign({}, SUM, { disc: 1, discovered: 1, outstanding: 0, officersMissing: 0, rmsMissing: 0, needCat: 0 })), '1 of 1 discoverable item discovered');
+});
+t('card without the tracker hooks has no strip (old behaviour)', () => {
+  const cl = IC.create({});
+  const h = UI.renderCard(cl, { open: true });
+  ok(!h.includes('dt-strip')); ok(!h.includes('data-dt-drop'));
+  ok(h.includes('Notes (optional)'));
+});
+t('card with a tracker shows the strip, drop zone, buttons and file input', () => {
+  const cl = IC.create({});
+  const h = UI.renderCard(cl, { open: true, tracker: { summary: SUM, notes: 'call DA' } });
+  ok(h.includes('class="dt-strip')); ok(h.includes('data-dt-drop')); ok(h.includes('class="dt-drop'));
+  ok(h.includes('data-dt-act="open"')); ok(h.includes('data-dt-act="out"')); ok(h.includes('data-dt-act="choose"'));
+  ok(/<input type="file" data-dt-file multiple accept="\.csv,\.txt,\.tsv,\.pdf,\.eml,\.htm,\.html"/.test(h));
+  ok(h.includes('2 imports · 2 source files kept in the case'));
+  ok(h.includes('Discovery notes for the DA'));
+  ok(h.includes('>call DA</textarea>'), 'tracker notes in the textarea');
+});
+t('strip shows before any tracker exists (summary null) so the first drop can make one', () => {
+  const h = UI.renderCard(IC.create({}), { open: true, tracker: { summary: null } });
+  ok(h.includes('No reports imported yet.')); ok(h.includes('data-dt-drop'));
+  ok(!h.includes('data-dt="meta"'));
+  ok(h.includes('Notes (optional)'), 'no tracker notes yet → checklist notes');
+});
+t('strip escapes what it prints', () => {
+  const h = UI.renderCard(IC.create({}), { open: true, tracker: { summary: SUM, notes: '<b>x</b>' } });
+  ok(!h.includes('<b>x</b>')); ok(h.includes('&lt;b&gt;x&lt;/b&gt;'));
+});
+t('collapsed card still shows the strip (drop zone reachable)', () => {
+  const h = UI.renderCard(IC.create({}), { open: false, tracker: { summary: SUM } });
+  ok(h.includes('data-dt-drop'));
+});
+t('every dt-* class in the strip markup has a rule in dt-strip.css', () => {
+  const classes = new Set();
+  for (const m of UI_SRC.matchAll(/class="([^"]*)"/g)) m[1].split(/\s+/).forEach(c => { if (/^dt-/.test(c)) classes.add(c); });
+  for (const m of UI_SRC.matchAll(/classList\.(?:add|remove|toggle)\('([^']+)'/g)) if (/^dt-/.test(m[1])) classes.add(m[1]);
+  ok(classes.size >= 3, 'found ' + [...classes]);
+  classes.forEach(c => ok(new RegExp('\\.' + c + '\\b').test(STRIP_CSS), 'no rule for .' + c));
+  ok(/\.dt-host\b/.test(STRIP_CSS)); ok(/html\.dt-open/.test(STRIP_CSS));
+});
+
+// ==================================================================== 2. case page glue
+function sliceBetween(src, a, b) {
+  const i = src.indexOf(a); const j = src.indexOf(b, i);
+  if (i < 0 || j < 0) throw new Error('markers not found: ' + a + ' / ' + b);
+  return src.slice(i, j);
+}
+const GLUE = sliceBetween(CD, 'let _dtCache = null;', '// ── Submitted for prosecution');
+
+function fakeStorage(init) {
+  const m = new Map(Object.entries(init || {}));
+  return {
+    get length() { return m.size; },
+    key: i => [...m.keys()][i] ?? null,
+    getItem: k => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: k => m.delete(k),
+    _m: m,
+  };
+}
+// A case page with just enough of itself to run the glue.
+function page(opts) {
+  const o = opts || {};
+  const ls = fakeStorage(o.storage);
+  const env = {
+    localStorage: ls,
+    currentCase: { id: 101, caseNumber: CASE, modules: ['prosecution'] },
+    prosecutionData: o.prosecutionData || {},
+    audits: [], toasts: [], mounted: [], opened: [],
+    location: { href: '' },
+  };
+  const window = {
+    DT: D, ViperDT: V, DTModel: M, ViperIntakeChecklist: IC,
+    ViperIntakeChecklistUI: { mount: (el, ctx) => { env.mounted.push(ctx); } },
+    DTApp: o.noApp ? undefined : {
+      open: (ctx, op) => { env.opened.push({ how: 'open', ctx, op }); },
+      importFiles: (ctx, files) => { env.opened.push({ how: 'import', ctx, files }); },
+    },
+    electronAPI: { discoveryTracker: async req => ({ success: true, echo: req }) },
+    location: env.location,
+  };
+  const document = { getElementById: () => null };
+  const _lsParse = (k, fb) => { try { const r = ls.getItem(k); return r == null || r === '' ? fb : JSON.parse(r); } catch (_) { return fb; } };
+  const _lsSetSafe = (k, v) => { if (o.failSave) return false; ls.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); return true; };
+  const saveProsecutionData = () => { ls.setItem(`prosecution_${env.currentCase.id}`, JSON.stringify(env.prosecutionData)); };
+  const audit = (event, data) => env.audits.push({ event, data });
+  const showToast = (msg, kind) => env.toasts.push({ msg, kind });
+  const viperConfirm = async () => true;
+  const fn = new Function('window', 'document', 'localStorage', 'env', '_lsParse', '_lsSetSafe', 'saveProsecutionData', 'audit', 'showToast', 'viperConfirm',
+    `let currentCase = env.currentCase; let prosecutionData = env.prosecutionData;
+     ${GLUE}
+     return { _dtLoad, _dtSave, _dtSyncIntake, _dtListCases, _dtAppCtx, _dtIntakeHooks, _dtRefreshOnMount, _intakeChecklistCtx, _mountIntakeChecklist,
+              setProsecution: v => { prosecutionData = v; }, getProsecution: () => prosecutionData };`);
+  const api = fn(window, document, ls, env, _lsParse, _lsSetSafe, saveProsecutionData, audit, showToast, viperConfirm);
+  return Object.assign(env, { api, window, ls, key: M.storeKey(101) });
+}
+const withChecklist = (extra) => ({ intakeChecklist: IC.create(Object.assign({ agency: 'Test PD', defendants: 'Hale, Corey' }, extra || {})) });
+const stored = (p) => JSON.parse(p.ls.getItem(p.key));
+
+t('no tracker yet: view() → summary null, nothing written', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const h = p.api._dtIntakeHooks(101);
+  eq(h.view(), { summary: null });
+  eq(p.ls.getItem(p.key), null);
+});
+t('ensure() makes the tracker from the case and the checklist, saves it, audits once', () => {
+  const p = page({ prosecutionData: withChecklist(), storage: {
+    suspects_101: JSON.stringify([{ name: 'Hale, Corey' }, { name: 'Ross, Dana' }]),
+    victims_101: JSON.stringify([{ name: 'Brandt, Oliver' }]),
+  } });
+  const ctx = p.api._dtAppCtx(101);
+  const c = ctx.ensure();
+  eq(c.caseNo, CASE); eq(c.agency, 'Test PD');
+  ok(c.defendants.includes('Hale, Corey') && c.defendants.includes('Ross, Dana'));
+  eq(c.victims, ['Brandt, Oliver']);
+  eq(stored(p).id, c.id);
+  eq(p.audits.map(a => a.event), ['discovery_tracker_created']);
+  eq(p.audits[0].data, { case_number: CASE });
+  ok(ctx.ensure() === c, 'second call returns the same object');
+  eq(p.audits.length, 1);
+});
+t('ensure() mirrors the tracker onto the checklist (defendants joined; agency case number kept)', () => {
+  const p = page({ prosecutionData: withChecklist({ agencyCaseNumber: 'AC-1' }), storage: { suspects_101: JSON.stringify([{ name: 'Ross, Dana' }]) } });
+  p.api._dtAppCtx(101).ensure();
+  const cl = p.api.getProsecution().intakeChecklist;
+  ok(/Ross, Dana/.test(cl.header.defendants), cl.header.defendants);
+  eq(cl.header.agencyCaseNumber, 'AC-1');
+  ok(p.ls.getItem('prosecution_101'), 'prosecution saved');
+});
+t('view() after create: DTModel.summary + DA notes from the checklist', () => {
+  const p = page({ prosecutionData: withChecklist({ notes: 'call the DA' }) });
+  p.prosecutionData.intakeChecklist.notes = 'call the DA';
+  p.api._dtAppCtx(101).ensure();
+  const v = p.api._dtIntakeHooks(101).view();
+  ok(v.summary && typeof v.summary.disc === 'number');
+  eq(v.notes, 'call the DA');
+});
+t('a ticked box on the checklist becomes a manual line in the tracker and is audited', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const c = p.api._dtAppCtx(101).ensure();
+  const key = Object.keys(V.CHECKS)[0];
+  const line = V.CHECKS[key];
+  const auto = M.autoValue(c, line);
+  p.api._dtIntakeHooks(101).edited({ kind: 'check', id: key, value: !auto });
+  ok(c.lineOverrides[line] && c.lineOverrides[line].value === !auto, JSON.stringify(c.lineOverrides));
+  eq(stored(p).lineOverrides[line].value, !auto);
+  eq(p.api.getProsecution().intakeChecklist.checks[key] === true, !auto);
+  const a = p.audits.find(x => x.event === 'discovery_tracker_item_updated');
+  ok(a); eq(a.data, { case_number: CASE, kind: 'check', field: key });
+});
+t('an edit that changes nothing is not saved or audited', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.api._dtAppCtx(101).ensure();
+  const before = p.ls.getItem(p.key);
+  p.api._dtIntakeHooks(101).edited({ kind: 'header', id: 'agencyCaseNumber', value: 'X' });
+  eq(p.ls.getItem(p.key), before);
+  ok(!p.audits.some(x => x.event === 'discovery_tracker_item_updated'));
+});
+t('edits before any tracker exists do nothing (the checklist works on its own)', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.api._dtIntakeHooks(101).edited({ kind: 'notes', value: 'x' });
+  eq(p.ls.getItem(p.key), null); eq(p.audits.length, 0);
+});
+t('notes typed on the card become the tracker DA notes; the checklist adds the outstanding list', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const c = p.api._dtAppCtx(101).ensure();
+  p.api._dtIntakeHooks(101).edited({ kind: 'notes', value: 'Ask for the 911 call.' });
+  eq(c.daNotes, 'Ask for the 911 call.');
+  ok(p.api.getProsecution().intakeChecklist.notes.startsWith('Ask for the 911 call.'));
+});
+t('a failed tracker save throws (the tracker window shows "Not saved") and leaves the checklist alone', () => {
+  const p = page({ prosecutionData: withChecklist(), failSave: true });
+  const before = JSON.stringify(p.api.getProsecution().intakeChecklist);
+  let threw = false;
+  try { p.api._dtAppCtx(101).ensure(); } catch (e) { threw = /Could not save/.test(e.message); }
+  ok(threw);
+  eq(JSON.stringify(p.api.getProsecution().intakeChecklist), before);
+  eq(p.audits.length, 0, 'no "created" audit for a tracker that was not saved');
+});
+t('save() refuses once another case is open', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const ctx = p.api._dtAppCtx(101);
+  const c = ctx.ensure();
+  p.currentCase.id = 102;
+  let threw = false; try { ctx.save(c); } catch (e) { threw = true; }
+  ok(threw);
+});
+t('removing the checklist keeps the tracker; nothing is mirrored while it is gone', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const c = p.api._dtAppCtx(101).ensure();
+  delete p.api.getProsecution().intakeChecklist;
+  eq(p.api._dtSyncIntake(c), false);
+  ok(p.ls.getItem(p.key));
+});
+t('adding the checklist again on a case with a tracker starts from the tracker', () => {
+  const p = page({ prosecutionData: withChecklist(), storage: { suspects_101: JSON.stringify([{ name: 'Ross, Dana' }]) } });
+  p.api._dtAppCtx(101).ensure();
+  const ctx = p.api._intakeChecklistCtx();
+  ok(ctx.commit(null));
+  ok(ctx.commit(IC.create({})));
+  ok(/Ross, Dana/.test(ctx.get().header.defendants), ctx.get().header.defendants);
+});
+t('opening the checklist picks up suspects / victims added since (never removes)', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const c = p.api._dtAppCtx(101).ensure();
+  p.ls.setItem('victims_101', JSON.stringify([{ name: 'Brandt, Oliver' }]));
+  p.api._mountIntakeChecklist({ querySelector: () => ({}) });
+  ok(c.victims.includes('Brandt, Oliver'));
+  ok(stored(p).victims.includes('Brandt, Oliver'));
+  p.ls.setItem('victims_101', JSON.stringify([]));
+  p.api._mountIntakeChecklist({ querySelector: () => ({}) });
+  ok(c.victims.includes('Brandt, Oliver'));
+  eq(p.mounted.length, 2);
+  ok(p.mounted[0].tracker && typeof p.mounted[0].tracker.drop === 'function');
+});
+t('Outstanding list: every tracked case, deleted cases left out, the open case is the live object', () => {
+  const other = M.create({ caseNo: '202500999', snapshot: {}, intake: null, agency: '' });
+  const gone = M.create({ caseNo: '202500111', snapshot: {}, intake: null, agency: '' });
+  const p = page({ prosecutionData: withChecklist(), storage: {
+    viperCases: JSON.stringify([{ id: 101, caseNumber: CASE }, { id: 102, caseNumber: '202500999' }]),
+    discoveryTracker_102: JSON.stringify(other), discoveryTracker_103: JSON.stringify(gone), discoveryTracker_bad: '{oops',
+  } });
+  const c = p.api._dtAppCtx(101).ensure();
+  const list = p.api._dtListCases(101);
+  eq(list.map(x => x.caseNo).sort(), [CASE, '202500999'].sort());
+  ok(list.includes(c));
+});
+t('gotoCase opens the other case on its Prosecution tab', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.api._dtAppCtx(101).gotoCase('2025/0999');
+  eq(p.location.href, 'case-detail-with-analytics.html?case=2025%2F0999&tab=prosecution');
+});
+t('open / drop hand the same ctx to DTApp; no DTApp → no hooks', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const h = p.api._dtIntakeHooks(101);
+  h.open('out'); h.drop(['f']);
+  eq(p.opened.map(x => x.how), ['open', 'import']);
+  eq(p.opened[0].op, { view: 'out' }); eq(p.opened[1].files, ['f']);
+  eq(p.opened[0].ctx.caseNumber, CASE); eq(p.opened[0].ctx.caseId, 101);
+  eq(page({ noApp: true }).api._dtIntakeHooks(101), null);
+});
+t('a DTApp error becomes a toast, not an exception', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.window.DTApp.open = () => { throw new Error('boom'); };
+  p.api._dtIntakeHooks(101).open('case');
+  eq(p.toasts.map(x => x.kind), ['error']); ok(/boom/.test(p.toasts[0].msg));
+});
+const asyncChecks = [];
+t('api() goes to electronAPI.discoveryTracker', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  const r = p.api._dtAppCtx(101).api({ op: 'readSource' });
+  ok(r && typeof r.then === 'function');
+  asyncChecks.push(r.then(x => { if (!(x && x.success === true && x.echo.op === 'readSource')) throw new Error('bad api result'); }));
+});
+t('api() without the desktop bridge resolves to a plain failure', () => {
+  const p = page({ prosecutionData: withChecklist() });
+  p.window.electronAPI = null;
+  asyncChecks.push(p.api._dtAppCtx(101).api({ op: 'readSource' }).then(x => { if (!(x && x.success === false && /desktop app/.test(x.error))) throw new Error('expected failure'); }));
+});
+
+// ==================================================================== 3. wiring
+t('scripts: intake UI, then dt-core < dt-viper-adapter < dt-model < dt-app; CSS linked', () => {
+  const at = s => CD.indexOf(`<script src="${s}"></script>`);
+  const order = ['modules/prosecution/intake-checklist-ui.js', 'modules/discovery-tracker/dt-core.js', 'modules/discovery-tracker/dt-viper-adapter.js',
+    'modules/discovery-tracker/dt-model.js', 'modules/discovery-tracker/dt-app.js'].map(at);
+  order.forEach((i, k) => ok(i > 0, 'missing script ' + k));
+  for (let k = 1; k < order.length; k++) ok(order[k] > order[k - 1], 'order ' + k);
+  ok(CD.includes('<link rel="stylesheet" href="modules/discovery-tracker/dt-strip.css">'));
+});
+t('pdf.js is not loaded with every case page; dt-app loads it on first PDF, files exist', () => {
+  ok(!/<script src="libs\/pdfjs\//.test(CD));
+  ok(APP_SRC.includes("loadScript('libs/pdfjs/pdf.min.js')")); ok(APP_SRC.includes("loadScript('libs/pdfjs/pdf.worker.min.js')"));
+  ok(fs.existsSync(path.join(ROOT, 'libs', 'pdfjs', 'pdf.min.js'))); ok(fs.existsSync(path.join(ROOT, 'libs', 'pdfjs', 'pdf.worker.min.js')));
+  ok(APP_SRC.includes('isEvalSupported: false'));
+});
+t('every audit event the case page and dt-app write is a known event type', () => {
+  const names = new Set([...(GLUE + APP_SRC).matchAll(/audit\('([a-z_]+)'/gi)].map(m => m[1]));
+  ok(names.size >= 3, [...names].join());
+  names.forEach(n => ok(AUDIT_SRC.includes(`'${n}'`), 'not in EVENT_TYPES: ' + n));
+});
+t('dt-app does not audit what the main process already audits', () => {
+  ok(!/discovery_tracker_source_(saved|opened|exported)|discovery_tracker_generated/.test(APP_SRC));
+});
+t('dt.css is loaded inside the tracker shadow root only', () => {
+  ok(!CD.includes('href="modules/discovery-tracker/dt.css"'));
+  ok(APP_SRC.includes('<link rel="stylesheet" href="modules/discovery-tracker/dt.css">'));
+  ok(APP_SRC.includes("attachShadow({ mode: 'open' })"));
+});
+t('the tracker hooks are wired into the checklist ctx and mount refreshes from the case', () => {
+  ok(GLUE.includes('tracker: _dtIntakeHooks(caseId),'));
+  ok(GLUE.includes('if (_dtReady()) _dtRefreshOnMount(currentCase.id);'));
+});
+t('dt-app is offline: no fetch / XHR / remote URLs', () => {
+  ok(!/\bfetch\(|XMLHttpRequest|https?:\/\//.test(APP_SRC.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')));
+});
+
+Promise.all(asyncChecks.map(p => p.then(() => { pass++; }, e => { fail++; fails.push('✗ async: ' + e.message); }))).then(() => {
+  fails.forEach(f => console.log(f));
+  console.log(`dt-intake: ${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+});

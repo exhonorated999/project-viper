@@ -1,0 +1,16 @@
+/* Discovery Tracker — the parts that live in the case page itself:
+   the strip on the Intake / Discovery checklist and the overlay host.
+   The tracker window's own styles (dt.css) load inside its shadow root. */
+
+.dt-strip { position: relative; }
+.dt-drop { transition: border-color .15s, background-color .15s; min-height: 2.75rem; }
+.dt-drop.dt-drop-on {
+    border-color: rgba(34, 211, 238, .8);
+    border-style: solid;
+    background-color: rgba(34, 211, 238, .08);
+}
+body.light-mode .dt-drop.dt-drop-on { background-color: rgba(8, 145, 178, .08); border-color: rgba(8, 145, 178, .8); }
+
+/* Overlay host (a shadow root). The page behind it doesn't scroll while it is open. */
+.dt-host { position: fixed; inset: 0; z-index: 9500; }
+html.dt-open, html.dt-open body { overflow: hidden; }

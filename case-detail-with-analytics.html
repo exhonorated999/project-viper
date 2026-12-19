@@ -947,6 +947,12 @@
     <script src="modules/case-forms/case-forms-person.js"></script>
     <script src="modules/prosecution/intake-checklist.js"></script>
     <script src="modules/prosecution/intake-checklist-ui.js"></script>
+    <!-- Discovery Tracker (Prosecution → Intake / Discovery checklist) -->
+    <link rel="stylesheet" href="modules/discovery-tracker/dt-strip.css">
+    <script src="modules/discovery-tracker/dt-core.js"></script>
+    <script src="modules/discovery-tracker/dt-viper-adapter.js"></script>
+    <script src="modules/discovery-tracker/dt-model.js"></script>
+    <script src="modules/discovery-tracker/dt-app.js"></script>
     <script src="modules/agency-packs/warrant-list.js"></script>
     <script src="modules/agency-packs/agency-builder-ui.js"></script>
     <!-- Theme contrast safety net — keep LAST in <head> (see the file header) -->
@@ -35174,6 +35180,137 @@
         // ── Intake / Discovery Checklist (optional, per case) ───────────
         // Only on cases where someone clicked "Add Intake Checklist"; kept in
         // prosecutionData.intakeChecklist. See modules/prosecution/.
+        //
+        // Discovery Tracker (modules/discovery-tracker): reports dropped on the
+        // checklist fill it in. One tracker per case in discoveryTracker_<caseId>
+        // (made on the first drop / open); source files are kept in the case
+        // folder under "Discovery Imports". Removing the checklist keeps it.
+        let _dtCache = null;   // { caseId, c } — the same object the tracker window edits
+        const _dtReady = () => !!(window.DTModel && window.DT && window.ViperDT);
+        function _dtSnapshot(caseId) {
+            return { moduleData: {
+                suspects: _lsParse(`suspects_${caseId}`, []),
+                victims: _lsParse(`victims_${caseId}`, []),
+                rmsImports: _lsParse(`rmsImports_${caseId}`, []),
+            } };
+        }
+        function _dtLoad(caseId) {
+            if (!_dtReady()) return null;
+            if (_dtCache && _dtCache.caseId === caseId) return _dtCache.c;
+            const raw = _lsParse(window.DTModel.storeKey(caseId), null);
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+            const c = window.DTModel.migrate(raw);
+            _dtCache = { caseId, c };
+            return c;
+        }
+        // The checklist as the tracker says it is. Returns true when it changed.
+        function _dtSyncIntake(c) {
+            if (!prosecutionData) return false;
+            const prev = prosecutionData.intakeChecklist;
+            if (!prev || typeof prev !== 'object') return false;
+            const next = window.DTModel.toIntake(c, prev);
+            if (JSON.stringify(next) === JSON.stringify(prev)) return false;
+            prosecutionData.intakeChecklist = next;
+            try { saveProsecutionData(); }
+            catch (e) {
+                prosecutionData.intakeChecklist = prev;
+                console.error('[discovery-tracker] checklist sync failed', e);
+                showToast('Discovery Tracker: the checklist could not be updated. ' + ((e && e.message) || ''), 'error');
+                return false;
+            }
+            return true;
+        }
+        function _dtSave(caseId, c) {
+            if (!currentCase || currentCase.id !== caseId) throw new Error('This case is no longer open.');
+            if (!_lsSetSafe(window.DTModel.storeKey(caseId), c, 'the Discovery Tracker')) throw new Error('Could not save the Discovery Tracker.');
+            _dtCache = { caseId, c };
+            _dtSyncIntake(c);
+        }
+        function _dtRepaintIntake() {
+            const sec = document.getElementById('prosIntakeCard');
+            if (sec && currentCase) _mountIntakeChecklist(sec.parentElement || document);
+        }
+        // Every case's tracker, for "Outstanding (all cases)". Deleted cases are left out.
+        function _dtListCases(caseId) {
+            const prefix = window.DTModel.STORE_PREFIX;
+            const live = new Set(_lsParse('viperCases', []).filter(x => x && x.id != null).map(x => String(x.id)));
+            const out = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k || !k.startsWith(prefix)) continue;
+                const id = k.slice(prefix.length);
+                if (String(id) === String(caseId)) { const cur = _dtLoad(caseId); if (cur) out.push(cur); continue; }
+                if (live.size && !live.has(id)) continue;
+                const v = _lsParse(k, null);
+                if (v && typeof v === 'object' && Array.isArray(v.items)) out.push(v);
+            }
+            return out;
+        }
+        function _dtAppCtx(caseId) {
+            const caseNumber = currentCase.caseNumber || '';
+            return {
+                caseId, caseNumber,
+                ensure: () => {
+                    const have = _dtLoad(caseId);
+                    if (have) return have;
+                    if (!currentCase || currentCase.id !== caseId) return null;
+                    let ag = {};
+                    try { ag = JSON.parse(localStorage.getItem('viperAgencyProfile')) || {}; } catch (_) { ag = {}; }
+                    const c = window.DTModel.create({
+                        caseNo: caseNumber, snapshot: _dtSnapshot(caseId),
+                        intake: prosecutionData && prosecutionData.intakeChecklist, agency: String(ag.agencyName || '').trim(),
+                    });
+                    _dtSave(caseId, c);
+                    audit('discovery_tracker_created', { case_number: caseNumber });
+                    return c;
+                },
+                save: (c) => _dtSave(caseId, c),
+                listCases: () => _dtListCases(caseId),
+                gotoCase: (cn) => {
+                    if (!cn) return;
+                    window.location.href = 'case-detail-with-analytics.html?case=' + encodeURIComponent(cn) + '&tab=prosecution';
+                },
+                audit: (ev, data) => audit(ev, data),
+                confirm: (html, opts) => viperConfirm(html, opts),
+                api: (req) => (window.electronAPI && typeof window.electronAPI.discoveryTracker === 'function')
+                    ? window.electronAPI.discoveryTracker(req)
+                    : Promise.resolve({ success: false, error: 'The Discovery Tracker needs the V.I.P.E.R. desktop app.' }),
+                onClose: () => _dtRepaintIntake(),
+            };
+        }
+        function _dtIntakeHooks(caseId) {
+            if (!_dtReady() || !window.DTApp) return null;
+            const openApp = (fn) => {
+                try { fn(_dtAppCtx(caseId)); }
+                catch (e) { console.error('[discovery-tracker]', e); showToast('Discovery Tracker: ' + ((e && e.message) || e), 'error'); }
+            };
+            return {
+                view: () => {
+                    const c = _dtLoad(caseId);
+                    return c ? { summary: window.DTModel.summary(c), notes: c.daNotes || '' } : { summary: null };
+                },
+                // A hand edit on the checklist. The tracker keeps it as a manual line.
+                edited: (edit) => {
+                    const c = _dtLoad(caseId);
+                    if (!c || !window.DTModel.fromIntakeEdit(c, edit)) return;
+                    c.updated = new Date().toISOString();
+                    _dtSave(caseId, c);
+                    audit('discovery_tracker_item_updated', { case_number: currentCase.caseNumber || '', kind: edit.kind, field: edit.id || 'notes' });
+                },
+                open: (view) => openApp(ctx => window.DTApp.open(ctx, { view })),
+                drop: (files) => openApp(ctx => window.DTApp.importFiles(ctx, files)),
+            };
+        }
+        // Opening the checklist picks up suspects / victims / RMS supplements
+        // added since, and mirrors the tracker onto the checklist.
+        function _dtRefreshOnMount(caseId) {
+            const c = _dtLoad(caseId);
+            if (!c || !prosecutionData || !prosecutionData.intakeChecklist) return;
+            try {
+                if (window.DTModel.refreshFromViper(c, _dtSnapshot(caseId))) _dtSave(caseId, c);
+                else _dtSyncIntake(c);
+            } catch (e) { console.error('[discovery-tracker] refresh failed', e); }
+        }
         function _intakeChecklistCtx() {
             const caseId = currentCase.id;
             const IC = window.ViperIntakeChecklist;
@@ -35191,6 +35328,8 @@
                     if (next) prosecutionData.intakeChecklist = next; else delete prosecutionData.intakeChecklist;
                     try {
                         saveProsecutionData();
+                        // A checklist added again on a case that already has a tracker starts from the tracker.
+                        if (!had && next && _dtReady()) { const t = _dtLoad(caseId); if (t) _dtSyncIntake(t); }
                         return true;
                     } catch (e) {
                         if (had) prosecutionData.intakeChecklist = prev; else delete prosecutionData.intakeChecklist;
@@ -35212,6 +35351,7 @@
                 toast: (msg, kind) => showToast(msg, kind),
                 confirm: (msg, opts) => viperConfirm(msg, opts),
                 api: window.electronAPI || null,
+                tracker: _dtIntakeHooks(caseId),
             };
         }
         function _mountIntakeChecklist(contentDiv) {
@@ -35221,6 +35361,7 @@
                 el.innerHTML = '<div class="glass-card rounded-xl p-6 text-gray-400 text-sm">Intake checklist could not load.</div>';
                 return;
             }
+            if (_dtReady()) _dtRefreshOnMount(currentCase.id);
             try { window.ViperIntakeChecklistUI.mount(el, _intakeChecklistCtx()); }
             catch (e) { console.error('[prosecution] intake checklist mount failed', e); }
         }

@@ -8,9 +8,15 @@
  *            commit(next)   → saves it (null removes it); false when the save failed
  *            prefill()      → { defendants, agency, agencyCaseNumber, caseNumbers }
  *            toast(msg, kind), confirm(msg, opts) → Promise<boolean>,
- *            api            → window.electronAPI (prosecutionIntakePdf) }
+ *            api            → window.electronAPI (prosecutionIntakePdf),
+ *            tracker        → optional Discovery Tracker hooks:
+ *              view()            → { summary (DTModel.summary) | null, notes (tracker DA notes) | undefined }
+ *              edited(edit)      → a hand edit on this card ({ kind, id, value }); the host re-syncs the checklist
+ *              open(view)        → opens the tracker ('case' | 'out')
+ *              drop(files)       → files dropped / chosen on the card's drop zone }
  *
  * renderCard(checklist, state) is pure (HTML string) so it loads under node for tests.
+ * state = { open, tracker: view() result }.
  */
 (function (root, factory) {
     const api = factory(root);
@@ -95,10 +101,47 @@
             </div>`;
     }
 
+    // ---- Discovery Tracker strip: drop zone + counts. t = tracker.view() result.
+    const DT_ACCEPT = '.csv,.txt,.tsv,.pdf,.eml,.htm,.html';
+    const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+    function trackerSummaryText(s) {
+        if (!s || (!s.items && !s.imports)) return 'No reports imported yet.';
+        const parts = [`${s.discovered} of ${s.disc} discoverable ${s.disc === 1 ? 'item' : 'items'} discovered`];
+        if (s.outstanding) parts.push(`${s.outstanding} outstanding`);
+        if (s.officersMissing) parts.push(`${plural(s.officersMissing, 'officer report')} owed`);
+        if (s.rmsMissing) parts.push(`${plural(s.rmsMissing, 'RMS supplement')} not on the DA Portal`);
+        if (s.needCat) parts.push(`${s.needCat} to categorize`);
+        return parts.join(' · ');
+    }
+    function renderTrackerStrip(t) {
+        const s = t && t.summary;
+        const last = s && s.lastImport ? fmtWhen(s.lastImport) : '';
+        const meta = s ? [plural(s.imports, 'import'), plural(s.sources, 'source file') + ' kept in the case', last ? `last ${last}` : ''].filter(Boolean).join(' · ') : '';
+        return `
+            <div class="dt-strip mt-4 rounded-lg border border-viper-cyan/30 bg-viper-cyan/5 p-3" data-dt="strip">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-semibold text-viper-cyan">Discovery Tracker</span>
+                    <span data-dt="summary" class="text-xs text-gray-300">${esc(trackerSummaryText(s))}</span>
+                    <span class="ml-auto flex flex-wrap gap-2">
+                        <button type="button" data-dt-act="open" class="${BTN} bg-viper-cyan/20 text-viper-cyan border-viper-cyan/40 hover:bg-viper-cyan/30">Open Discovery Tracker</button>
+                        <button type="button" data-dt-act="out" class="${BTN} bg-gray-700/40 text-gray-200 border-gray-600 hover:bg-gray-700/70">Outstanding (all cases)</button>
+                    </span>
+                </div>
+                <div data-dt-drop class="dt-drop mt-2 rounded-lg border border-dashed border-gray-600 px-3 py-3 text-xs text-gray-400 flex flex-wrap items-center gap-2">
+                    <span class="flex-1">Drop an Evidence.com or Laserfiche CSV, a DA Portal email or attachment-list PDF, or a Qtel PE List PDF here. You review every change before it is applied; the file is kept in the case folder.</span>
+                    <button type="button" data-dt-act="choose" class="${BTN} bg-gray-700/40 text-gray-200 border-gray-600 hover:bg-gray-700/70">Choose files…</button>
+                    <input type="file" data-dt-file multiple accept="${DT_ACCEPT}" class="hidden">
+                </div>
+                ${meta ? `<p data-dt="meta" class="mt-1 text-xs text-gray-500">${esc(meta)}</p>` : ''}
+            </div>`;
+    }
+
     function renderCard(cl, state) {
         if (!cl) return renderEmpty();
         const L = IC();
         const open = !state || state.open !== false;
+        const tr = state && state.tracker ? state.tracker : null;
+        const trackerNotes = tr && typeof tr.notes === 'string';
         const header = L.HEADER_FIELDS.map(f => `
             <label class="block ${f.id === 'defendants' ? 'md:col-span-2' : ''}">
                 <span class="text-xs text-gray-400">${esc(f.label)}</span>
@@ -114,14 +157,15 @@
                     </button>
                     <span data-ic="progress" class="text-xs px-2 py-1 rounded border ${p.requested ? 'border-amber-500/50 text-amber-200 bg-amber-500/10' : 'border-gray-600 text-gray-300'}">${esc(progressText(cl))}</span>
                 </div>
+                ${tr ? renderTrackerStrip(tr) : ''}
                 <div data-ic="body" class="${open ? '' : 'hidden'} mt-4 space-y-4">
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${header}</div>
-                    <p class="text-xs text-gray-500">Tick what has been provided. For the rest choose N/A, In File, Requested or Other.</p>
+                    <p class="text-xs text-gray-500">Tick what has been provided. For the rest choose N/A, In File, Requested or Other.${tr ? ' The Discovery Tracker fills these in from imported reports. Your own changes are kept; choose — to hand a line back to the tracker.' : ''}</p>
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${L.SECTIONS.map(s => renderSection(s, cl)).join('')}</div>
                     <div class="rounded-lg border border-gray-700 p-3 text-xs text-gray-400"><span class="font-semibold text-gray-300">Discovery.</span> ${esc(L.DISCOVERY_NOTE)}</div>
                     <label class="block">
-                        <span class="text-xs text-gray-400">Notes (optional)</span>
-                        <textarea data-ic-notes rows="4" maxlength="${L.LIMITS.notes}" class="${INPUT} mt-1">${esc(cl.notes)}</textarea>
+                        <span class="text-xs text-gray-400">${trackerNotes ? 'Discovery notes for the DA (optional). The tracker adds its outstanding list below these on the printed checklist.' : 'Notes (optional)'}</span>
+                        <textarea data-ic-notes rows="4" maxlength="${L.LIMITS.notes}" class="${INPUT} mt-1">${esc(trackerNotes ? tr.notes : cl.notes)}</textarea>
                     </label>
                     <div class="flex flex-wrap items-center gap-2">
                         <button type="button" data-ic-act="case" class="${BTN} bg-viper-cyan/20 text-viper-cyan border-viper-cyan/40 hover:bg-viper-cyan/30">Save PDF to case Forms</button>
@@ -141,7 +185,22 @@
         const toast = (m, k) => { try { ctx.toast && ctx.toast(m, k); } catch (_) { /* ignore */ } };
         let busy = false;
 
-        const paint = () => { el.innerHTML = renderCard(ctx.get(), { open: openState[key] !== false }); };
+        const tracker = ctx.tracker && typeof ctx.tracker.view === 'function' ? ctx.tracker : null;
+        const trackerView = () => { if (!tracker) return null; try { return tracker.view() || null; } catch (_) { return null; } };
+        const paint = () => { el.innerHTML = renderCard(ctx.get(), { open: openState[key] !== false, tracker: trackerView() }); };
+        // After an edit the tracker may change the summary; the fields keep what the user typed.
+        const refreshStrip = () => {
+            const t = trackerView();
+            const se = el.querySelector('[data-dt="summary"]');
+            if (se) se.textContent = trackerSummaryText(t && t.summary);
+        };
+        const tell = (edit) => {
+            if (!tracker || typeof tracker.edited !== 'function') return;
+            try { tracker.edited(edit); } catch (e) { toast('Discovery Tracker: ' + ((e && e.message) || e), 'error'); }
+            const cur = ctx.get();
+            if (cur) refreshProgress(cur);
+            refreshStrip();
+        };
         const refreshProgress = (cl) => {
             const pe = el.querySelector('[data-ic="progress"]');
             if (!pe) return;
@@ -189,6 +248,13 @@
         }
 
         el.onclick = async (ev) => {
+            const d = ev.target.closest && ev.target.closest('[data-dt-act]');
+            if (d && el.contains(d) && tracker) {
+                const a = d.getAttribute('data-dt-act');
+                if (a === 'choose') { const inp = el.querySelector('[data-dt-file]'); if (inp) inp.click(); }
+                else if (typeof tracker.open === 'function') tracker.open(a === 'out' ? 'out' : 'case');
+                return;
+            }
             const b = ev.target.closest && ev.target.closest('[data-ic-act]');
             if (!b || !el.contains(b)) return;
             const act = b.getAttribute('data-ic-act');
@@ -213,14 +279,21 @@
         el.onchange = (ev) => {
             const t = ev.target;
             if (!t || !t.getAttribute) return;
+            if (t.hasAttribute('data-dt-file')) {
+                const files = Array.from(t.files || []);
+                t.value = '';
+                if (files.length && tracker && typeof tracker.drop === 'function') tracker.drop(files);
+                return;
+            }
             let id;
-            if ((id = t.getAttribute('data-ic-h'))) apply(cl => L.setHeader(cl, id, t.value));
-            else if ((id = t.getAttribute('data-ic-check'))) apply(cl => L.setCheck(cl, id, !!t.checked));
-            else if ((id = t.getAttribute('data-ic-detail'))) apply(cl => L.setDetail(cl, id, t.value));
-            else if (t.hasAttribute('data-ic-notes')) apply(cl => L.setNotes(cl, t.value));
+            if ((id = t.getAttribute('data-ic-h'))) { if (apply(cl => L.setHeader(cl, id, t.value))) tell({ kind: 'header', id, value: t.value }); }
+            else if ((id = t.getAttribute('data-ic-check'))) { if (apply(cl => L.setCheck(cl, id, !!t.checked))) tell({ kind: 'check', id, value: !!t.checked }); }
+            else if ((id = t.getAttribute('data-ic-detail'))) { if (apply(cl => L.setDetail(cl, id, t.value))) tell({ kind: 'detail', id, value: t.value }); }
+            else if (t.hasAttribute('data-ic-notes')) { if (apply(cl => L.setNotes(cl, t.value))) tell({ kind: 'notes', value: t.value }); }
             else if ((id = t.getAttribute('data-ic-status'))) {
-                const next = apply(cl => L.setStatus(cl, id, t.value));
+                let next = apply(cl => L.setStatus(cl, id, t.value));
                 if (!next) return;
+                if (tracker) { tell({ kind: 'status', id, value: t.value }); next = ctx.get() || next; }
                 // Redraw just this row (detail box + colours).
                 const row = t.closest('[data-ic-row]');
                 const sec = L.SECTIONS.find(s => s.items.some(i => i.id === id));
@@ -237,8 +310,29 @@
             }
         };
 
+        // Reports dropped on the tracker strip. Only that zone takes files; the rest of the card ignores drops.
+        const zoneOf = (ev) => tracker && ev.target && ev.target.closest ? ev.target.closest('[data-dt-drop]') : null;
+        const hasFiles = (ev) => !!(ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files'));
+        el.ondragover = (ev) => {
+            const z = zoneOf(ev);
+            if (!z || !hasFiles(ev)) return;
+            ev.preventDefault(); ev.stopPropagation();
+            ev.dataTransfer.dropEffect = 'copy';
+            z.classList.add('dt-drop-on');
+        };
+        el.ondragleave = (ev) => { const z = zoneOf(ev); if (z && !z.contains(ev.relatedTarget)) z.classList.remove('dt-drop-on'); };
+        el.ondrop = (ev) => {
+            const z = zoneOf(ev);
+            if (!z) return;
+            ev.preventDefault(); ev.stopPropagation();
+            z.classList.remove('dt-drop-on');
+            const files = Array.from((ev.dataTransfer && ev.dataTransfer.files) || []);
+            if (files.length && typeof tracker.drop === 'function') tracker.drop(files);
+        };
+
         paint();
+        return { repaint: paint };
     }
 
-    return { mount, renderCard, progressText, lastExportText };
+    return { mount, renderCard, renderTrackerStrip, trackerSummaryText, progressText, lastExportText };
 }));

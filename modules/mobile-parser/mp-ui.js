@@ -561,6 +561,7 @@
                     <div class="mp-ov-head">
                         <h2>${this._chip(ext.vendor, ext.vendorLabel)} ${esc(ext.label)}</h2>
                         <div class="mp-sub">${esc(ext.vendorLabel)}${ext.format ? ' · ' + esc(ext.format) : ''}${plat ? ' · ' + plat : ''}${imported ? ' · imported ' + esc(imported) : ''}</div>
+                        ${this._discoveryChips(ext)}
                     </div>
                     <div class="mp-tiles">${tiles}</div>
                     <div class="mp-ov-grid">
@@ -584,6 +585,16 @@
             this._fillDevice(main.querySelector('[data-mp-device]'), ext, tok);
             this._fillActivity(main.querySelector('[data-mp-activity]'), ext, tok);
             this._ovFillExt(main, ext, tok);
+        }
+
+        // Discovery Tracker status of this extraction (host hook; '' when the case has no tracker).
+        // The host returns its own escaped markup.
+        _discoveryChips(ext) {
+            const fn = this.m && this.m.opts && this.m.opts.discoveryChips;
+            if (typeof fn !== 'function' || !ext || !ext.engine || ext.engineImportId == null) return '';
+            let h = '';
+            try { h = String(fn(ext.engine, String(ext.engineImportId)) || ''); } catch (_) { h = ''; }
+            return h ? `<div class="mp-disc">${h}</div>` : '';
         }
 
         _kv(rows) {

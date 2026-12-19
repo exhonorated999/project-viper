@@ -302,6 +302,7 @@ body.light-mode .mp-modal {
 .mp-pane { padding: 14px 16px; }
 .mp-pane h2, .mp-listhead h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .mp-ov-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.mp-disc { flex-basis: 100%; }
 .mp-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-bottom: 14px; }
 .mp-tile {
     display: flex;

@@ -951,6 +951,7 @@
     <link rel="stylesheet" href="modules/discovery-tracker/dt-strip.css">
     <script src="modules/discovery-tracker/dt-core.js"></script>
     <script src="modules/discovery-tracker/dt-viper-adapter.js"></script>
+    <script src="modules/discovery-tracker/dt-links.js"></script>
     <script src="modules/discovery-tracker/dt-model.js"></script>
     <script src="modules/discovery-tracker/dt-app.js"></script>
     <script src="modules/agency-packs/warrant-list.js"></script>
@@ -11175,7 +11176,7 @@
                 const cardTitle = _evCardTitle(item);
                 const cardDesc = cardTitle.from === 'description' ? '' : String(item.description || '').trim();
                 return `
-                <div class="glass-card rounded-lg p-3 hover:border-viper-cyan/50 transition-all cursor-pointer ${item.csamSensitive ? 'border border-red-400/40' : ''}" style="${_provAccent(item)}" onclick="viewEvidenceInline(${idLit})">
+                <div class="glass-card rounded-lg p-3 hover:border-viper-cyan/50 transition-all cursor-pointer ${item.csamSensitive ? 'border border-red-400/40' : ''}" style="${_provAccent(item)}" onclick="viewEvidenceInline(${idLit})" data-dt-card>
                     <div class="flex items-center justify-between mb-2">
                         <div class="flex items-center space-x-2 flex-1 min-w-0">
                             <span class="text-xl">${typeIcons[item.type] || '📎'}</span>
@@ -11214,6 +11215,7 @@
                     ` : ''}
                     ${item.type === 'sak' && item.kit && window.SakUI ? window.SakUI.deadlineBadge(item.kit) : ''}
                     ${_evidenceCardChips(item)}
+                    ${_dtChips(item.type === 'sak' ? 'sak' : 'evidence', item.id)}
                 </div>
             `;
             }).join('');
@@ -17249,7 +17251,7 @@
                     : warrant.type.toUpperCase().replace('-', ' ');
                 
                 return `
-                    <div class="glass-card rounded-xl mb-4 ${flagged ? 'border-2 border-red-500/50' : 'border-viper-orange/20'}" style="${_provAccent(warrant)}">
+                    <div class="glass-card rounded-xl mb-4 ${flagged ? 'border-2 border-red-500/50' : 'border-viper-orange/20'}" style="${_provAccent(warrant)}" data-dt-card>
                         <!-- Header. Always visible, and the whole strip is the
                              fold control except where a button sits. -->
                         <div class="flex items-start justify-between p-5 cursor-pointer select-none" onclick="toggleWarrantCard(${warrant.id}, event)">
@@ -17264,6 +17266,7 @@
                                         ${warrant.issuedTo ? `<span class="text-sm text-gray-400">→ ${warrant.issuedTo}</span>` : ''}
                                         ${_warrantHeaderChip(warrant)}
                                         ${_provChip(warrant, { compact: true })}
+                                        ${_dtChips('warrants', warrant.id)}
                                     </div>
                                     ${!expanded && warrant.description ? `
                                         <p class="text-sm text-gray-400 truncate mt-0.5">${warrant.description}</p>
@@ -18955,7 +18958,7 @@
                     ? `<button onclick="openForensicReport(${d.id})" class="px-2 py-0.5 rounded text-xs bg-viper-cyan/20 text-viper-cyan border border-viper-cyan/40 hover:bg-viper-cyan/30" title="${_esc(d.reportFileName||'report')}">📎 Report</button>`
                     : `<span class="px-2 py-0.5 rounded text-xs bg-gray-700/40 text-gray-400 border border-gray-600">No report</span>`;
                 return `
-                    <div class="glass-card rounded-xl p-5 mb-3 border ${d.reviewed?'border-viper-green/20':'border-viper-yellow/20'}">
+                    <div class="glass-card rounded-xl p-5 mb-3 border ${d.reviewed?'border-viper-green/20':'border-viper-yellow/20'}" data-dt-card>
                         <div class="flex items-start justify-between gap-4">
                             <div class="flex-1 min-w-0">
                                 <div class="flex items-center flex-wrap gap-2 mb-2">
@@ -18980,6 +18983,7 @@
                                     ${d.crimeType ? `<div><span class="text-gray-500">Crime Type</span><br/>${_esc(d.crimeType)}</div>` : ''}
                                 </div>
                                 ${d.linkedImportRef ? `<div class="mt-2 text-xs text-gray-400">🔗 Linked Import: <span class="text-gray-200">${_esc(d.linkedImportRef)}</span></div>` : ''}
+                                ${(() => { const m = /^(cellebrite|datapilot):(.+)$/.exec(String(d.linkedImportRef || '')); const h = _dtChips('forensics', d.id) + (m ? _dtChips(m[1], m[2]) : ''); return h ? `<div class="mt-2 flex flex-wrap gap-2">${h}</div>` : ''; })()}
                                 ${d.notes ? `<div class="mt-3 text-sm text-gray-300 whitespace-pre-wrap">${_esc(d.notes)}</div>` : ''}
                             </div>
                             <div class="flex flex-col gap-2 shrink-0">
@@ -35246,6 +35250,103 @@
             }
             return out;
         }
+        // Discovery Tracker §11: what the case's other tabs know that the DA should get.
+        // dt-links.js turns this snapshot into expected items; nothing here writes.
+        function _dtViperData(caseId) {
+            const cn = (currentCase && currentCase.caseNumber) || '';
+            const mine = !!(currentCase && currentCase.id === caseId);
+            const arrOr = (v, d) => (Array.isArray(v) ? v : d);
+            const p2 = (k, mem) => { const v = _lsParse(`${k}_${caseId}`, null); return Array.isArray(v) && v.length ? v : (mine ? arrOr(mem, []) : []); };
+            const byCase = (k, mem) => (mine && Array.isArray(mem)) ? mem : arrOr((_lsParse(k, {}) || {})[cn], []);
+            const imps = k => { const v = _lsParse(`${k}_${caseId}`, null); return v && Array.isArray(v.imports) ? v.imports : []; };
+            const returns = {};
+            // Provider-return stores come from the registry (modules/_shared/case-stores.js).
+            ((window.CaseStores && window.CaseStores.all()) || [])
+                .filter(s => s && s.pattern === 2 && s.list === 'imports' && /Warrant$/.test(s.key))
+                .forEach(s => { returns[s.key] = imps(s.key); });
+            const wa = _lsParse(`warrantAuthor_${caseId}`, null);
+            return {
+                today: window.DT.todayISO(), caseNo: cn,
+                warrants: byCase('viperCaseWarrants', caseWarrants),
+                waDrafts: wa && Array.isArray(wa.drafts) ? wa.drafts : [],
+                returns,
+                cellebrite: imps('cellebriteImport'), datapilot: imps('datapilot'),
+                forensics: byCase('viperCaseForensicDevices', caseForensicDevices),
+                evidence: byCase('viperCaseEvidence', caseEvidence),
+                firearms: p2('firearms', caseFirearms), suspects: p2('suspects', caseSuspects),
+                victims: p2('victims', caseVictims), witnesses: p2('witnesses', caseWitnesses),
+                involved: arrOr(_lsParse(`involvedPersons_${caseId}`, []), []),
+                consents: arrOr(_lsParse(`consentSearches_${caseId}`, []), []),
+                fieldwork: arrOr(_lsParse(`fieldwork_${caseId}`, []), []),
+                rmsImports: arrOr(_lsParse(`rmsImports_${caseId}`, []), []),
+                report: (_lsParse('viperCaseReports', {}) || {})[cn] || null,
+                pcNarrative: _lsParse(`casePcNarrative_${caseId}`, null),
+                cyberTips: arrOr(_lsParse(`cyberTips_${caseId}`, []), []),
+                prosecution: (mine && prosecutionData) ? prosecutionData : _lsParse(`prosecution_${caseId}`, null),
+            };
+        }
+        // Changes from the other tabs waiting for review (read only; the tracker applies them).
+        function _dtViperPending(caseId, c) {
+            if (!window.DTLinks || !c) return 0;
+            try { return window.DTModel.viperDiff(c, window.DTLinks.derive(_dtViperData(caseId))).pending || 0; }
+            catch (e) { console.error('[discovery-tracker] VIPER case data', e); return 0; }
+        }
+        // "Show in VIPER" from a tracker item: open the tab and point at the record.
+        function _dtShowOrigin(o) {
+            if (!o || !o.tab || !currentCase) return;
+            renderTabContent(o.tab);
+            setTimeout(() => {
+                let el = null;
+                try { el = document.querySelector(`[data-dt-org="${CSS.escape(`${o.module}:${o.id}`)}"]`); } catch (_) { el = null; }
+                const card = el && (el.closest('[data-dt-card]') || el);
+                if (!card) return;
+                card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                card.classList.add('dt-flash');
+                setTimeout(() => card.classList.remove('dt-flash'), 2400);
+            }, 80);
+        }
+        // Discovery status chips on warrant cards, evidence rows and extraction rows.
+        // '' when the case has no tracker or nothing in it came from this record.
+        let _dtOrgCache = null;   // { c, stamp, idx }
+        function _dtOrgIndex() {
+            if (!currentCase || !_dtReady()) return null;
+            const c = _dtLoad(currentCase.id);
+            if (!c) return null;
+            const stamp = `${c.updated || ''}|${c.items.length}`;
+            if (!_dtOrgCache || _dtOrgCache.c !== c || _dtOrgCache.stamp !== stamp) {
+                let idx = null;
+                try { idx = window.DTModel.originIndex(c); } catch (e) { console.error('[discovery-tracker] chips', e); }
+                _dtOrgCache = { c, stamp, idx };
+            }
+            return _dtOrgCache.idx;
+        }
+        const _DT_PART = { doc: 'Warrant', return: 'Return', production: 'Records', extraction: 'Extraction', dfe: 'DFE report', kit: 'Kit', sane: 'SANE report', lab: 'Lab results', item: '', tests: 'Firearm tests', ccic: 'CCIC', form: 'Consent form', report: 'CyberTip', files: 'Reported files', isp: 'ISP records' };
+        function _dtChips(module, id) {
+            const idx = _dtOrgIndex();
+            const k = `${module}:${id}`;
+            const list = idx && idx.get(k);
+            if (!list || !list.length) return '';
+            const chips = list.map(({ item, part }) => {
+                const ch = window.DTModel.chip(item);
+                const p = _DT_PART[String(part || '').split(':')[0]];
+                const lbl = `${p ? p + ': ' : ''}${ch.text}`;
+                return `<button type="button" class="dt-chip dt-chip-${_esc(ch.tone)}" data-dt-item="${_esc(item.id)}" onclick="event.stopPropagation(); _dtOpenItem(this.dataset.dtItem)" title="Discovery Tracker: ${_esc(item.name || '')}. Click to open it.">${_esc(lbl)}</button>`;
+            }).join('');
+            return `<span class="dt-chips" data-dt-org="${_esc(k)}"><span class="dt-chips-h">Discovery</span>${chips}</span>`;
+        }
+        function _dtOpenItem(itemId) {
+            if (!currentCase || !_dtReady() || !window.DTApp) return;
+            try { window.DTApp.open(_dtAppCtx(currentCase.id), { item: String(itemId) }); }
+            catch (e) { console.error('[discovery-tracker]', e); showToast('Discovery Tracker: ' + ((e && e.message) || e), 'error'); }
+        }
+        // Closing the tracker repaints whatever tab is showing (its chips may have changed).
+        function _dtAfterClose() {
+            _dtOrgCache = null;
+            _dtRepaintIntake();
+            if (['warrants', 'evidence', 'forensics'].includes(currentTab)) {
+                try { renderTabContent(currentTab); } catch (e) { console.error('[discovery-tracker] repaint', e); }
+            }
+        }
         function _dtAppCtx(caseId) {
             const caseNumber = currentCase.caseNumber || '';
             return {
@@ -35275,7 +35376,9 @@
                 api: (req) => (window.electronAPI && typeof window.electronAPI.discoveryTracker === 'function')
                     ? window.electronAPI.discoveryTracker(req)
                     : Promise.resolve({ success: false, error: 'The Discovery Tracker needs the V.I.P.E.R. desktop app.' }),
-                onClose: () => _dtRepaintIntake(),
+                viperData: () => _dtViperData(caseId),
+                showOrigin: (o) => _dtShowOrigin(o),
+                onClose: () => _dtAfterClose(),
             };
         }
         function _dtIntakeHooks(caseId) {
@@ -35287,7 +35390,7 @@
             return {
                 view: () => {
                     const c = _dtLoad(caseId);
-                    return c ? { summary: window.DTModel.summary(c), notes: c.daNotes || '' } : { summary: null };
+                    return c ? { summary: window.DTModel.summary(c), notes: c.daNotes || '', viperPending: _dtViperPending(caseId, c) } : { summary: null };
                 },
                 // A hand edit on the checklist. The tracker keeps it as a manual line.
                 edited: (edit) => {
@@ -35297,7 +35400,7 @@
                     _dtSave(caseId, c);
                     audit('discovery_tracker_item_updated', { case_number: currentCase.caseNumber || '', kind: edit.kind, field: edit.id || 'notes' });
                 },
-                open: (view) => openApp(ctx => window.DTApp.open(ctx, { view })),
+                open: (view) => openApp(ctx => window.DTApp.open(ctx, view === 'review' ? { view: 'case', review: true } : { view })),
                 drop: (files) => openApp(ctx => window.DTApp.importFiles(ctx, files)),
             };
         }
@@ -53465,7 +53568,8 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             window.mobileParserModule.init('mobile-parser-tab-container', {
                 startEngines: () => { initializeCellebrite(); initializeDatapilot(); },
                 ensureModule: (id) => ensureCaseModule(id),
-                onLegacyChange: () => { renderTabs(); renderTabContent('mobileParser'); }
+                onLegacyChange: () => { renderTabs(); renderTabContent('mobileParser'); },
+                discoveryChips: (engine, id) => _dtChips(engine, id)
             }).catch(err => console.error('Mobile Parser init error:', err));
         }
 

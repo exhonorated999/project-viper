@@ -26,7 +26,9 @@
 }
 
 * { box-sizing: border-box; }
-:host { position: fixed; inset: 0; z-index: 9500; }
+:host { position: fixed; inset: 0; z-index: 9500; contain: layout; container: dt / inline-size; }
+/* contain: layout keeps the tracker's own windows, toasts and drop zone inside the tracker area (beside V.I.P.E.R.'s menu);
+   the @container rules respond to the tracker area, not the whole window. */
 .dt-root { position: absolute; inset: 0; overflow: auto; outline: none;
   background: var(--bg); color: var(--text); font: 13.5px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
 .out-title { margin: 0; font-size: 16px; font-weight: 650; }
@@ -39,7 +41,7 @@ a { color: var(--accent-text); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------- top bar */
-.top { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 18px;
+.top { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 18px 0 var(--dt-lpad, 18px);
   background: var(--surface); border-bottom: 1px solid var(--border); }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 650; letter-spacing: .1px; cursor: pointer; white-space: nowrap; }
 .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); display: grid; place-items: center; }
@@ -201,7 +203,7 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .add-inline input { height: 28px; flex: 1; max-width: 420px; }
 
 /* ---------- detail panel */
-.detail { position: sticky; top: 66px; max-height: calc(100vh - 80px); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.detail { position: sticky; top: 66px; max-height: calc(var(--dt-h, 100vh) - 80px); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .detail .d-h { display: flex; align-items: flex-start; gap: 8px; }
 .detail .d-h .grow { flex: 1; min-width: 0; }
 .detail .kicker { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); font-weight: 600; }
@@ -271,8 +273,10 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .or-more { margin: 4px 8px 8px; }
 
 /* ---------- modal */
-.mbg { position: fixed; inset: 0; background: rgba(10, 14, 20, .45); z-index: 100; display: grid; place-items: center; padding: 20px; animation: fade .12s; }
-.modal { width: min(720px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-lg); border: 1px solid var(--border); }
+/* Sized by the tracker area, never by vh: V.I.P.E.R.'s font-size presets zoom <body>, and inside a zoomed body
+   100vh is taller than the window (that pushed the Apply / Cancel footer off-screen). */
+.mbg { position: fixed; inset: 0; background: rgba(10, 14, 20, .45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; animation: fade .12s; }
+.modal { width: min(720px, 100%); max-height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-lg); border: 1px solid var(--border); }
 .modal.wide { width: min(980px, 100%); }
 .m-h { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .m-h h2 { font-size: 16px; flex: 1; }
@@ -322,7 +326,7 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 
 /* ---------- toast & drop */
 #toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; gap: 8px; align-items: center; }
-.toast { background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: 8px; box-shadow: var(--shadow-lg); font-weight: 500; animation: fade .15s; max-width: 90vw; }
+.toast { background: var(--text); color: var(--bg); padding: 9px 14px; border-radius: 8px; box-shadow: var(--shadow-lg); font-weight: 500; animation: fade .15s; max-width: calc(var(--dt-w, 100vw) * .9); }
 .toast.err { background: var(--danger); color: #fff; }
 .drop { position: fixed; inset: 0; z-index: 150; background: color-mix(in srgb, var(--accent) 18%, transparent); display: none; place-items: center; pointer-events: none; }
 .drop.on { display: grid; }
@@ -331,15 +335,15 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .drop-icon { font-size: 30px; color: var(--accent); }
 
 /* ---------- responsive */
-@media (max-width: 1100px) {
+@container dt (max-width: 1100px) {
   .split { grid-template-columns: 1fr; }
   .detail { position: static; max-height: none; }
   .ch { grid-template-columns: 1fr; }
   .ch-prog { width: auto; }
 }
-@media (max-width: 640px) {
+@container dt (max-width: 640px) {
   .wrap { padding: 12px 16px 50px; }
-  .top { padding: 0 12px; gap: 8px; }
+  .top { padding: 0 12px 0 var(--dt-lpad, 12px); gap: 8px; }
   .crumb, .save { display: none; }
   .fgrid { grid-template-columns: 1fr; }
   .ch-fields .wide { grid-column: auto; }

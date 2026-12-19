@@ -326,6 +326,20 @@ t('dt.css is loaded inside the tracker shadow root only', () => {
   ok(APP_SRC.includes('<link rel="stylesheet" href="modules/discovery-tracker/dt.css">'));
   ok(APP_SRC.includes("attachShadow({ mode: 'open' })"));
 });
+t('the tracker sits beside the V.I.P.E.R. menu and its menu button never covers the title', () => {
+  ok(/HOST\.style\.left = left \+ 'px'/.test(APP_SRC));
+  ok(APP_SRC.includes("getElementById('viperSidebarToggle')"));
+  ok(/watchBounds\(true\)/.test(APP_SRC) && /watchBounds\(false\)/.test(APP_SRC), 'watch starts on open and stops on close');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'dt.css'), 'utf8');
+  ok(/\.top \{[^}]*var\(--dt-lpad/.test(css));
+  ok(/:host \{[^}]*contain: layout/.test(css), 'fixed windows stay inside the tracker area');
+});
+t('dt.css never sizes by the viewport (a zoomed body makes vh / vw taller than the window)', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'dt.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/var\(--dt-[hw], 100v[hw]\)/g, '');
+  ok(!/\d(vh|vw)\b/.test(css), 'viewport unit in dt.css');
+  ok(!/@media \((max|min)-width/.test(css), 'width rules use @container dt');
+  ok(/\.modal \{[^}]*max-height: 100%/.test(css));
+});
 t('the tracker hooks are wired into the checklist ctx and mount refreshes from the case', () => {
   ok(GLUE.includes('tracker: _dtIntakeHooks(caseId),'));
   ok(GLUE.includes('if (_dtReady()) _dtRefreshOnMount(currentCase.id);'));

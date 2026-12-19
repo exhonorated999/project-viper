@@ -1792,6 +1792,51 @@
     bindModalRoot();
   }
   function syncTheme() { if (HOST) HOST.setAttribute('data-theme', document.body.classList.contains('light-mode') ? 'light' : 'dark'); }
+  // The tracker fills the content area: V.I.P.E.R.'s left menu stays visible and usable, and its
+  // show / hide button (#viperSidebarToggle, which floats above everything) keeps working. The
+  // top bar is padded so that button never covers the tracker's title.
+  let boundsObs = null;
+  const sidebarEl = () => document.getElementById('appSidebar') || document.querySelector('.w-64.glass-card');
+  function syncBounds() {
+    if (!HOST) return;
+    // CSS pixels of <body> throughout (the sidebar, its button and this host all sit in the same zoomed body),
+    // so no getBoundingClientRect: in a zoomed body that reports a different scale.
+    const sb = sidebarEl();
+    const left = sb && sb.offsetWidth > 0 ? sb.offsetLeft + sb.offsetWidth : 0;
+    HOST.style.left = left + 'px';
+    let pad = 0;
+    const tg = document.getElementById('viperSidebarToggle');
+    if (tg) {
+      const cs = getComputedStyle(tg);
+      const tl = parseFloat(cs.left), tt = parseFloat(cs.top);
+      if (cs.display !== 'none' && cs.position === 'fixed' && isFinite(tl) && isFinite(tt) && tt < 52) {
+        const tr = tl + tg.offsetWidth;
+        if (tr > left) pad = Math.ceil(tr - left) + 12;
+      }
+    }
+    if (pad) HOST.style.setProperty('--dt-lpad', pad + 'px'); else HOST.style.removeProperty('--dt-lpad');
+    HOST.style.setProperty('--dt-h', HOST.clientHeight + 'px');
+    HOST.style.setProperty('--dt-w', HOST.clientWidth + 'px');
+  }
+  function watchBounds(on) {
+    if (boundsObs) { boundsObs.forEach(f => f()); boundsObs = null; }
+    if (!on) return;
+    const offs = [];
+    const onResize = () => syncBounds();
+    window.addEventListener('resize', onResize); offs.push(() => window.removeEventListener('resize', onResize));
+    // The menu and its button animate; measure again when they settle.
+    const onEnd = e => { const t = e.target; if (t && (t.id === 'viperSidebarToggle' || t === sidebarEl())) syncBounds(); };
+    document.addEventListener('transitionend', onEnd, true); offs.push(() => document.removeEventListener('transitionend', onEnd, true));
+    const sb = sidebarEl();
+    if (sb && typeof ResizeObserver === 'function') { const ro = new ResizeObserver(onResize); ro.observe(sb); offs.push(() => ro.disconnect()); }
+    if (typeof MutationObserver === 'function') {
+      // Collapse / expand is a body class; the sidebar animates its width, so sync again when that ends.
+      const mo = new MutationObserver(() => { syncBounds(); setTimeout(syncBounds, 300); });
+      mo.observe(document.body, { attributes: true, attributeFilter: ['class'] }); offs.push(() => mo.disconnect());
+    }
+    boundsObs = offs;
+    syncBounds();
+  }
   // Every case with a tracker, for the Outstanding view. Other cases are read-only copies.
   function refreshCases() {
     let list = [];
@@ -1819,6 +1864,7 @@
     S.ready = true;
     syncTheme();
     HOST.style.display = 'block';
+    watchBounds(true);
     document.documentElement.classList.add('dt-open');
     render();
     const r = ROOT.querySelector('.dt-root'); if (r) r.focus({ preventScroll: true });
@@ -1829,6 +1875,7 @@
     if (S.dirty) flush();
     M = null; drawModal();
     HOST.style.display = 'none';
+    watchBounds(false);
     document.documentElement.classList.remove('dt-open');
     const cb = CTX && CTX.onClose; if (typeof cb === 'function') { try { cb(); } catch (e) { console.error(e); } }
   }

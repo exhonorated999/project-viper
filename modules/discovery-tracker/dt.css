@@ -274,10 +274,12 @@ details.notes textarea { width: 100%; margin-top: 6px; }
 .mbg { position: fixed; inset: 0; background: rgba(10, 14, 20, .45); z-index: 100; display: grid; place-items: center; padding: 20px; animation: fade .12s; }
 .modal { width: min(720px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-lg); border: 1px solid var(--border); }
 .modal.wide { width: min(980px, 100%); }
-.m-h { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.m-h { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .m-h h2 { font-size: 16px; flex: 1; }
-.m-b { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
-.m-f { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 12px 12px; }
+.m-b { padding: 16px 18px; overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+/* Sections keep their natural height and the body scrolls (otherwise flex squeezes each import box and clips it). */
+.m-b > * { flex-shrink: 0; }
+.m-f { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 12px 12px; flex-shrink: 0; }
 .m-f .grow { flex: 1; }
 .fgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .fgrid .full { grid-column: 1 / -1; }

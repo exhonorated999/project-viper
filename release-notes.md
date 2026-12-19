@@ -1,14 +1,17 @@
-V.I.P.E.R. 5.8.0 - Computer Parser (Beta) for E01 disk images
+V.I.P.E.R. 5.9.0 - Discovery Tracker, NCMEC CVIP reports, new case navigation and Mobile Parser maps
 
-- New (Beta): a Computer Parser tab on each case opens E01 disk images, such as a DataPilot computer extraction, and checks them against the hashes recorded when the image was made.
-- The image is only ever read. VIPER never changes, copies or writes to it.
-- It is on for everyone. You can turn it off in Settings under Computer Parser (E01 disk images).
-- Browse partitions, folders and files, including deleted entries, with sizes, dates and MD5/SHA-1 hashes.
-- A summary of what is on the drive (documents, PDFs, pictures, videos, deleted files) with lists you can filter by name.
-- View pictures and video (blurred until you choose to show them), and open PDFs and text files in the built-in viewer.
-- Match files against your own hash sets, and review each match yourself.
-- Windows activity: users, USB devices, Wi-Fi networks, installed programs, programs run, recent files and the Recycle Bin.
-- Web activity from Chrome, Edge and Firefox: history, searches, downloads, bookmarks, cookies and form data.
-- Every row shows where it came from in the image. Add notes, export copies of files, and send flagged items to the case report.
-- Viewing a file and revealing a picture, video or stored value are recorded in the audit log.
-- This is a Beta, so results may be incomplete. Check important findings in your forensic tool and please report problems.
+- New case navigation: tabs grouped into categories, a breadcrumb, and an Add Module window.
+- New Discovery Tracker on the Prosecution tab tracks what the DA has received and what is outstanding.
+- New NCMEC CVIP submissions for ICAC cases, with the official PDF.
+- Mobile Parser: locations open on a map; app records are grouped by app.
+- Discovery Tracker: drop in a Prosecution Report PDF, evidence or records system CSV exports, DA portal emails or attachment lists, and property lists. Each file is kept in the case's Discovery Imports folder with a SHA-256 hash.
+- Statuses only move forward, and an import never overwrites an item you have locked.
+- The tracker also reads the rest of the case (warrants, provider returns, phone extractions, exams, evidence, kits, people and reports) and offers expected items in a "From VIPER case data" review. Untick anything you don't want and it is not offered again. VIPER never marks an item as discovered on its own.
+- Warrant, evidence, exam and phone extraction cards show their discovery status, and Show in VIPER jumps from a tracker item to the card it came from.
+- Make a witness list PDF from the case's people and officers, fill the intake checklists, and open email drafts in your own mail program. Nothing is sent from VIPER.
+- NCMEC CVIP: build submissions from the Victims tab or from a victim's page, then preview, print or export the PDF. Exports and prints are recorded in the audit log.
+- CVIP is available on cases marked ICAC. The ICAC box on New Case appears when Settings > ICAC Task Force Reporting is on.
+- Mobile Parser map: places, where the phone was at a given time, what was near a spot, a day replay and map layers. Every time shows which clock it uses. The table view is one click away.
+- Mobile Parser app records: cards for each app, feature tabs, a day timeline, a note reader and chat views.
+- Mobile Parser: thumbnail blur is now off by default (tick Blur thumbnails in the gallery to turn it on), videos show a still frame, and the right-hand panel folds to a narrow rail.
+- Cellebrite: reads iOS full file system extractions (EXTRACTION_FFS bundles). Passcode and PIN values are left out.

@@ -599,6 +599,10 @@ nav .container {
     align-items: center;
 }
 .release-feature.reverse .release-copy { order: 2; }
+.release-feature.stacked {
+    grid-template-columns: 1fr;
+    gap: 24px;
+}
 .release-copy h3 {
     font-size: clamp(24px, 2.6vw, 34px);
     margin-bottom: 14px;
@@ -1134,7 +1138,8 @@ footer {
     .manifesto-grid { grid-template-columns: 1fr; }
     .features-grid { grid-template-columns: 1fr; }
     .release-feature,
-    .release-feature.reverse { grid-template-columns: 1fr; gap: 24px; }
+    .release-feature.reverse,
+    .release-feature.stacked { grid-template-columns: 1fr; gap: 24px; }
     .release-feature.reverse .release-copy { order: 0; }
     .release-pair { grid-template-columns: 1fr; }
     .split-section .container { grid-template-columns: 1fr; gap: 40px; }
@@ -1593,7 +1598,6 @@ footer {
             <div class="nav-links" id="navLinks">
                 <a href="#manifesto">Manifesto</a>
                 <a href="#features">Features</a>
-                <a href="#whats-new">What's New</a>
                 <a href="#showcase">Showcase</a>
                 <a href="#courtroom">Workflow</a>
                 <a href="#supervisor">Supervisor</a>
@@ -1825,7 +1829,7 @@ footer {
                     </div>
                 </article>
 
-                <article class="release-feature reverse reveal">
+                <article class="release-feature stacked reveal">
                     <div class="release-copy">
                         <div class="release-kicker">03 · Computer Forensics</div>
                         <h3>E01 Computer Parser</h3>

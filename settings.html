@@ -6963,14 +6963,14 @@
             const btn = document.getElementById('licActivateBtn');
             if (!key) { msg.textContent = 'Enter a license key.'; msg.style.color = '#fca5a5'; msg.style.display = 'block'; return; }
 
-            // If no API key stored, grab from manual input
-            if (!localStorage.getItem('viper_api_key')) {
-                const manualApiKey = document.getElementById('licApiKeyInput')?.value?.trim();
-                if (!manualApiKey) {
-                    msg.textContent = 'Enter the API key provided by your administrator.';
-                    msg.style.color = '#fca5a5'; msg.style.display = 'block'; return;
-                }
+            // A typed API key is used when none is stored, or in place of a
+            // stored one the server refused (the box is shown again then).
+            const manualApiKey = document.getElementById('licApiKeyInput')?.value?.trim();
+            if (manualApiKey) {
                 localStorage.setItem('viper_api_key', manualApiKey);
+            } else if (!localStorage.getItem('viper_api_key')) {
+                msg.textContent = 'Enter the API key provided by your administrator.';
+                msg.style.color = '#fca5a5'; msg.style.display = 'block'; return;
             }
             // Ensure registered_at is set
             if (!localStorage.getItem('viper_registered_at')) {
@@ -6987,6 +6987,11 @@
                 initLicenseUI();
             } catch (e) {
                 msg.textContent = e.message || 'Activation failed.';
+                if (e && e.badApiKey) {
+                    const row = document.getElementById('licApiKeyRow');
+                    if (row) row.style.display = 'block';
+                    msg.textContent += ' If your administrator gave you an API key, enter it above and try again.';
+                }
                 msg.style.color = '#fca5a5';
                 msg.style.display = 'block';
             }

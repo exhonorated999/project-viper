@@ -2232,9 +2232,35 @@ ipcMain.handle('get-install-marker-registration', async () => {
   return marker.registration;
 });
 
-// Called by the renderer whenever storage is confirmed healthy.
+// The officer chose Re-register. The marker has to go: if it kept the old
+// registration, the next launch would take the empty storage for a lost
+// write and put the old details back, a bad API key included. With no
+// marker the next launch is a first run and asks them to register.
+// A marker written by a different VIPER on this computer is left alone.
+function _forgetInstallMarker() {
+  const prev = _readInstallMarker();
+  if (prev && prev.userDataPath) {
+    const norm = (p) => path.resolve(p).toLowerCase();
+    if (norm(prev.userDataPath) !== norm(app.getPath('userData'))) return true;
+  }
+  try {
+    fs.rmSync(INSTALL_MARKER_FILE, { force: true });
+    return true;
+  } catch (e) {
+    // Could not delete it (locked). An emptied one still holds nothing to
+    // put back.
+    console.warn('install marker not removed:', e.message);
+    return _writeInstallMarker({ userDataPath: app.getPath('userData') });
+  }
+}
+
+// Called by the renderer whenever storage is confirmed healthy, and with
+// registration: null when the officer deliberately resets it.
 ipcMain.handle('update-install-marker', async (_e, payload) => {
   try {
+    if (payload && payload.registration === null) {
+      return { success: _forgetInstallMarker() };
+    }
     const prev = _readInstallMarker() || {};
     const next = {
       ...prev,

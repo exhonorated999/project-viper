@@ -142,19 +142,42 @@ async function activateLicense(licenseKey) {
   const apiKey = _get("api_key");
   if (!apiKey) throw new Error("Not registered — register first.");
 
-  const res = await _licFetch(`${API_BASE}/api/license/activate`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-API-Key": apiKey,
-    },
-    body: JSON.stringify({ license_key: licenseKey, product_slug: PRODUCT_SLUG }),
-  });
-
-  if (!res.ok) {
+  const send = async (key) => {
+    const res = await _licFetch(`${API_BASE}/api/license/activate`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-API-Key": key,
+      },
+      body: JSON.stringify({ license_key: licenseKey, product_slug: PRODUCT_SLUG }),
+    });
+    if (res.ok) return { res };
     const err = await res.json().catch(() => ({}));
     const detail = Array.isArray(err.detail) ? err.detail.map(e => e.msg).join(", ") : err.detail;
-    throw new Error(detail || "Activation failed");
+    return { res, detail };
+  };
+
+  let { res, detail } = await send(apiKey);
+  // The server checks this computer's API key before it looks at the license
+  // key, so a stale one makes a good license look bad. Get a new one from the
+  // stored registration and try once more.
+  if (!res.ok && _looksLikeBadApiKey(detail)) {
+    let fresh = "";
+    try { fresh = await refreshApiKey(); }
+    catch (e) {
+      if (e && e.network) throw e;
+      const err = new Error("The license key was not checked. The server did not accept this computer's API key, " +
+        "and VIPER could not get a new one (" + ((e && e.message) || "unknown error") + ").");
+      err.badApiKey = true;
+      throw err;
+    }
+    ({ res, detail } = await send(fresh));
+  }
+
+  if (!res.ok) {
+    const err = new Error(detail || "Activation failed");
+    err.badApiKey = _looksLikeBadApiKey(detail);
+    throw err;
   }
 
   const json = await res.json();

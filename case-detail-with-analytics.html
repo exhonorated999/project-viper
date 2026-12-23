@@ -7037,7 +7037,7 @@
             if (!source && sp.name) source = { name: sp.name, dob: sp.dob || '' };
             if (!source) { _clToast('Could not find that person in the source case', 'error'); return; }
 
-            const destRecord = _buildPersonRecordForTab(source, destTab);
+            const destRecord = _buildPersonRecordForTab(source, destTab, _CL_ROLE_TO_TAB[sp.theirRole]);
             if (!destRecord) { _clToast('Unsupported destination', 'error'); return; }
 
             // Provenance. A record that appeared in a case file from nowhere is
@@ -19819,7 +19819,35 @@
                 (more > 0 ? `<p class="text-gray-500 text-xs">+${more} more number${more === 1 ? '' : 's'}</p>` : '');
         }
 
-        function _buildPersonRecordForTab(person, destTab) {
+        /* A suspect's page has no phone or e-mail boxes; it keeps both under
+         * Identifiers. So a person becoming a suspect has theirs added there
+         * (the same way Merge with… does it), or a move would lose them. A
+         * record that is already a suspect is left as it is: its identifier
+         * list is the one the officer maintains. Returns a new array. */
+        function _suspectIdentifiersFrom(person, fromTab) {
+            const out = (Array.isArray(person.identifiers) ? person.identifiers : []).slice();
+            if (fromTab === 'suspects') return out;
+            const keyOf = (type, value) => {
+                const v = String(value == null ? '' : value).trim().toLowerCase();
+                if (type !== 'phone') return type + '|' + v;
+                const d = v.replace(/\D/g, '');
+                return 'phone|' + (d.length === 11 && d[0] === '1' ? d.slice(1) : (d || v));
+            };
+            const seen = new Set(out.filter(Boolean).map(i => keyOf(i.type, i.value)));
+            const add = (type, value) => {
+                String(value == null ? '' : value).split(/\s*[;|\n]\s*/).forEach(v => {
+                    v = v.trim();
+                    if (!v || seen.has(keyOf(type, v))) return;
+                    seen.add(keyOf(type, v));
+                    out.push({ type, value: v, provider: '' });
+                });
+            };
+            [person.phone, person.phone2, person.cellPhone, person.homePhone].forEach(v => add('phone', v));
+            [person.email, person.email2].forEach(v => add('email', v));
+            return out;
+        }
+
+        function _buildPersonRecordForTab(person, destTab, fromTab) {
             if (!person) return null;
             const common = {
                 name: person.name || '',
@@ -19852,7 +19880,7 @@
                     employerPhone: person.employerPhone || '',
                     firearms: person.firearms || [],
                     vehicles: person.vehicles || [],
-                    identifiers: person.identifiers || [],
+                    identifiers: _suspectIdentifiersFrom(person, fromTab),
                     criminalHistory: person.criminalHistory || [],
                     rapSheet: person.rapSheet || null,
                     firearmsDoc: person.firearmsDoc || null,
@@ -19952,7 +19980,7 @@
             else if (sourceTab === 'involvedPersons') person = involvedPersons[personIndex];
             if (!person) return;
 
-            const destRecord = _buildPersonRecordForTab(person, destTab);
+            const destRecord = _buildPersonRecordForTab(person, destTab, sourceTab);
             if (!destRecord) return;
             // The person did not change, only their role. The Case Notes link
             // (noteUid), the RMS identity and anything a merge folded in

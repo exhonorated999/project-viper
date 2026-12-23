@@ -30,12 +30,14 @@ function fnSource(name) {
 
 const TABS = { suspects: 'Suspect', victims: 'Victim', witnesses: 'Witness', involvedPersons: 'InvolvedPerson' };
 const PLURAL = { suspects: 'Suspects', victims: 'Victims', witnesses: 'Witnesses', involvedPersons: 'InvolvedPersons' };
-const box = { document: { querySelector: () => null }, viperToast() {}, renderTabs() {}, renderTabContent() {}, ensureCaseModule() {} };
+const box = { document: { querySelector: () => null }, viperToast() {}, renderTabs() {}, renderTabContent() {}, ensureCaseModule() {},
+    _pmSetView() {}, _esc: s => String(s), currentCase: { id: 'C1' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
 vm.createContext(box);
 vm.runInContext(
     Object.keys(TABS).map(t =>
         `var ${t} = []; var current${TABS[t]}View = null; function load${PLURAL[t]}(){} function save${PLURAL[t]}(){}`).join('\n') + '\n' +
-    ['_suspectIdentifiersFrom', '_buildPersonRecordForTab', 'executeMovePerson'].map(fnSource).join('\n'), box);
+    ['_notePersonAccess', '_suspectIdentifiersFrom', '_buildPersonRecordForTab', 'executeMovePerson', '_keepOnMove'].map(fnSource).join('\n'), box);
 
 function move(from, to, rec) {
     Object.keys(TABS).forEach(t => { box[t] = []; });

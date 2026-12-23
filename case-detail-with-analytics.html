@@ -4750,6 +4750,7 @@
 
                         // ----- Description / Notes -----
                         if (s.description) { subTitle('Description'); bodyText(s.description); }
+                        if (s.statement)   { subTitle('Statement');   bodyText(s.statement);   }
                         if (s.notes)       { subTitle('Notes');       bodyText(s.notes);       }
                         personMergedExtras(s);
 
@@ -19300,7 +19301,7 @@
                             </svg>
                         </button>
                     </div>
-                    <p class="text-gray-400 mb-2">Move <span class="text-white font-semibold">${sourcePerson.name || 'this person'}</span> to:</p>
+                    <p class="text-gray-400 mb-2">Move <span class="text-white font-semibold">${_esc(sourcePerson.name || 'this person')}</span> to:</p>
                     <div class="space-y-2 mb-6">
                         ${destinations.map(d => `
                             <button onclick="executeMovePerson('${sourceTab}', ${personIndex}, '${d.id}')"
@@ -19312,7 +19313,7 @@
                             </button>
                         `).join('')}
                     </div>
-                    <p class="text-xs text-gray-500">Common fields (name, DOB, DL#, physical description, address, photo) will transfer. Tab-specific fields may not carry over.</p>
+                    <p class="text-xs text-gray-500">Everything on the record moves with them. Anything the new page has no box for is listed there under Other Details.</p>
                 </div>
             `;
             document.body.appendChild(modal);
@@ -19982,36 +19983,209 @@
 
             const destRecord = _buildPersonRecordForTab(person, destTab, sourceTab);
             if (!destRecord) return;
-            // The person did not change, only their role. The Case Notes link
-            // (noteUid), the RMS identity and anything a merge folded in
-            // travel with them; without noteUid every note filed against
-            // this person showed "removed" after a move.
-            ['noteUid', 'rmsKey', 'identifiers', 'addressGeo', 'race', 'dmvPrintout',
-             'mergeHistory', 'mergedRms', 'otherAddresses', 'otherPhotos', 'otherDocuments'].forEach(k => {
-                if (person[k] !== undefined && person[k] !== null && destRecord[k] === undefined) destRecord[k] = person[k];
-            });
+            _keepOnMove(person, destRecord, destTab);
 
-            // Add to destination
-            if (destTab === 'suspects') { loadSuspects(); suspects.push(destRecord); saveSuspects(); }
-            else if (destTab === 'victims') { loadVictims(); victims.push(destRecord); saveVictims(); }
-            else if (destTab === 'witnesses') { loadWitnesses(); witnesses.push(destRecord); saveWitnesses(); }
-            else if (destTab === 'involvedPersons') { loadInvolvedPersons(); involvedPersons.push(destRecord); saveInvolvedPersons(); }
+            // Take them off the old list, then put them on the new one. In
+            // that order a person with many photos never needs storage room
+            // for two copies. If either save fails, both lists go back to
+            // how they were.
+            const src = _notePersonAccess(sourceTab), dst = _notePersonAccess(destTab);
+            const keys = [destTab, sourceTab].map(t => `${t}_${currentCase.id}`);
+            const before = keys.map(k => localStorage.getItem(k));
+            try {
+                src.get().splice(personIndex, 1);
+                src.save();
+                dst.load();
+                dst.get().push(destRecord);
+                dst.save();
+            } catch (e) {
+                console.error('[move-person] save failed:', e);
+                keys.forEach((k, i) => {
+                    try {
+                        if (before[i] === null) localStorage.removeItem(k);
+                        else localStorage.setItem(k, before[i]);
+                    } catch (_) {}
+                });
+                src.load(); dst.load();
+                document.querySelector('.fixed.inset-0')?.remove();
+                viperToast('Move not saved, so nothing was changed. Storage may be full.', 'error');
+                renderTabContent(sourceTab);
+                return;
+            }
 
             // Auto-add module if not active
             ensureCaseModule(destTab);
-
-            // Remove from source
-            if (sourceTab === 'suspects') { suspects.splice(personIndex, 1); saveSuspects(); currentSuspectView = null; }
-            else if (sourceTab === 'victims') { victims.splice(personIndex, 1); saveVictims(); currentVictimView = null; }
-            else if (sourceTab === 'witnesses') { witnesses.splice(personIndex, 1); saveWitnesses(); currentWitnessView = null; }
-            else if (sourceTab === 'involvedPersons') { involvedPersons.splice(personIndex, 1); saveInvolvedPersons(); currentInvolvedPersonView = null; }
+            _pmSetView(sourceTab, null);
 
             // Close modal and refresh
             document.querySelector('.fixed.inset-0')?.remove();
             const destLabels = { suspects: 'Suspects', victims: 'Victims', witnesses: 'Witnesses', involvedPersons: 'Involved Persons' };
-            viperToast(`Moved ${destRecord.name || 'person'} to ${destLabels[destTab]}`, 'success');
+            viperToast(`Moved ${_esc(destRecord.name || 'person')} to ${destLabels[destTab]}`, 'success');
             renderTabs();
             renderTabContent(sourceTab);
+        }
+
+        /*
+         * A move changes a person's role on THIS case and deletes the old
+         * record, so everything on it has to come along: statement, injury
+         * photos, firearms, arrest, Case Notes link (noteUid), RMS identity,
+         * import stamp. Fields keep their own names, so moving the person
+         * back puts each one back in its box; _personKeptSection shows the
+         * ones the new page has no box for.
+         *
+         * Only for moves. Copying from a related case must not do this: the
+         * injuries and statements there belong to the other investigation.
+         */
+        function _keepOnMove(person, rec, destTab) {
+            const text = v => String(v == null ? '' : v).trim();
+            const blank = v => v == null || v === false || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
+            const skip = new Set(['firstName', 'lastName', 'lawEnforcement', 'wasLeWitness']);
+
+            // A suspect's numbers and e-mails are already under Identifiers.
+            if (destTab === 'suspects') ['phone', 'phone2', 'email', 'email2'].forEach(k => skip.add(k));
+
+            // Witnesses and involved persons have one free-text box each.
+            const box = { witnesses: 'statement', involvedPersons: 'notes' }[destTab];
+            if (box) {
+                const st = text(person.statement), nt = text(person.notes);
+                if (st && nt && st.indexOf(nt) === -1 && nt.indexOf(st) === -1) rec[box] = 'Statement:\n' + st + '\n\nNotes:\n' + nt;
+                else rec[box] = st.length >= nt.length ? st : nt;
+                skip.add('statement'); skip.add('notes');
+            }
+
+            // Split names stay behind: some screens prefer them over `name`,
+            // and they would go stale once the name is edited here.
+            if (!text(rec.name)) rec.name = [person.firstName, person.lastName].map(text).filter(Boolean).join(' ');
+            // Only a witness can carry the law-enforcement flag. Remember it,
+            // so moving an officer back restores their badge and agency page.
+            if (person.lawEnforcement || person.wasLeWitness) rec[destTab === 'witnesses' ? 'lawEnforcement' : 'wasLeWitness'] = true;
+            // The role the officer typed wins over the one from the RMS.
+            if (destTab === 'involvedPersons' && text(person.role)) rec.role = person.role;
+
+            Object.keys(person).forEach(k => {
+                if (!skip.has(k) && !blank(person[k]) && blank(rec[k])) rec[k] = person[k];
+            });
+            return rec;
+        }
+
+        /* What a record holds that its own page has no box for. `on` lists
+         * the pages that already show the field. */
+        function _personKeptItems(rec, role) {
+            if (!rec) return [];
+            const S = 'suspects', V = 'victims', W = 'witnesses', I = 'involvedPersons';
+            const le = role === W && _isLeWitness(rec);
+            return [
+                { f: 'statement', label: 'Statement', kind: 'text', on: le ? [] : [W] },
+                { f: 'notes', label: 'Notes', kind: 'text', on: [I] },
+                { f: 'testimony', label: 'Testifying to', kind: 'text', on: [W] },
+                { f: 'leTitle', label: 'Title', on: [W] },
+                { f: 'badgeNumber', label: 'Badge number', on: [W] },
+                { f: 'agency', label: 'Agency', on: [W] },
+                { f: 'agencyAddress', label: 'Agency address', on: [W] },
+                { f: 'agencyCity', label: 'Agency city', on: [W] },
+                { f: 'agencyState', label: 'Agency state', on: [W] },
+                { f: 'agencyZip', label: 'Agency ZIP', on: [W] },
+                { f: 'agencyPhone', label: 'Agency phone', on: [W] },
+                { f: 'role', label: 'Role', on: [I] },
+                { f: 'relationship', label: 'Relationship to case', on: [I] },
+                { f: 'dlState', label: 'DL state', on: [S, V, W] },
+                { f: 'scarsMarksTattoos', label: 'Scars / marks / tattoos', on: [S, I] },
+                { f: 'employerName', label: 'Employer', on: [S, V, W] },
+                { f: 'occupation', label: 'Occupation', on: [S, V, W] },
+                { f: 'employerAddress', label: 'Employer address', on: [S, V, W] },
+                { f: 'employerPhone', label: 'Employer phone', on: [S, V, W] },
+                { f: 'arrested', label: 'Arrested', on: [S] },
+                { f: 'handsOnOffender', label: 'Hands-on (contact) offender', on: [S] },
+                { f: 'injuryDescription', label: 'Injury description', kind: 'text', on: [V] },
+                { f: 'injuryPhotos', label: 'Injury photographs', kind: 'photos', on: [V] },
+                { f: 'propertyDescription', label: 'Property description', kind: 'text', on: [V] },
+                { f: 'propertyPhotos', label: 'Property / vehicle damage', kind: 'photos', on: [V] },
+                { f: 'vehicles', label: 'Registered vehicles', kind: 'vehicles', on: [S, V, I] },
+                { f: 'firearms', label: 'Registered firearms', kind: 'firearms', on: [S] },
+                { f: 'firearmsDoc', label: 'Firearms document', kind: 'doc', on: [S] },
+                { f: 'criminalHistory', label: 'Criminal history', kind: 'history', on: [S] },
+                { f: 'rapSheet', label: 'Rap sheet', kind: 'doc', on: [S] }
+            ].filter(d => {
+                const v = rec[d.f];
+                if (d.on.indexOf(role) !== -1 || v == null || v === false) return false;
+                return Array.isArray(v) ? v.length > 0 : typeof v === 'object' ? Object.keys(v).length > 0 : !!String(v).trim();
+            });
+        }
+
+        function _personKeptSection(role, index) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            const items = _personKeptItems(rec, role);
+            if (!items.length) return '';
+            // Removing redraws the page, which would drop unsaved edits.
+            const x = (d, i) => isEditingInline ? '' : `<button onclick="_personKeptRemove('${role}', ${index}, '${d.f}'${i == null ? '' : ', ' + i})" class="text-red-500 hover:text-red-400 text-xs shrink-0" title="Remove">✕</button>`;
+            const row = (d, i, inner) => `
+                                <div class="flex items-start justify-between gap-3 p-2 bg-viper-card/40 border border-gray-700 rounded">
+                                    <div class="min-w-0 text-sm text-gray-200 whitespace-pre-wrap break-words">${inner}</div>
+                                    ${x(d, i)}
+                                </div>`;
+            const line = parts => parts.filter(p => String(p == null ? '' : p).trim()).map(p => _esc(p)).join(' · ') || 'No details';
+            const body = d => {
+                const v = rec[d.f];
+                const list = Array.isArray(v) ? v : [];
+                if (d.kind === 'photos') return `<div class="flex flex-wrap gap-3">${list.map((p, i) => `
+                                <div class="w-24">
+                                    <div class="relative">
+                                        <img src="${_esc(p && p.url)}" alt="" onclick="_personKeptPhoto('${role}', ${index}, '${d.f}', ${i})" class="w-24 h-24 object-cover rounded-lg border border-gray-600 cursor-pointer hover:border-viper-cyan">
+                                        ${isEditingInline ? '' : `<div class="absolute top-1 right-1 bg-black/60 rounded px-1">${x(d, i)}</div>`}
+                                    </div>
+                                    ${p && p.description ? `<p class="text-xs text-gray-400 mt-1 break-words">${_esc(p.description)}</p>` : ''}
+                                </div>`).join('')}</div>`;
+                if (d.kind === 'vehicles') return list.map((c, i) => row(d, i, line([c && c.makeModel, c && c.color, _plateDisplay(c, '')]) +
+                    (c && c.photo ? `<img src="${_esc(c.photo)}" alt="Vehicle" class="mt-2 w-32 h-24 object-cover rounded-lg border border-gray-600">` : ''))).join('');
+                if (d.kind === 'firearms') return list.map((g, i) => row(d, i, line([g && g.makeModel, g && g.calibre, g && g.serialNumber ? 'S/N ' + g.serialNumber : '']))).join('');
+                if (d.kind === 'history') return list.map((h, i) => row(d, i, line([h && h.date ? formatDate(h.date) : '', h && h.offense,
+                    h && h.caseNumber ? 'Case # ' + h.caseNumber : '', h && h.sentence, h && h.notes]))).join('');
+                if (d.kind === 'doc') return row(d, null, `📄 ${_esc((v && v.fileName) || 'Document')} <button onclick="_personKeptDoc('${role}', ${index}, '${d.f}')" class="ml-2 text-viper-green hover:underline text-xs font-medium">View</button>`);
+                if (d.f === 'arrested') return row(d, null, 'Yes' + (rec.arrestDate ? ' · ' + _esc(formatDate(rec.arrestDate)) : ''));
+                return row(d, null, v === true ? 'Yes' : _esc(v));
+            };
+            return `
+                <div class="glass-card rounded-xl p-5" data-person-kept>
+                    <h3 class="text-lg font-bold text-viper-cyan mb-1">Other Details</h3>
+                    <p class="text-xs text-gray-500 mb-3">On this person's record, but this page has no box for them. Usually kept from a move or a merge.</p>
+                    <div class="space-y-4">${items.map(d => `
+                        <div>
+                            <div class="text-sm text-gray-400 mb-1">${d.label}</div>
+                            <div class="space-y-1">${body(d)}</div>
+                        </div>`).join('')}
+                    </div>
+                </div>`;
+        }
+
+        async function _personKeptRemove(role, index, field, i) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            const item = _personKeptItems(rec, role).find(d => d.f === field);
+            if (!item) return;
+            if (!await viperConfirm(`Remove this from the record? (${item.label})`, { danger: true, okText: 'Remove' })) return;
+            if (i != null && Array.isArray(rec[field])) {
+                rec[field].splice(i, 1);
+                if (!rec[field].length) delete rec[field];
+            } else {
+                delete rec[field];
+                if (field === 'arrested') delete rec.arrestDate;
+            }
+            acc.save();
+            renderTabContent(role);
+        }
+
+        function _personKeptPhoto(role, index, field, i) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            const p = rec && Array.isArray(rec[field]) ? rec[field][i] : null;
+            if (p && p.url) viewPhotoModal(_esc(p.url), _esc(p.description || ''));
+        }
+
+        function _personKeptDoc(role, index, field) {
+            const acc = _notePersonAccess(role);
+            const rec = acc ? (acc.get() || [])[index] : null;
+            if (rec && rec[field]) _viewSuspectDocPopup(rec[field]);
         }
 
         // =====================================================
@@ -20174,7 +20348,7 @@
             };
 
             const fills = d.fills.map(f => `<li><span class="text-gray-400">${_esc(f.label)}:</span> ${f.picture ? _pmPic(f.picture) : _esc(f.combined ? 'the two texts are combined' : f.value)}</li>`).join('');
-            const lists = d.lists.filter(l => l.added > 0).map(l => `<li><span class="text-gray-400">${_esc(l.label)}:</span> ${l.keeper} + ${l.added} from the duplicate${l.visible ? '' : ` <span class="text-amber-300">(kept on the record, not shown on a ${_esc(L[st.a.role])} profile)</span>`}</li>`).join('');
+            const lists = d.lists.filter(l => l.added > 0).map(l => `<li><span class="text-gray-400">${_esc(l.label)}:</span> ${l.keeper} + ${l.added} from the duplicate${l.visible ? '' : ` <span class="text-amber-300">(shown under Other Details)</span>`}</li>`).join('');
             const docs = d.docs.map(x => `<li><span class="text-gray-400">${_esc(x.label)}:</span> ${x.action === 'fill' ? 'added' : 'kept as an additional document'}</li>`).join('');
             const unkept = p.unkept.map(u => `<li><span class="text-gray-400">${_esc(u.label)}:</span> ${u.picture ? _pmPic(u.value) : _esc(String(u.value).length > 160 ? String(u.value).slice(0, 160) + '…' : u.value)}</li>`).join('');
 
@@ -20863,6 +21037,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personKeptSection('suspects', index)}
                         ${_personMergedSection('suspects', index)}
                         ${renderPersonNotesCard('suspects', index)}
                     </div>
@@ -24680,6 +24855,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personKeptSection('victims', index)}
                         ${_personMergedSection('victims', index)}
                         ${renderPersonNotesCard('victims', index)}
                     </div>
@@ -27171,6 +27347,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personKeptSection('witnesses', index)}
                         ${_personMergedSection('witnesses', index)}
                         ${renderPersonNotesCard('witnesses', index)}
                     </div>
@@ -28259,6 +28436,7 @@
                         </div>
 
                         <!-- Case Notes filed against this person -->
+                        ${_personKeptSection('involvedPersons', index)}
                         ${_personMergedSection('involvedPersons', index)}
                         ${renderPersonNotesCard('involvedPersons', index)}
                     </div>

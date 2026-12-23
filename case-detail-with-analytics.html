@@ -19776,6 +19776,49 @@
                 '\u26A0 UNVERIFIED NAME' + pg + '</span></div>';
         }
 
+        /* Phone lines for a person's list card, so a call can be made without
+         * opening the record. Shows the numbers that person's own page shows:
+         * suspects keep theirs under Identifiers, missing persons have Cell and
+         * Home, everyone else has Primary / Secondary plus Identifiers. The
+         * employer's number is left out because it is not the person's.
+         * The same number written two ways is listed once. */
+        const PERSON_CARD_PHONE_MAX = 3;
+        function _personCardPhoneList(rec, kind) {
+            if (!rec) return [];
+            const out = [], seen = new Set();
+            const add = (label, value) => {
+                String(value == null ? '' : value).split(/\s*[;|\n]\s*/).forEach(v => {
+                    v = v.trim();
+                    if (!v) return;
+                    const d = v.replace(/\D/g, '');
+                    const key = d.length === 11 && d[0] === '1' ? d.slice(1) : (d || v.toLowerCase());
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    out.push({ label, value: v });
+                });
+            };
+            if (kind === 'missing') {
+                add('Cell', rec.cellPhone);
+                add('Home', rec.homePhone);
+                return out;
+            }
+            if (kind !== 'suspect') {
+                add('Phone', rec.phone);
+                add('Phone', rec.phone2);
+            }
+            (Array.isArray(rec.identifiers) ? rec.identifiers : []).forEach(id => {
+                if (id && id.type === 'phone') add('Phone', id.value);
+            });
+            return out;
+        }
+        function _personCardPhones(rec, kind) {
+            const list = _personCardPhoneList(rec, kind);
+            const more = list.length - PERSON_CARD_PHONE_MAX;
+            return list.slice(0, PERSON_CARD_PHONE_MAX)
+                .map(p => `<p class="text-viper-green" data-card-phone>${p.label}: ${_esc(p.value)}</p>`).join('') +
+                (more > 0 ? `<p class="text-gray-500 text-xs">+${more} more number${more === 1 ? '' : 's'}</p>` : '');
+        }
+
         function _buildPersonRecordForTab(person, destTab) {
             if (!person) return null;
             const common = {
@@ -20438,6 +20481,7 @@
                         ${suspect.dob ? `<p>DOB: ${formatDate(suspect.dob)}</p>` : ''}
                         ${suspect.height ? `<p>Height: ${suspect.height}"</p>` : ''}
                         ${suspect.weight ? `<p>Weight: ${suspect.weight} lbs</p>` : ''}
+                        ${_personCardPhones(suspect, 'suspect')}
                         ${suspect.vehicles && suspect.vehicles.length > 0 ? `<p class="text-viper-cyan">Vehicles: ${suspect.vehicles.length}</p>` : ''}
                         ${suspect.firearms && suspect.firearms.length > 0 ? `<p class="text-viper-orange">Firearms: ${suspect.firearms.length}</p>` : ''}
                     </div>
@@ -24356,6 +24400,7 @@
                         ${victim.dob ? `<p>DOB: ${formatDate(victim.dob)}</p>` : ''}
                         ${victim.height ? `<p>Height: ${victim.height}"</p>` : ''}
                         ${victim.weight ? `<p>Weight: ${victim.weight} lbs</p>` : ''}
+                        ${_personCardPhones(victim, 'victim')}
                         ${victim.injuryPhotos && victim.injuryPhotos.length > 0 ? `<p class="text-red-400">Injury Photos: ${victim.injuryPhotos.length}</p>` : ''}
                         ${victim.propertyPhotos && victim.propertyPhotos.length > 0 ? `<p class="text-viper-orange">Property Photos: ${victim.propertyPhotos.length}</p>` : ''}
                     </div>
@@ -26918,7 +26963,7 @@
                         ${witness.dob ? `<p>DOB: ${formatDate(witness.dob)}</p>` : ''}
                         ${witness.height ? `<p>Height: ${witness.height}"</p>` : ''}
                         ${witness.weight ? `<p>Weight: ${witness.weight} lbs</p>` : ''}
-                        ${witness.phone ? `<p class="text-viper-green">Phone: ${witness.phone}</p>` : ''}
+                        ${_personCardPhones(witness, 'witness')}
                     </div>
                 </div>
             `;
@@ -28003,7 +28048,7 @@
                         ${person.role ? `<p><span class="inline-block px-2 py-0.5 rounded text-xs font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">${person.role}</span></p>` : ''}
                         ${person.rmsRole ? `<p class="text-amber-400 text-xs">RMS: ${person.rmsRole}</p>` : ''}
                         ${person.dob ? `<p>DOB: ${formatDate(person.dob)}</p>` : ''}
-                        ${person.phone ? `<p class="text-viper-green">Phone: ${person.phone}</p>` : ''}
+                        ${_personCardPhones(person, 'involved')}
                         ${person.relationship ? `<p>Relationship: ${person.relationship}</p>` : ''}
                         ${Array.isArray(person.vehicles) && person.vehicles.length > 0 ? `<p class="text-viper-cyan">Vehicles: ${person.vehicles.length}</p>` : ''}
                     </div>
@@ -29468,6 +29513,7 @@
                         ${person.weight ? `<p>Weight: ${person.weight} lbs</p>` : ''}
                         ${person.hairColor ? `<p>Hair: ${person.hairColor}</p>` : ''}
                         ${person.eyeColor ? `<p>Eyes: ${person.eyeColor}</p>` : ''}
+                        ${_personCardPhones(person, 'missing')}
                         ${person.homeAddress ? `<p class="text-viper-cyan/90 truncate" title="${(person.homeAddress || '').replace(/"/g, '&quot;')}">🏠 ${person.homeAddress}</p>` : ''}
                         ${person.knownAcquaintances && person.knownAcquaintances.length ? `<p>👥 ${person.knownAcquaintances.length} known acquaintance${person.knownAcquaintances.length > 1 ? 's' : ''}</p>` : ''}
                     </div>

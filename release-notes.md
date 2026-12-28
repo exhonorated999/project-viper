@@ -1,8 +1,7 @@
-V.I.P.E.R. 5.9.1 - License activation and person record fixes
+V.I.P.E.R. 5.9.2 - Search warrant production folders
 
-- License activation now recovers on its own when this computer's saved API key is no longer accepted. If it can't, the API key box is shown again so you can enter a new one.
-- Re-register now fully clears the old registration, so the old details no longer come back at the next launch.
-- Move to... now keeps everything on a person's record when you move them between Suspects, Victims, Witnesses and Involved Persons, including phone numbers, e-mails, injuries, statements, notes, photos and vehicles.
-- Details that the new page has no box for show in an Other Details card, and moving the person back restores them.
-- Phone numbers now show on every person card.
-- The case PDF now prints a suspect's statement.
+- Search warrant returns you upload now go into their own subfolder inside the Production folder, named after the agency or business served and the warrant type, for example "Google - Search Warrant - 4".
+- This grouping only applies to NEW uploads made after updating. Cases updated before this version keep their current Production folder layout, and nothing already on disk is moved or renamed.
+- File names inside each subfolder are unchanged and still start with the warrant number, so existing saved links and evidence records keep working.
+- One warrant's files can be deleted without touching any other warrant's productions.
+- Everything else is unchanged: signed warrants stay in the Signed folder, court returns stay in the CourtReturn folder, and files attached without choosing a specific warrant stay loose in the Production folder.

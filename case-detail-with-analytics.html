@@ -18041,7 +18041,9 @@
                         subfolder: 'Production',
                         fileName: file.name,
                         fileData: Array.from(new Uint8Array(arrayBuffer)),
-                        warrantId: warrantId
+                        warrantId: warrantId,
+                        issuedTo: warrant.issuedTo,
+                        warrantType: warrant.type
                     });
                     results.push({
                         name: file.name,
@@ -18111,7 +18113,12 @@
                 modal.remove();
                 // Use Electron native dialog for ZIP files (HTML file input can be unreliable for .zip)
                 if (window.electronAPI?.selectProductionZip) {
-                    const result = await window.electronAPI.selectProductionZip({ caseNumber: currentCase.caseNumber, warrantId: warrantId });
+                    const owner = caseWarrants.find(w => w.id === warrantId);
+                    if (!owner) return;
+                    const result = await window.electronAPI.selectProductionZip({
+                        caseNumber: currentCase.caseNumber, warrantId: warrantId,
+                        issuedTo: owner.issuedTo, warrantType: owner.type
+                    });
                     if (result && result.files && result.files.length > 0) {
                         const warrant = caseWarrants.find(w => w.id === warrantId);
                         if (!warrant) return;

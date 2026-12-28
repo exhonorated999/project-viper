@@ -9973,9 +9973,13 @@ ipcMain.handle('report-html-pdf-pages', async (event, { html, widthIn, heightIn 
 // --- Save warrant file to disk ---
 ipcMain.handle('save-warrant-file', async (event, data) => {
   try {
-    const { caseNumber, subfolder, fileName, fileData, warrantId } = data;
-    // subfolder: 'Signed', 'Production', or 'CourtReturn'
-    const warrantDir = path.join(casesDir, caseNumber, 'Warrants', subfolder);
+    const { caseNumber, subfolder, fileName, fileData, warrantId, issuedTo, warrantType } = data;
+    // Signed and court-return layouts stay unchanged; only new productions
+    // get a stable folder for this warrant. Stored legacy paths stay valid.
+    const root = path.join(casesDir, caseNumber, 'Warrants', subfolder);
+    const warrantDir = subfolder === 'Production'
+      ? require('./modules/_shared/warrant-production-path').productionDirectory(root, { warrantId, issuedTo, warrantType })
+      : root;
     fs.mkdirSync(warrantDir, { recursive: true });
 
     // BUG FIX: When two warrants upload files with the same source filename
@@ -10481,7 +10485,7 @@ async function _doSaveHtmlAsPdf({ html, defaultFileName, options, attachments, r
 }
 
 // --- Select ZIP archive for warrant production uploads ---
-ipcMain.handle('select-production-zip', async (event, { caseNumber, warrantId }) => {
+ipcMain.handle('select-production-zip', async (event, { caseNumber, warrantId, issuedTo, warrantType }) => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Select Production ZIP Archive(s)',
     properties: ['openFile', 'multiSelections'],
@@ -10493,7 +10497,8 @@ ipcMain.handle('select-production-zip', async (event, { caseNumber, warrantId })
   restoreFocus();
   if (result.canceled || !result.filePaths.length) return { files: [] };
 
-  const warrantDir = path.join(casesDir, caseNumber, 'Warrants', 'Production');
+  const warrantDir = require('./modules/_shared/warrant-production-path').productionDirectory(
+    path.join(casesDir, caseNumber, 'Warrants', 'Production'), { warrantId, issuedTo, warrantType });
   fs.mkdirSync(warrantDir, { recursive: true });
 
   const sanitize = (s) => String(s).replace(/[<>:"|?*\x00-\x1F]/g, '_');
@@ -10521,7 +10526,16 @@ ipcMain.handle('select-production-zip', async (event, { caseNumber, warrantId })
 });
 
 ipcMain.handle('resolve-warrant-path', async (event, { caseNumber, subfolder, fileName, warrantId }) => {
-  const warrantDir = path.join(casesDir, caseNumber, 'Warrants', subfolder);
+  const root = path.join(casesDir, caseNumber, 'Warrants', subfolder);
+  if (subfolder === 'Production' && warrantId) {
+    const grouped = require('./modules/_shared/warrant-production-path').productionDirectory(root, { warrantId }, false);
+    const safe = (s) => String(s || '').replace(/[\\/<>:"|?*\x00-\x1F]/g, '_');
+    if (fileName) {
+      const candidate = path.join(grouped, `${warrantId}__${safe(fileName)}`);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  const warrantDir = root;
   const sanitize = (s) => String(s || '').replace(/[<>:"|?*\x00-\x1F]/g, '_');
 
   // Try id-prefixed filename first (current scheme)
@@ -10576,12 +10590,16 @@ ipcMain.handle('delete-warrant-files', async (event, opts) => {
     if (Array.isArray(filePaths)) filePaths.forEach(p => p && targets.add(p));
 
     if (caseNumber && subfolder && warrantId) {
-      const dir = path.join(casesDir, caseNumber, 'Warrants', subfolder);
-      if (fs.existsSync(dir)) {
+      const dirs = [path.join(casesDir, caseNumber, 'Warrants', subfolder)];
+      if (subfolder === 'Production') {
+        dirs.push(require('./modules/_shared/warrant-production-path').productionDirectory(dirs[0], { warrantId }, false));
+      }
+      for (const dir of new Set(dirs)) {
+        if (!fs.existsSync(dir)) continue;
         try {
-          for (const f of fs.readdirSync(dir)) {
-            if (f.startsWith(`${warrantId}__`)) {
-              targets.add(path.join(dir, f));
+          for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (f.isFile() && f.name.startsWith(`${warrantId}__`)) {
+              targets.add(path.join(dir, f.name));
             }
           }
         } catch (err) {

@@ -477,6 +477,106 @@ function email(i) {
         ok(/Merged into existing import for sus@x\.com — 4 part/.test(toasts[toasts.length - 1][0]), 'account merge toast unchanged');
     }
 
+    // ── UI: large-return overflow — readOverflow paging/search, banner button, viewer ──
+    {
+        // Store fixtures on disk: a real overflow file with 250 rows, under
+        // the key the sandbox import carries (storeImp() → keys: ['k1']).
+        const dir = path.join(TMP, 'ov-store');
+        const key = 'k1';
+        const ovDir = path.join(dir, key + '.overflow');
+        fs.mkdirSync(ovDir, { recursive: true });
+        const lines = [];
+        for (let i = 0; i < 250; i++) lines.push(JSON.stringify({ timestamp: `2024-01-01 00:${String(i % 60).padStart(2, '0')}`, ip: `203.0.113.${i % 250}`, activity: i === 42 ? 'Logout special' : 'Login' }));
+        fs.writeFileSync(path.join(ovDir, 'accessLogActivity.ndjson'), lines.join('\n') + '\n');
+        ok(gwStore.overflowCounts(dir, [key]).accessLogActivity === 250, 'overflowCounts counts the NDJSON rows');
+
+        const p0 = gwStore.readOverflow(dir, { keys: [key], label: 'accessLogActivity', offset: 0, limit: 100 });
+        ok(p0.total === 250 && p0.rows.length === 100 && p0.rows[0].ip === '203.0.113.0', 'readOverflow pages from the start');
+        const p1 = gwStore.readOverflow(dir, { keys: [key], label: 'accessLogActivity', offset: 200, limit: 100 });
+        ok(p1.total === 250 && p1.rows.length === 50 && p1.rows[49].activity === 'Login', 'readOverflow returns the short last page');
+        const pq = gwStore.readOverflow(dir, { keys: [key], label: 'accessLogActivity', offset: 0, limit: 100, q: 'LOGOUT SPECIAL' });
+        ok(pq.total === 1 && pq.rows.length === 1 && pq.rows[0].activity === 'Logout special', 'readOverflow search is case-insensitive');
+        const pg = gwStore.readOverflow(dir, { keys: [key], label: 'accessLogActivity', offset: 240, limit: 10, q: 'Logout special' });
+        ok(pg.total === 1 && pg.rows.length === 0, 'search total counts matches beyond the page');
+        ok(gwStore.readOverflow(dir, { keys: [key], label: 'missing.label', offset: 0, limit: 100 }).total === 0, 'missing overflow file reads as empty');
+        ok(gwStore.readOverflow(dir, { keys: ['../../evil', key], label: 'accessLogActivity', offset: 0, limit: 5 }).rows.length === 5, 'invalid keys are ignored, valid ones still read');
+
+        const { sb, els, calls, runTimers } = makeSandbox();
+        const m = new sb.window.GoogleWarrantModule('c1', 'CASE-1', 'Case');
+        const ui = new sb.window.GoogleWarrantUI('cont', m);
+        m.ui = ui; sb.googleWarrantUI = ui;
+        sb.electronAPI.googleWarrantOverflowPage = async (a) => {
+            calls.push(['ov', a]);
+            const res = gwStore.readOverflow(dir, { keys: a.keys, label: a.label, offset: a.offset, limit: a.limit, q: a.q });
+            return Object.assign({ success: true }, res);
+        };
+        const imp = storeImp({ truncated: { accessLogActivity: 90000, emails: 1, 'googlePay.transactions': 4 } });
+        m.imports = [imp];
+
+        // Banner: "not shown" wording stays, per-section button only for store-backed sections
+        const notice = ui._renderLargeReturnNotice(imp);
+        ok(/Large return/.test(notice) && /Access Log Activity: 90,000 not shown/.test(notice) && /Google Pay transactions: 4 not shown/.test(notice), 'banner lists truncated sections in words');
+        ok(/View saved rows/.test(notice) && /openOverflow\('accessLogActivity'\)/.test(notice), 'truncated section gets a View saved rows button');
+        ok(!/openOverflow\('emails'\)/.test(notice), 'e-mails (already in their own tab) get no overflow button');
+
+        // Embedded viewer appears in the Overview after openOverflow
+        ui.activeSection = 'overview';
+        els['gwp-content-area'] = makeEl('gwp-content-area');
+        await ui.openOverflow('accessLogActivity');
+        await runTimers();
+        ok(Array.isArray(calls.find(c => c[0] === 'ov')), 'overflow IPC called with case/keys/label');
+        const oc0 = calls.find(c => c[0] === 'ov');
+        ok(oc0[1].caseNumber === 'CASE-1' && oc0[1].keys.join() === 'k1' && oc0[1].label === 'accessLogActivity' && oc0[1].offset === 0 && oc0[1].limit === 100, 'overflow page asks for page 1 by label');
+        const viewer = els['gwp-content-area'].innerHTML;
+        ok(/Saved rows: Access Log Activity/.test(viewer) && /1–100 of 250/.test(viewer), 'viewer shows label and the 1–100 of 250 range');
+        ok(/203\.0\.113\.7/.test(viewer) && !/<script/.test(viewer), 'viewer rows rendered and escaped');
+        ok(/id="gwp-ov-q"/.test(viewer) && /overflowSearch\(\)/.test(viewer) && /overflowPageBy\(1\)/.test(viewer), 'viewer has search + paging controls');
+
+        // Search narrows and resets to page 1
+        els['gwp-ov-q'] = makeEl('gwp-ov-q');
+        els['gwp-ov-q'].value = 'Logout special';
+        ui.overflowSearch();
+        await runTimers();
+        const qcall = calls.filter(c => c[0] === 'ov').pop();
+        ok(qcall[1].q === 'Logout special' && qcall[1].offset === 0, 'search passes q and resets offset');
+        const qview = els['gwp-content-area'].innerHTML;
+        ok(/1–1 of 1/.test(qview) && /Logout special/.test(qview), 'search result page rendered');
+
+        // Paging walks forward and stops at the last page
+        els['gwp-ov-q'].value = '';
+        ui.overflowSearch();
+        await runTimers();
+        ui.overflowPageBy(1);
+        await runTimers();
+        ok(calls.filter(c => c[0] === 'ov').pop()[1].offset === 100, 'Next → offset 100');
+        ui.overflowPageBy(1); ui.overflowPageBy(1);
+        await runTimers();
+        ok(calls.filter(c => c[0] === 'ov').pop()[1].offset === 200, 'Next reaches the last page');
+        ui.overflowPageBy(1);
+        await runTimers();
+        const last = calls.filter(c => c[0] === 'ov').pop();
+        ok(last[1].offset === 200, 'Next is a no-op past the last page');
+        ui.overflowPageBy(-1);
+        await runTimers();
+        ok(calls.filter(c => c[0] === 'ov').pop()[1].offset === 100, 'Prev steps back');
+
+        // Close removes the viewer
+        ui.closeOverflow();
+        await runTimers();
+        ok(ui._ov === null && !/Saved rows/.test(els['gwp-content-area'].innerHTML), 'Close removes the viewer');
+
+        // Failure path: store missing / IPC error shows a message, not a crash
+        sb.electronAPI.googleWarrantOverflowPage = async () => ({ success: false, error: 'Saved rows not available' });
+        await ui.openOverflow('accessLogActivity');
+        await runTimers();
+        ok(/Saved rows not available/.test(els['gwp-content-area'].innerHTML), 'IPC failure shown inside the viewer');
+        ui.closeOverflow();
+
+        // No store → module refuses instead of calling IPC
+        const noStore = await m.overflowPage({ store: { keys: [] } }, 'accessLogActivity', {});
+        ok(noStore.success === false, 'overflowPage without a store returns an error, no IPC call');
+    }
+
     // ═══ 4. Static wiring ═══
     {
         const main = fs.readFileSync(path.join(ROOT, 'electron-main.js'), 'utf8');
@@ -488,6 +588,10 @@ function email(i) {
         ok(h.indexOf('showItemInFolder') < h.indexOf('canOpenDirectly') && h.indexOf('canOpenDirectly') < h.indexOf('shell.openPath'), 'open-media checks the type before shell.openPath (reveal is always allowed)');
         ok(/googleWarrantOpenMedia: \(data\) => ipcRenderer\.invoke\('google-warrant-open-media', data\)/.test(pre), 'preload exposes googleWarrantOpenMedia');
         ok(/storeKey: writer \? writer\.overflowKey : null/.test(main), 'import passes the staging overflowKey to the parser');
+        ok(/ipcMain\.handle\('google-warrant-overflow-page'/.test(main) && /gwStore\.readOverflow\(_gwStoreDir\(caseNumber\)/.test(main), 'main reads overflow rows from the case store folder');
+        ok(/googleWarrantOverflowPage: \(data\) => ipcRenderer\.invoke\('google-warrant-overflow-page', data\)/.test(pre), 'preload exposes googleWarrantOverflowPage');
+        ok(/googleWarrantOverflowPage/.test(modSrc), 'module exposes overflowPage via the preload bridge');
+        ok(/openOverflow\('/.test(uiSrc) && /_renderOverflowViewer/.test(uiSrc), 'UI wires the saved-rows viewer');
     }
 
     // ═══ 5. Settings → Crash Log card ═══

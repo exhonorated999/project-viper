@@ -56,6 +56,8 @@ const MASTER_BUNDLE_RE = /^\d+-\d{8}-\d+\.zip$/i;
 // Export summary found by content when the file name gives no hint.
 const SUMMARY_MAX = 64 * 1024;
 const SUMMARY_LINE_RE = /^\s*(Originating Identifier|Resolved Identifier|Service|Resource|Start of date range|End of date range)\s*:/mi;
+const COVER_NOTE_RE = /Confidential\s+(?:and|&)\s+Proprietary/i;
+const COVER_ID_RE = /^\s*[A-Za-z][A-Za-z ]{1,40}:\s*\S+@\S+\s*\[[^\]]+\]/m;
 const NO_RECORDS_RE = /no responsive records|no records (?:were |was )?(?:found|located|produced)|no (?:responsive )?data (?:was |were )?(?:found|located|produced)/i;
 const TEXTLIKE_RE = /\.(html?|csv|json|txt|vcf|ics|xml)$/i;
 // Google adds the duplicate number after the extension when two files share
@@ -1046,9 +1048,14 @@ class GoogleWarrantParser {
             case 'GooglePay.PaymentMethods':
             case 'GooglePay.PaymentInstruments':
             case 'GooglePay.CustomerInformation':
+            case 'GooglePay.BillingInformation':
             case 'Google Pay.Transactions':
                 for (const e of innerEntries) {
-                    if (e.entryName.toLowerCase().endsWith('.csv')) {
+                    if (/\.txt$/i.test(e.entryName || '')) {
+                        // Newer returns: Google Pay/<Customer|Billing> Information/*.txt
+                        this._googlePayText(e.getData().toString('utf-8'), resource, result);
+                        this._captureEntryToRawSection(key, e, result);
+                    } else if (e.entryName.toLowerCase().endsWith('.csv')) {
                         const rows = this.csvToObjects(e.getData().toString('utf-8'));
                         if (resource.toLowerCase().includes('transaction')) {
                             result.googlePay.transactions.push(...rows);
@@ -1256,7 +1263,7 @@ class GoogleWarrantParser {
      * The export summary of a per-product ZIP: the file named *ExportSummary*,
      * else a small root-level .txt that carries the summary key lines.
      */
-    _findSummary(files) {
+    _findSummary(files, allowCover) {
         for (const e of files) {
             if (/exportsummary/i.test(path.basename(e.entryName || ''))) {
                 return { entry: e, text: this._safeText(e, 4 * SUMMARY_MAX) };
@@ -1267,6 +1274,17 @@ class GoogleWarrantParser {
             if (n.includes('/') || !/\.txt$/i.test(n) || (e.size || 0) > SUMMARY_MAX) continue;
             const text = this._safeText(e);
             if (text && SUMMARY_LINE_RE.test(text) && /^\s*Service\s*:/mi.test(text)) return { entry: e, text };
+        }
+        // Cover note of a single re-zipped part: the identifier lines but no
+        // Service line (the folders inside say what it is). Only consulted when
+        // the ZIP holds no inner ZIPs — a bundle with a cover .txt stays a container.
+        if (allowCover) {
+            for (const e of files) {
+                const n = e.entryName || '';
+                if (n.includes('/') || !/\.txt$/i.test(n) || (e.size || 0) > SUMMARY_MAX) continue;
+                const text = this._safeText(e);
+                if (text && COVER_NOTE_RE.test(text) && COVER_ID_RE.test(text)) return { entry: e, text };
+            }
         }
         return null;
     }
@@ -1289,7 +1307,7 @@ class GoogleWarrantParser {
     _classifyInnerZip(entries, nameSvc) {
         const files = (entries || []).filter(e => e && !e.isDirectory);
         const zips = files.filter(e => /\.zip$/i.test(e.entryName || ''));
-        const summary = this._findSummary(files);
+        const summary = this._findSummary(files, !zips.length);
         if (zips.length && !summary) {
             const others = files.filter(e => !/\.zip$/i.test(e.entryName || ''));
             if (!nameSvc || others.every(e => /\.(pdf|txt)$/i.test(e.entryName || ''))) {
@@ -1307,7 +1325,13 @@ class GoogleWarrantParser {
         if (names.some(n => /Semantic Location History\//i.test(n))) return 'LocationHistory.SemanticLocationHistory';
         const top = names.find(n => n.includes('/'));
         if (top) {
-            const t = top.split('/')[0].replace(/[^A-Za-z0-9]/g, '');
+            const segs = top.split('/');
+            const t = segs[0].replace(/[^A-Za-z0-9]/g, '');
+            // Google Pay text exports: Google Pay/<Billing|Customer> Information/file.txt
+            if (t === 'GooglePay' && segs.length >= 3) {
+                const r = segs[1].replace(/[^A-Za-z0-9]/g, '');
+                if (r) return 'GooglePay.' + r;
+            }
             if (t) return t + '.Unclassified';
         }
         const base = String(fileName || 'zip').replace(/\.zip$/i, '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 60);
@@ -1692,6 +1716,36 @@ class GoogleWarrantParser {
     _pushCapped(arr, label, item, ctx, cap) {
         if (arr.length < (cap || INLINE_ROW_CAP)) { arr.push(item); return; }
         ctx.truncated[label] = (ctx.truncated[label] || 0) + 1;
+        // Rows past the cap used to be counted and thrown away; they go to
+        // the overflow file now so the banner's "saved in the case folder"
+        // is true and the viewer can page them.
+        this._overflowPush(ctx, label, item);
+    }
+
+    /** Buffered append of one row to <storeDir>/<storeKey>.overflow/<label>.ndjson. */
+    _overflowPush(ctx, label, item) {
+        if (!ctx.storeDir || !ctx.storeKey) return;
+        if (!ctx._ov) ctx._ov = {};
+        const buf = ctx._ov[label] || (ctx._ov[label] = []);
+        try { buf.push(JSON.stringify(item)); } catch (_) { return; }
+        if (buf.length >= 1000) this._overflowFlush(ctx, label);
+    }
+
+    _overflowFlush(ctx, only) {
+        if (!ctx || !ctx._ov) return;
+        for (const label of Object.keys(ctx._ov)) {
+            if (only && label !== only) continue;
+            const buf = ctx._ov[label];
+            if (!buf.length) continue;
+            try {
+                const dir = path.join(ctx.storeDir, `${ctx.storeKey}.overflow`);
+                fs.mkdirSync(dir, { recursive: true });
+                fs.appendFileSync(path.join(dir, label.replace(/[^\w.-]/g, '_') + '.ndjson'), buf.join('\n') + '\n');
+            } catch (err) {
+                console.error(`[google-warrant] overflow write failed for ${label}: ${err.message}`);
+            }
+            ctx._ov[label] = [];
+        }
     }
 
     async _emitEmail(em, result, ctx) {
@@ -1711,6 +1765,7 @@ class GoogleWarrantParser {
      * (when a case folder is available) so no parsed row is thrown away.
      */
     _capResult(result, ctx) {
+        this._overflowFlush(ctx);
         const skip = new Set(['categories', 'noRecordCategories', 'bundleSources', 'emails', 'locationRecords']);
         const fields = [];
         for (const k of Object.keys(result)) {
@@ -2288,6 +2343,48 @@ class GoogleWarrantParser {
 
     // ─── Google Pay Parser ──────────────────────────────────────────────
 
+    /**
+     * Google Pay "Customer Information" / "Billing Information" text export:
+     * ALL-CAPS section headings, then "Key: value" lines.  Instrument and
+     * address sections go to the Payments lists; the rest are kept as
+     * customerInfo.sections so nothing in the file is dropped.
+     */
+    _googlePayText(text, resource, result) {
+        const pay = result.googlePay;
+        const sections = [];
+        let cur = null;
+        const open = (title) => { cur = { title, fields: {}, notes: [] }; sections.push(cur); };
+        for (const raw of String(text || '').split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) continue;
+            if (/^\*+.*\*+$/.test(line) || /^google llc$/i.test(line) || /confidential\s+(and|&)\s+proprietary/i.test(line)) continue;
+            const m = line.match(/^([^:]{1,80}?)\s*:\s*(.*)$/);
+            if (m && !/^https?$/i.test(m[1])) {
+                if (!cur) open('Details');
+                let k = m[1].trim();
+                if (Object.prototype.hasOwnProperty.call(cur.fields, k)) { let n = 2; while (Object.prototype.hasOwnProperty.call(cur.fields, `${k} (${n})`)) n++; k = `${k} (${n})`; }
+                cur.fields[k] = m[2].trim();
+            } else if (/^[A-Z0-9][A-Z0-9 &/_()'-]{1,60}$/.test(line) && !/[a-z]/.test(line)) {
+                open(line);
+            } else {
+                if (!cur) open('Details');
+                cur.notes.push(line);
+            }
+        }
+        for (const s of sections) {
+            if (!Object.keys(s.fields).length && !s.notes.length) continue;
+            if (/INSTRUMENT|CARD|PAYMENT METHOD/i.test(s.title) && Object.keys(s.fields).length) {
+                pay.instruments.push(Object.assign({ Section: s.title }, s.fields));
+            } else if (/ADDRESS/i.test(s.title) && Object.keys(s.fields).length) {
+                pay.addresses.push(Object.assign({ Section: s.title }, s.fields));
+            } else {
+                pay.customerInfo = pay.customerInfo || {};
+                if (!Array.isArray(pay.customerInfo.sections)) pay.customerInfo.sections = [];
+                pay.customerInfo.sections.push({ title: s.title, source: resource, fields: s.fields, notes: s.notes.slice(0, 200) });
+            }
+        }
+    }
+
     parseGooglePayHtml(html) {
         const root = parseHTML(html);
         const result = { transactions: [], instruments: [], addresses: [] };
@@ -2471,6 +2568,7 @@ class GoogleWarrantParser {
             try {
                 const text = entry.getData().toString('utf-8');
                 if (/Google LLC/i.test(text) && SUMMARY_LINE_RE.test(text)) return true;
+                if (COVER_NOTE_RE.test(text) && COVER_ID_RE.test(text)) return true;
             } catch (_) { /* unreadable */ }
         }
         return false;

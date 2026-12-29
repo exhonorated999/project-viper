@@ -216,6 +216,39 @@ function writeParts(dir) {
         ok(GoogleWarrantParser.serviceFromName(`${ACCT}.GoogleMeet.UserSessions_001.Preserved.zip`).resource === 'UserSessions' && GoogleWarrantParser.serviceFromName('file_3.zip') === null, 'serviceFromName');
     }
 
+    // ═══ 8. Summary-less single ZIP (officer re-zip): cover note + Google Pay txt ═══
+    {
+        const COVER = '****All information contained alongside this file within the ZIP container is Google Confidential and Proprietary****\nGoogle LLC\nAccount: suspect@example.com [Google Account]\n';
+        const BILL = 'Google Confidential & Proprietary\nGoogle LLC\nBilling name: Test Person\nBilling address: 1 Test St\nPhone: +15555550100\n';
+        const z37 = path.join(TMP, 'single-part.zip');
+        fs.writeFileSync(z37, zipBuf({ 'file_1.txt': COVER, 'Google Pay/Billing Information/file_1.txt': BILL }));
+        ok(await GoogleWarrantParser.isGoogleWarrantZipAsync(z37) === true, 'summary-less re-zipped part detected by its cover note');
+        const r37 = await parser.parseOuterZip(z37, { mediaRoot: path.join(TMP, 'case8') });
+        ok(r37.categories.join() === 'GooglePay.BillingInformation', 'category from the Google Pay folder inside (got ' + r37.categories.join() + ')');
+        ok(r37.googlePay && Array.isArray(r37.googlePay.customerInfo?.sections) && r37.googlePay.customerInfo.sections.length === 1 &&
+           r37.googlePay.customerInfo.sections[0].fields['Billing name'] === 'Test Person' &&
+           r37.googlePay.customerInfo.sections[0].fields['Billing address'] === '1 Test St', 'billing txt parsed into customerInfo.sections fields');
+        const paySec = r37.rawSections['GooglePay.BillingInformation'];
+        ok(paySec && paySec.other.some(o => /Billing name: Test Person/.test(o.text || '')), 'billing txt also kept raw in Other Data');
+        // INSTRUMENT / ADDRESS headings route to the Payments lists
+        const zpay = path.join(TMP, 'pay-instruments.zip');
+        fs.writeFileSync(zpay, zipBuf({ 'file_1.txt': COVER, 'Google Pay/Payment Instruments/file_2.txt': 'CREDIT INSTRUMENT\nNickname: Visa Test 1111\nStatus: ACTIVE\nBILLING ADDRESS\nName: Test Person\nCountry: US\n' }));
+        const rp = await parser.parseOuterZip(zpay, { mediaRoot: path.join(TMP, 'case8b') });
+        ok(rp.categories.join() === 'GooglePay.PaymentInstruments', 'Google Pay resource folder sets the category (got ' + rp.categories.join() + ')');
+        ok(rp.googlePay.instruments.length === 1 && rp.googlePay.instruments[0].Nickname === 'Visa Test 1111', 'INSTRUMENT heading → Payment Methods');
+        ok(rp.googlePay.addresses.length === 1 && rp.googlePay.addresses[0].Country === 'US', 'ADDRESS heading → Addresses');
+        // A bundle that carries a cover note is still a container: its parts are opened.
+        const zc = path.join(TMP, 'cover-bundle.zip');
+        fs.writeFileSync(zc, zipBuf({
+            'file_1.txt': COVER,
+            'inner-part.zip': zipBuf({ 'ExportSummary.txt': summary('Access Log Activity', 'Activity'), 'file_2.csv': ACCESS_CSV }),
+        }));
+        ok(await GoogleWarrantParser.isGoogleWarrantZipAsync(zc) === true, 'cover-note bundle detected');
+        const rc = await parser.parseOuterZip(zc, { mediaRoot: path.join(TMP, 'case8c') });
+        ok(rc.accessLogActivity.length === 3 && !rc.categories.includes('GooglePay.BillingInformation'), 'bundle with a cover note is opened as a container, not parsed as one service ZIP');
+        ok(rc._diagnostics.errors.length === 0, 'no errors: ' + JSON.stringify(rc._diagnostics.errors.map(e => e.error)));
+    }
+
     try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) {}
     console.log(fail ? `✗ FAILED pass=${pass} fail=${fail}` : `✔ ALL TESTS PASSED pass=${pass} fail=${fail}`);
     process.exit(fail ? 1 : 0);

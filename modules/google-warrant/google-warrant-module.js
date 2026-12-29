@@ -89,6 +89,12 @@ class GoogleWarrantModule {
         return window.electronAPI.googleWarrantEmailsPage({ caseNumber: this.caseNumber, keys: imp.store.keys, offset, limit, q });
     }
 
+    /** Rows the import kept out of the record (e.g. label 'accessLogActivity'), paged from the case folder. */
+    async overflowPage(imp, label, { offset = 0, limit = 100, q = '' } = {}) {
+        if (!this.hasStore(imp) || !window.electronAPI?.googleWarrantOverflowPage) return { success: false, error: 'Saved rows not available' };
+        return window.electronAPI.googleWarrantOverflowPage({ caseNumber: this.caseNumber, keys: imp.store.keys, label, offset, limit, q });
+    }
+
     async getEmail(key, seq) {
         if (!window.electronAPI?.googleWarrantEmail) return null;
         const res = await window.electronAPI.googleWarrantEmail({ caseNumber: this.caseNumber, key, seq });

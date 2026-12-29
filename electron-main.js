@@ -4704,19 +4704,10 @@ ipcMain.handle('extract-pdf-text', async (event, source) => {
     // (form labels are fine, narrative text is garbled like "OnNovember30th,2025,...")
     let spacesStripped = false;
     if (readable) {
-      const longLines = data.text.split('\n').filter(l => l.length > 60);
-      if (longLines.length > 0) {
-        // Any single very long line with almost no spaces is a strong signal
-        const veryLongNoSpace = longLines.some(l => l.length > 100 &&
-          (l.match(/ /g) || []).length / l.length < 0.01);
-        // Or a moderate proportion of long lines lacking spaces
-        const noSpaceLines = longLines.filter(l => {
-          const spaceRatio = (l.match(/ /g) || []).length / l.length;
-          return spaceRatio < 0.02; // less than 2% spaces in a long line
-        });
-        spacesStripped = veryLongNoSpace ||
-          (longLines.length >= 3 && noSpaceLines.length > longLines.length * 0.2);
-      }
+      // Counts NO-BREAK SPACES as spaces: an Apache Junction narrative
+      // separates words with U+00A0, and one such line used to send the whole
+      // document down the MuPDF route. See modules/rms/pdf-text-gate.js.
+      spacesStripped = require('./modules/rms/pdf-text-gate.js').looksSpaceStripped(data.text);
     }
 
     if (readable && !spacesStripped) {
@@ -9203,12 +9194,23 @@ ipcMain.handle('whisper-transcribe', async (event, opts = {}) => {
       if (jsonOut) {
         const parsed = JSON.parse(fs.readFileSync(jsonOut, 'utf8'));
         const segs = Array.isArray(parsed) ? parsed : (parsed && parsed.segments) || [];
+        // The engine's own per-segment confidence figures are kept (when
+        // present) so a reviewer can see which lines the engine itself was
+        // least sure of. They are the engine's numbers, not a VIPER judgment.
+        const r3 = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v * 1000) / 1000 : undefined);
         segments = segs
-          .map((s) => ({
-            start: typeof s.start === 'number' ? s.start : 0,
-            end: typeof s.end === 'number' ? s.end : 0,
-            text: String(s.text == null ? '' : s.text).trim(),
-          }))
+          .map((s) => {
+            const o = {
+              start: typeof s.start === 'number' ? s.start : 0,
+              end: typeof s.end === 'number' ? s.end : 0,
+              text: String(s.text == null ? '' : s.text).trim(),
+            };
+            const lp = r3(s.avg_logprob), ns = r3(s.no_speech_prob), cr = r3(s.compression_ratio);
+            if (lp !== undefined) o.avg_logprob = lp;
+            if (ns !== undefined) o.no_speech_prob = ns;
+            if (cr !== undefined) o.compression_ratio = cr;
+            return o;
+          })
           .filter((s) => s.text.length);
       }
     } catch (e) {
@@ -14299,6 +14301,12 @@ ipcMain.handle('google-warrant-email', async (event, { caseNumber, key, seq, id 
 ipcMain.handle('google-warrant-locations', async (event, { caseNumber, keys, offset, limit, sample } = {}) => {
   try {
     return { success: true, ...gwStore.readLocations(_gwStoreDir(caseNumber), { keys, offset, limit, sample }) };
+  } catch (e) { return { success: false, error: e.message }; }
+});
+
+ipcMain.handle('google-warrant-overflow-page', async (event, { caseNumber, keys, label, offset, limit, q } = {}) => {
+  try {
+    return { success: true, ...gwStore.readOverflow(_gwStoreDir(caseNumber), { keys, label, offset, limit, q }) };
   } catch (e) { return { success: false, error: e.message }; }
 });
 

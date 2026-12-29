@@ -261,5 +261,45 @@ ok('every report field the RMS tab reads is present',
 ok('every narrative officer is a string, never null',
     [IR, NS, FSR, empty].every(r => r.narratives.every(x => typeof x.officer === 'string')));
 
+/* ---------- MuPDF-style text (blank line between every printed line) ---------- */
+console.log('\n[mupdf blank-line layout]');
+const blankSpaced = FS_TEXT.replace(/\r\n/g, '\n').split('\n').filter(l => l.trim()).join('\n\n') + '\n';
+ok('blank-line-separated text is still claimed', AJ.detect(blankSpaced));
+const FSB = AJ.parse(blankSpaced, 'fs-mupdf.pdf');
+ok('...and reads the same report number', FSB.reportNumber === FSR.reportNumber, FSB.reportNumber);
+ok('...and the same property', FSB.property.length === FSR.property.length && FSB.property.length > 0, FSB.property.length);
+ok('...and the same officers', FSB.aj.officers.length === FSR.aj.officers.length && FSB.aj.officers.length > 0, FSB.aj.officers);
+ok('text that already matches is left alone (paragraph breaks survive)',
+    AJ.parse(NS_TEXT, 'ns.pdf').narratives[0].text === NS.narratives[0].text);
+
+/* ---------- supplement samples: blank location, offence cells, officer dates ---------- */
+console.log('\n[supplement fields]');
+const SUPP = [
+    'INCIDENT NUMBER:', '269990002', 'APACHE JUNCTION POLICE', 'Department', 'INCIDENT SUPPLEMENT REPORT', 'ORI #', 'AZ0999900',
+    'ADMINISTRATIVE INFORMATION', 'Incident Description', 'THREATS ', 'Report Date', '03/14/2026 00:00',
+    'Incident Start Date', '03/01/2026 00:00', 'Day of Week', 'MON', 'Incident End Date', '03/14/2026 00:00',
+    'Location of Incident', ', , AZ ', 'Case Status', 'PENDING', 'Related Case/Incident Number',
+    'OFFENSE INFORMATION', 'Statute Code', '13-1202', 'Statute Description', 'THREATENING', 'Counts', '1', 'F/M', 'M',
+    'Type of Weapon Used', '#Error', 'Units EnteredForced Entry', 'NO', 'Method of EntryPoint of EntryCompleted', 'COMPLETED',
+    'PremiseCriminal Activity/Gang Info', 'E', 'Location Type', 'RESIDENCE/HOME', 'Bias Motivation', '88',
+    'Suspected of Using', 'COMPUTER',
+    'NARRATIVE', 'NARRATIVE:', 'A short supplement narrative.', 'OFFICER INFORMATION',
+    'APPROVINGROWE, EDITH 146', 'REPORTINGHOLLOWAY, DANA 512'
+].join('\n') + '\n';
+const SP = AJ.parse(SUPP, 'supp.pdf');
+ok('", , AZ" is not a location', SP.location === '', JSON.stringify(SP.location));
+ok('a real address is still kept', IR.location === '4410 W HARBOR LN, AJ, AZ 85120', IR.location);
+const so = SP.offenses[0] || {};
+ok('forced entry kept', so.forcedEntry === 'NO', so);
+ok('suspected of using kept', so.suspectedOfUsing === 'COMPUTER', so);
+ok('criminal activity code kept as printed', so.criminalActivity === 'E', so);
+ok('location type kept', so.premise === 'RESIDENCE/HOME', so.premise);
+ok('bias motivation kept', so.bias === '88', so.bias);
+ok('"#Error" weapon stays blank', so.weapon === '', so.weapon);
+ok('offence still reads completed + counts', so.attempted === 'COMPLETED' && so.counts === '1', so);
+ok('both officers kept on rpt.aj', SP.aj.officers.length === 2 &&
+    SP.aj.officers.some(o => o.role === 'APPROVING' && o.name === 'ROWE, EDITH') &&
+    SP.aj.officers.some(o => o.role === 'REPORTING' && o.name === 'HOLLOWAY, DANA'), SP.aj.officers);
+
 console.log('\n' + (fail ? 'FAILED' : 'OK') + ' — ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

@@ -391,6 +391,73 @@ function readLocations(storeDir, { keys, offset = 0, limit = 500, sample = 0 } =
     });
 }
 
+/**
+ * Rows the parser kept out of the import record (see _capResult/_pushCapped):
+ * <key>.overflow/<label>.ndjson, one JSON row per line.  Returns a page plus
+ * the total (or the number matching q).  Streams in chunks — never loads the file.
+ */
+function readOverflow(storeDir, { keys, label, offset = 0, limit = 100, q = '' } = {}) {
+    const lab = String(label || '').replace(/[^\w.-]/g, '_');
+    if (!lab) throw new Error('Missing overflow label');
+    offset = Math.max(0, Number(offset) || 0);
+    limit = Math.min(1000, Math.max(1, Number(limit) || 100));
+    const needle = String(q || '').trim().toLowerCase();
+    let total = 0;
+    const rows = [];
+    for (const key of (Array.isArray(keys) ? keys : [])) {
+        if (!isValidKey(key)) continue;
+        const file = path.join(storeDir, `${key}.overflow`, lab + '.ndjson');
+        let fd;
+        try { fd = fs.openSync(file, 'r'); } catch (_) { continue; }
+        try {
+            const buf = Buffer.alloc(1 << 20);
+            let carry = '';
+            let n;
+            const take = (line) => {
+                if (!line) return;
+                if (needle && !line.toLowerCase().includes(needle)) return;
+                if (total >= offset && rows.length < limit) {
+                    try { rows.push(JSON.parse(line)); } catch (_) { rows.push({ _unreadable: line.slice(0, 200) }); }
+                }
+                total++;
+            };
+            while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+                const parts = (carry + buf.toString('utf8', 0, n)).split('\n');
+                carry = parts.pop();
+                for (const p of parts) take(p);
+            }
+            take(carry);
+        } finally { try { fs.closeSync(fd); } catch (_) {} }
+    }
+    return { total, offset, limit, rows };
+}
+
+/** Labels that have overflow rows, with their row counts. */
+function overflowCounts(storeDir, keys) {
+    const out = {};
+    for (const key of (Array.isArray(keys) ? keys : [])) {
+        if (!isValidKey(key)) continue;
+        const dir = path.join(storeDir, `${key}.overflow`);
+        let names = [];
+        try { names = fs.readdirSync(dir); } catch (_) { continue; }
+        for (const nm of names) {
+            if (!/\.ndjson$/i.test(nm)) continue;
+            let c = 0;
+            try {
+                const fd = fs.openSync(path.join(dir, nm), 'r');
+                try {
+                    const buf = Buffer.alloc(1 << 20);
+                    let n;
+                    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) for (let i = 0; i < n; i++) if (buf[i] === 10) c++;
+                } finally { fs.closeSync(fd); }
+            } catch (_) {}
+            const lab = nm.replace(/\.ndjson$/i, '');
+            out[lab] = (out[lab] || 0) + c;
+        }
+    }
+    return out;
+}
+
 function storeStats(storeDir, keys) {
     return _withDbs(storeDir, keys, (dbs) => {
         let emailCount = 0, locationCount = 0;
@@ -435,6 +502,6 @@ module.exports = {
     PREVIEW_EMAILS, PREVIEW_LOCATIONS, OPENABLE_EXT,
     storeKeyFor, isValidKey, dbFileFor,
     openWriter, attachToResult, previewOf,
-    readEmailPage, getEmail, readLocations, storeStats, deleteStores,
+    readEmailPage, getEmail, readLocations, storeStats, deleteStores, readOverflow, overflowCounts,
     canOpenDirectly,
 };

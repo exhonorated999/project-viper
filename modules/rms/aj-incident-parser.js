@@ -499,7 +499,10 @@
     };
 
     function _tidyAddress(v) {
-        return _val(v).replace(/\s+,/g, ',').replace(/,\s*,/g, ',').replace(/^,\s*|,\s*$/g, '');
+        var a = _val(v).replace(/\s+,/g, ',').replace(/,\s*,/g, ',').replace(/^,\s*|,\s*$/g, '');
+        // ", , AZ" is an address with nothing in it but the state: the street
+        // and city cells were left blank. It is not a location.
+        return /^[A-Z]{2}$/.test(a) ? '' : a;
     }
 
     function _tidyName(v) {
@@ -630,7 +633,9 @@
             if (lab === 'Statute Code') {
                 push();
                 cur = { number: '', statute: v, description: '', severity: '', counts: '',
-                    attempted: '', weapon: '', premise: '', bias: '', page: pairs[i].page };
+                    attempted: '', weapon: '', premise: '', bias: '', page: pairs[i].page,
+                    forcedEntry: '', unitsEntered: '', methodOfEntry: '', pointOfEntry: '',
+                    criminalActivity: '', suspectedOfUsing: '' };
                 continue;
             }
             if (!cur) continue;
@@ -641,6 +646,15 @@
             else if (lab === 'Type of Weapon Used') cur.weapon = v;
             else if (lab === 'Location Type') cur.premise = v;
             else if (lab === 'Bias Motivation') cur.bias = v;
+            else if (lab === 'Forced Entry') cur.forcedEntry = v;
+            else if (lab === 'Units Entered') cur.unitsEntered = v;
+            else if (lab === 'Method of Entry') cur.methodOfEntry = v;
+            else if (lab === 'Point of Entry') cur.pointOfEntry = v;
+            // Printed as one cell: "Premise" / "Criminal Activity/Gang Info".
+            // The value is a code letter exactly as printed ("E"); it is kept
+            // as printed, never expanded into a meaning the form did not give.
+            else if (lab === 'Criminal Activity/Gang Info') cur.criminalActivity = v;
+            else if (lab === 'Suspected of Using') cur.suspectedOfUsing = v;
         }
         push();
         for (var k = 0; k < out.length; k++) out[k].number = String(k + 1);
@@ -697,8 +711,26 @@
      * — plus an ADMINISTRATIVE INFORMATION section. Both are required. */
     var DETECT_BLOCK = /^[ \t]*INCIDENT NUMBER:[ \t]*\n[ \t]*[A-Z0-9][\w\-]*[ \t]*\n(?:[^\n]*\n){1,6}?[ \t]*ORI #[ \t]*\n/m;
 
-    function detect(text) {
+    /* MuPDF's text (the route extract-pdf-text takes when pdf-parse looks
+     * garbled) puts a blank line between every printed line of the form:
+     *
+     *      INCIDENT NUMBER:
+     *
+     *      261117003
+     *
+     * The page block above never matches that. When it does not match as
+     * delivered but does once runs of blank lines are collapsed, the text
+     * is collapsed for reading. A report that already matches is never
+     * touched, so its paragraph breaks survive. */
+    function _normalize(text) {
         var t = _s(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        if (!t || DETECT_BLOCK.test(t)) return t;
+        var c = t.replace(/\n[ \t]*(?:\n[ \t]*)+/g, '\n');
+        return DETECT_BLOCK.test(c) ? c : t;
+    }
+
+    function detect(text) {
+        var t = _normalize(text);
         if (!t) return false;
         if (!DETECT_BLOCK.test(t)) return false;
         return /^[ \t]*ADMINISTRATIVE INFORMATION[ \t]*$/m.test(t);
@@ -722,7 +754,7 @@
      * ------------------------------------------------------------------ */
 
     function parse(text, fileName) {
-        var raw = _s(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        var raw = _normalize(text);
         var split = splitPages(raw);
         var sections = _readSections(split.body);
         var warnings = [];
@@ -746,10 +778,15 @@
         // --- officers ---
         var officers = [];
         (byKind.officer || []).forEach(function (sec) {
-            sec.lines.forEach(function (l) {
-                var o = parseOfficerLine(l.text);
+            var olines = sec.lines.map(function (l) { return _trim(l.text); }).filter(Boolean);
+            for (var oi = 0; oi < olines.length; oi++) {
+                var ol = olines[oi];
+                // MuPDF prints the role and the name on separate lines.
+                if (/^(REPORTING|APPROVING|ASSISTING|ASSIGNED|SUPERVISING|SUPERVISOR|REVIEWING|INVESTIGATING|ENTERED BY|ENTERING)$/.test(ol) &&
+                    oi + 1 < olines.length) { ol = ol + olines[++oi]; }
+                var o = parseOfficerLine(ol);
                 if (o) officers.push(o);
-            });
+            }
         });
         var reporting = officers.filter(function (o) { return o.role === 'REPORTING'; })[0] || officers[0] || null;
 

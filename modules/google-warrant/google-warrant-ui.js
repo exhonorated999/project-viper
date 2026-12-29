@@ -274,7 +274,7 @@ class GoogleWarrantUI {
             { id: 'tasks', label: 'Tasks', icon: '✅', count: tasksCount, show: tasksCount > 0 },
             { id: 'meet', label: 'Meet History', icon: '🎥', count: meetCount, show: meetCount > 0 },
             { id: 'linked', label: 'Linked Accounts', icon: '🔗', count: linkedCount, show: linkedCount > 0 },
-            { id: 'payments', label: 'Payments', icon: '💳', show: imp.googlePay?.instruments?.length > 0 || imp.googlePay?.transactions?.length > 0 || imp.googlePay?.customerInfo },
+            { id: 'payments', label: 'Payments', icon: '💳', show: imp.googlePay?.instruments?.length > 0 || imp.googlePay?.transactions?.length > 0 || imp.googlePay?.addresses?.length > 0 || imp.googlePay?.customerInfo },
             { id: 'photos', label: 'Photos & Media', icon: '🖼️', count: photosCount, show: photosCount > 0 },
             { id: 'files', label: 'Files', icon: '📁', show: imp.driveFiles?.length > 0 },
             { id: 'other', label: 'Other Data', icon: '📦', count: rawCatCount, show: rawSectionCount > 0 },
@@ -504,21 +504,95 @@ class GoogleWarrantUI {
             </div>`;
     }
 
+    async openOverflow(label) {
+        const imp = this.currentImport;
+        if (!imp) return;
+        this._ov = { impId: imp.id, label, q: '', offset: 0, limit: 100, total: null, rows: [], loading: true, error: null };
+        this._refreshContent();
+        await this._loadOverflow();
+    }
+
+    async _loadOverflow() {
+        const imp = this.currentImport, st = this._ov;
+        if (!imp || !st) return;
+        st.loading = true; st.error = null;
+        const want = { q: st.q, offset: st.offset };
+        try {
+            const res = await this.module.overflowPage(imp, st.label, { offset: st.offset, limit: st.limit, q: st.q });
+            if (this._ov !== st) return;
+            if (res && res.success) { st.rows = res.rows || []; st.total = res.total || 0; }
+            else { st.rows = []; st.total = 0; st.error = (res && res.error) || 'Could not read the saved rows'; }
+        } catch (e) {
+            if (this._ov === st) { st.rows = []; st.total = 0; st.error = e.message || String(e); }
+        } finally { st.loading = false; }
+        if (st.q !== want.q || st.offset !== want.offset) return this._loadOverflow();
+        if (this.currentImport === imp) this._refreshContent();
+    }
+
+    overflowSearch() {
+        const st = this._ov; if (!st) return;
+        const el = document.getElementById('gwp-ov-q');
+        st.q = el ? el.value.trim() : '';
+        st.offset = 0; st.loading = true;
+        this._refreshContent();
+        this._loadOverflow();
+    }
+
+    overflowPageBy(delta) {
+        const st = this._ov; if (!st || st.total == null) return;
+        const next = st.offset + delta * st.limit;
+        if (next < 0 || next >= st.total) return;
+        st.offset = next; st.loading = true;
+        this._refreshContent();
+        this._loadOverflow();
+    }
+
+    closeOverflow() { this._ov = null; this._refreshContent(); }
+
+    /** Human label for a truncated/overflow field key (banner + viewer). */
+    _overflowLabel(k) {
+        return String(k).replace(/^googlePay\./, 'Google Pay ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+    }
+
+    _renderOverflowViewer(imp) {
+        const st = this._ov;
+        if (!st || st.impId !== imp.id) return '';
+        const fmt = (n) => Number(n || 0).toLocaleString();
+        const to = st.offset + st.rows.length;
+        const status = st.loading || st.total == null ? 'Loading…' : `${fmt(st.total ? st.offset + 1 : 0)}–${fmt(to)} of ${fmt(st.total)}${st.q ? ' matching' : ''}`;
+        return `
+            <div class="gwp-card" style="margin:8px 0;">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+                    <strong>Saved rows: ${this._escape(this._overflowLabel(st.label))}</strong>
+                    <input id="gwp-ov-q" type="search" placeholder="Search saved rows…" value="${this._escAttr(st.q)}"
+                           style="flex:1;min-width:200px;padding:6px 10px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;"
+                           onkeydown="if(event.key==='Enter'){window.googleWarrantUI.overflowSearch();}">
+                    <button class="gwp-btn-sm" onclick="window.googleWarrantUI.overflowSearch()">Search</button>
+                    <button class="gwp-btn-sm gwp-btn-outline" ${st.offset <= 0 ? 'disabled' : ''} onclick="window.googleWarrantUI.overflowPageBy(-1)">◀ Prev</button>
+                    <span style="font-size:12px;color:#94a3b8;white-space:nowrap;">${status}</span>
+                    <button class="gwp-btn-sm gwp-btn-outline" ${st.total == null || to >= st.total ? 'disabled' : ''} onclick="window.googleWarrantUI.overflowPageBy(1)">Next ▶</button>
+                    <button class="gwp-btn-sm gwp-btn-outline" onclick="window.googleWarrantUI.closeOverflow()">Close</button>
+                </div>
+                ${st.error ? `<div class="gwp-note">${this._escape(st.error)}</div>` : this._renderRowsTable(st.rows)}
+            </div>`;
+    }
+
     /** Large returns: say what was not kept in full and where it was saved. */
     _renderLargeReturnNotice(imp) {
         const trunc = Object.entries(imp.truncated || {}).filter(([, n]) => n > 0);
         const over = Array.isArray(imp.oversizeFiles) ? imp.oversizeFiles : [];
         if (!trunc.length && !over.length) return '';
-        const label = (k) => String(k).replace(/^googlePay\./, 'Google Pay ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+        const label = (k) => this._overflowLabel(k);
         const mb = (n) => ((n || 0) / 1048576).toFixed(0) + ' MB';
         return `
             <div class="gwp-card" style="border-left:3px solid #f59e0b;">
                 <h4 class="gwp-card-title">⚠ Large return — some data is not shown in full</h4>
                 ${trunc.length ? `
-                <div class="gwp-more" style="text-align:left;">To keep VIPER responsive, these sections show only part of their data here. The rest is saved in this case's folder under Evidence\\google-warrant\\_store.</div>
+                <div class="gwp-more" style="text-align:left;">To keep VIPER responsive, these sections show only part of their data here. The remaining rows are saved in this case's folder under Evidence\\google-warrant\\_store${this.module.hasStore(imp) ? ' and can be read below' : ''}.</div>
                 <ul style="margin:6px 0 10px 18px;">
-                    ${trunc.map(([k, n]) => `<li>${this._escape(label(k))}: ${Number(n).toLocaleString()} not shown</li>`).join('')}
-                </ul>` : ''}
+                    ${trunc.map(([k, n]) => `<li>${this._escape(label(k))}: ${Number(n).toLocaleString()} not shown${this.module.hasStore(imp) && !/^(emails|locationRecords)$/.test(k) ? ` <button class="gwp-btn-sm gwp-btn-outline" onclick="window.googleWarrantUI.openOverflow('${this._escAttr(k)}')">View saved rows</button>` : ''}</li>`).join('')}
+                </ul>
+                ${this._renderOverflowViewer(imp)}` : ''}
                 ${over.length ? `
                 <div class="gwp-more" style="text-align:left;">These files were too large to read inside VIPER. They were copied to the case folder so you can open them in another program.</div>
                 <div class="gwp-file-list">
@@ -1307,15 +1381,27 @@ class GoogleWarrantUI {
 
     _renderPayments(imp) {
         const pay = imp.googlePay || {};
-        if (!pay.instruments?.length && !pay.transactions?.length && !pay.addresses?.length) {
+        const info = pay.customerInfo && Array.isArray(pay.customerInfo.sections) ? pay.customerInfo.sections : [];
+        if (!pay.instruments?.length && !pay.transactions?.length && !pay.addresses?.length && !info.length) {
             return '<div class="gwp-empty-section">No payment data in this warrant return</div>';
         }
+        const infoHtml = info.length ? `
+                <div class="gwp-card">
+                    <h4 class="gwp-card-title">Customer / Billing Information</h4>
+                    ${info.map(s => `
+                        <div class="gwp-section-subheader">${this._escape(s.title || '')}</div>
+                        <div class="gwp-device-info">
+                            ${Object.entries(s.fields || {}).map(([k, v]) => `<div class="gwp-field-sm"><label>${this._escape(k)}</label><span>${this._escape(String(v))}</span></div>`).join('')}
+                            ${(s.notes || []).map(n => `<div class="gwp-more" style="text-align:left;">${this._escape(n)}</div>`).join('')}
+                        </div>`).join('')}
+                </div>` : '';
 
         return `
             <div class="gwp-section-scroll">
                 <div class="gwp-section-header">
                     <h3>💳 Google Pay</h3>
                 </div>
+                ${infoHtml}
 
                 ${pay.instruments?.length ? `
                 <div class="gwp-card">

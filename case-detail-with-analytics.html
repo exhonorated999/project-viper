@@ -50030,7 +50030,10 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
             // Event Info — a supplement borrows blank fields from its
             // incident report (display only; the stored record is untouched).
             const ev = _rmsEventFacts(rpt, rmsImports);
-            const eventHtml = sectionCard('Event Information', '📍', `
+            /* A supplement that prints no location or dates and has no base
+             * report to borrow from would show a card of four dashes. */
+            const eventEmpty = !(ev.location || ev.beat || ev.fromDateTime || ev.toDateTime);
+            const eventHtml = (eventEmpty && String(rpt.supplementNo || '').trim()) ? '' : sectionCard('Event Information', '📍', `
                 <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
                     <div><span class="text-gray-500 block text-xs">Location</span><span class="text-white">${ev.location || '—'}</span></div>
                     <div><span class="text-gray-500 block text-xs">Beat</span><span class="text-white">${ev.beat || '—'}</span></div>
@@ -50040,16 +50043,74 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 ${ev.inheritedFrom ? `<p class="text-xs text-gray-500 mt-3">This supplement does not print these details — shown from the ${ev.inheritedFrom} for the same incident number.</p>` : ''}
             `);
 
+            /* Apache Junction (modules/rms/aj-incident-parser.js) prints an
+             * Administrative Information block and an Officer Information
+             * block on every report. The reader keeps them on rpt.aj; they
+             * used to be dropped on the way to the screen, so the case
+             * status, the incident description, the related case number and
+             * the APPROVING officer were never shown anywhere. */
+            const aj = (rpt.aj && typeof rpt.aj === 'object') ? rpt.aj : null;
+            const ajFact = (label, value) => String(value || '').trim()
+                ? `<div><span class="text-gray-500 block text-xs">${label}</span><span class="text-white">${_esc(value)}</span></div>` : '';
+            const ajHtml = aj ? (() => {
+                const facts = [
+                    ajFact('Incident Description', aj.incidentDescription),
+                    ajFact('Case Status', aj.caseStatus),
+                    ajFact('Report Date', rpt.reportDate),
+                    ajFact('Day of Week', aj.dayOfWeek),
+                    ajFact('Related Case / Incident #', aj.relatedCase),
+                    ajFact('ORI', aj.ori)
+                ].filter(Boolean).join('');
+                const officersList = Array.isArray(aj.officers) ? aj.officers : [];
+                const officersBlock = officersList.length ? `
+                    <div class="${facts ? 'mt-4 pt-3 border-t border-gray-700/50' : ''}">
+                        <span class="text-gray-500 block text-xs mb-2">Officers</span>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            ${officersList.map(o => `
+                                <div class="p-2 bg-viper-dark/50 rounded-lg text-sm">
+                                    <span class="text-xs px-2 py-0.5 rounded bg-gray-600/30 text-gray-300 border border-gray-600">${_esc(o.role || '')}</span>
+                                    <span class="text-white font-medium ml-2">${_esc(o.name || '')}</span>
+                                    ${o.badge ? `<span class="text-gray-500 text-xs ml-1">#${_esc(o.badge)}</span>` : ''}
+                                    ${o.date ? `<span class="text-gray-500 text-xs ml-2">${_esc(o.date)}</span>` : ''}
+                                </div>`).join('')}
+                        </div>
+                    </div>` : '';
+                if (!facts && !officersBlock) return '';
+                return sectionCard('Report Details', '🗂️', (facts ? `<div class="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm">${facts}</div>` : '') + officersBlock);
+            })() : '';
+
+            // NIBRS "Bias Motivation" codes the form prints bare ("88").
+            const ajBias = v => ({ '88': 'None (88)', '99': 'Unknown (99)' })[String(v).trim()] || v;
+            const ajOffenseDetails = o => {
+                if (!aj) return '';
+                const rows = [
+                    ['Counts', o.counts], ['Completed / Attempted', o.attempted],
+                    ['Location Type', o.premise], ['Suspected of Using', o.suspectedOfUsing],
+                    ['Weapon', o.weapon], ['Forced Entry', o.forcedEntry],
+                    ['Units Entered', o.unitsEntered], ['Method of Entry', o.methodOfEntry],
+                    ['Point of Entry', o.pointOfEntry],
+                    ['Criminal Activity / Gang Info', o.criminalActivity],
+                    ['Bias Motivation', o.bias ? ajBias(o.bias) : '']
+                ].filter(r => String(r[1] || '').trim());
+                if (!rows.length) return '';
+                return `<div class="mt-2 pt-2 border-t border-gray-700/50 grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-1 text-xs">
+                    ${rows.map(r => `<div><span class="text-gray-500">${r[0]}:</span> <span class="text-gray-300">${_esc(r[1])}</span></div>`).join('')}
+                </div>`;
+            };
+
             // Offenses
             const offensesHtml = rpt.offenses.length ? sectionCard('Offenses', '⚖️', `
                 <div class="space-y-2">
                     ${rpt.offenses.map(o => `
-                        <div class="flex items-center justify-between p-3 bg-viper-dark/50 rounded-lg">
-                            <div>
-                                <span class="text-viper-orange font-mono text-sm font-bold">${o.statute || ''}</span>
-                                <span class="text-gray-300 text-sm ml-2">${o.description || ''}</span>
+                        <div class="p-3 bg-viper-dark/50 rounded-lg">
+                            <div class="flex items-center justify-between">
+                                <div>
+                                    <span class="text-viper-orange font-mono text-sm font-bold">${o.statute || ''}</span>
+                                    <span class="text-gray-300 text-sm ml-2">${o.description || ''}</span>
+                                </div>
+                                <span class="text-xs px-2 py-0.5 rounded ${o.severity === 'FELONY' ? 'bg-red-500/20 text-red-400 border border-red-500/30' : 'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30'} ${o.severity ? '' : 'hidden'}">${o.severity || ''}</span>
                             </div>
-                            <span class="text-xs px-2 py-0.5 rounded ${o.severity === 'FELONY' ? 'bg-red-500/20 text-red-400 border border-red-500/30' : 'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30'} ${o.severity ? '' : 'hidden'}">${o.severity || ''}</span>
+                            ${ajOffenseDetails(o)}
                         </div>
                     `).join('')}
                 </div>
@@ -50285,6 +50346,7 @@ table.entry-team tr:nth-child(even) { background: #f8f9fa; }
                 </div>
                 ${genericNoticeHtml}
                 ${eventHtml}
+                ${ajHtml}
                 ${offensesHtml}
                 ${personsHtml}
                 ${provisionalHtml}

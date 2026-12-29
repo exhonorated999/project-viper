@@ -248,6 +248,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   googleWarrantEmail: (data) => ipcRenderer.invoke('google-warrant-email', data),
   googleWarrantLocations: (data) => ipcRenderer.invoke('google-warrant-locations', data),
   googleWarrantStoreStats: (data) => ipcRenderer.invoke('google-warrant-store-stats', data),
+  googleWarrantOverflowPage: (data) => ipcRenderer.invoke('google-warrant-overflow-page', data),
   googleWarrantStoreDelete: (data) => ipcRenderer.invoke('google-warrant-store-delete', data),
   crashLogInfo: () => ipcRenderer.invoke('crash-log-info'),
   crashLogOpenFolder: () => ipcRenderer.invoke('crash-log-open-folder'),

@@ -144,6 +144,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   agencyPackDraftSave: (id) => ipcRenderer.invoke('agency-pack-draft-save', id),
   agencyPackDraftDiscard: (id) => ipcRenderer.invoke('agency-pack-draft-discard', id),
   // Agency form sets (modules/case-forms)
+  ajBookingStatus: () => ipcRenderer.invoke('aj-booking-status'),
+  ajBookingEnable: () => ipcRenderer.invoke('aj-booking-enable'),
+  ajBookingDisable: () => ipcRenderer.invoke('aj-booking-disable'),
+  ajBookingInspect: () => ipcRenderer.invoke('aj-booking-inspect'),
+  ajBookingPage: (req) => ipcRenderer.invoke('aj-booking-page', req),
+  ajBookingFill: (req) => ipcRenderer.invoke('aj-booking-fill', req),
   caseFormsInstalled: () => ipcRenderer.invoke('case-forms-installed'),
   caseFormsLibrary: (req) => ipcRenderer.invoke('case-forms-library', req),
   caseFormsEnable: (req) => ipcRenderer.invoke('case-forms-enable', req),

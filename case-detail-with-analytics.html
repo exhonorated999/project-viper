@@ -945,6 +945,7 @@
     <script src="modules/case-forms/form-sources.js"></script>
     <script src="modules/case-forms/case-forms-tab.js"></script>
     <script src="modules/case-forms/case-forms-person.js"></script>
+    <script src="modules/case-forms/aj-booking-ui.js"></script>
     <script src="modules/prosecution/intake-checklist.js"></script>
     <script src="modules/prosecution/intake-checklist-ui.js"></script>
     <!-- Discovery Tracker (Prosecution → Intake / Discovery checklist) -->
@@ -16558,6 +16559,19 @@
             window.ViperCaseFormsPerson.open({ listKey, index, ctx: _caseFormsCtx() });
         }
 
+        // Keep an explicit context provider: the module's fallback global may be installed later.
+        if (window.ViperAjBooking) window.ViperAjBooking.setContext(() => _caseFormsCtx());
+        function openAjBooking(index) {
+            if (!currentCase || !window.ViperAjBooking) return;
+            window.ViperAjBooking.open({ listKey: 'suspects', index, ctx: _caseFormsCtx() });
+        }
+        if (window.ViperAjBooking) {
+            window.addEventListener('viper:aj-booking-status', () => {
+                const host = document.getElementById('ajBookingSuspectAction');
+                if (host) host.innerHTML = window.ViperAjBooking.button('suspects', Number(host.dataset.index));
+            });
+            window.ViperAjBooking.refreshStatus();
+        }
         function _waMountAgencyBuilder() {
             const el = document.getElementById('agencyBuilderMount');
             if (!el || !currentCase) return;
@@ -20758,6 +20772,7 @@
                                 </button>
                                 ${_personMergeButton('suspects', index)}
                                 ${_personFormsButton('suspects', index)}
+                                <span id="ajBookingSuspectAction" data-index="${index}">${window.ViperAjBooking ? window.ViperAjBooking.button('suspects', index) : ''}</span>
                                 <button onclick="exportSingleSuspectPDF(${index})" class="px-4 py-2 bg-viper-green/20 hover:bg-viper-green/30 border border-viper-green rounded-lg text-viper-green transition flex items-center gap-2">
                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>

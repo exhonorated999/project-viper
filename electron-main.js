@@ -4117,6 +4117,11 @@ const _caseForms = (() => {
     defaultDir: () => app.getPath('documents'),
     audit: () => audit, AUDIT_EVENTS,
   });
+  require('./modules/case-forms/aj-booking-main.js').registerIpc(ipcMain, {
+    fs, path, rootDir: __dirname, userDataDir: () => app.getPath('userData'),
+    dialog, getWindow: () => mainWindow, restoreFocus: () => restoreFocus(),
+    caseForms, outputFileName: C.outputFileName, checkValues: C.checkValues, safeCaseNumber: C.safeCaseNumber,
+  });
   // Agency forms completed and signed on a phone through Field Work
   // (end-to-end encrypted with the Field Work form's key; see fieldwork-sign.js).
   const FWS = require('./modules/case-forms/fieldwork-sign.js');
